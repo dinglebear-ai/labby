@@ -1,290 +1,127 @@
 ---
-title: "Artifacts And Agent Skills"
+title: "Keep and share skills and other artifacts"
 created: "2026-08-26"
-updated: "2026-12-23"
+updated: "2027-01-02"
 ---
 
-# Artifacts And Agent Skills
+# Keep and share skills and other artifacts
 
-Labby models a Skill as one kind of durable Artifact. The product boundary has
-two related surfaces:
+An artifact is something an agent can use that Labby keeps for you, with all its versions. A skill, which is a set of instructions, is one kind. In the library you write skills, try new versions, go back to old ones, and choose who sees them.
 
-- native SEP-2640 `skills/list` and `skills/get`, plus manifest-bound
-  `resources/read`;
-- an authenticated MCP App and lifecycle actions under `artifacts.*`.
+Agents get skills through the MCP Skills extension: `skills/list` shows them, `skills/get` opens one, and `resources/read` reads its files. You manage them with the `artifacts.*` actions, on the web page, or on a card that Labby shows inside a chat. The older actions `skills.list`, `skills.search`, `skills.get` and `skills.read` still work on the command line and the web API, and only read.
 
-There is no `skill_library.*` management alias. Durable lifecycle operations live only
-under `artifacts.*`. Labby still ships the legacy compatibility service actions
-`skills.list`, `skills.search`, `skills.get`, and `skills.read` for existing CLI/API
-consumers; they are read-only projections over the same canonical registry and are not
-a second storage or management namespace. Native `skills/list` and `skills/get` remain
-the SEP-2640 protocol methods.
+For the exact protocol, see [the Skills extension](../contracts/skills-extension.md).
 
-The native extension contract is pinned and documented in
-[Skills extension](../contracts/skills-extension.md). This document owns the
-Labby product lifecycle and operator behavior.
+## Write, turn on, go back
 
-## Bundled Skills Over MCP
+Saving a skill and giving it to agents are two steps:
 
-Labby embeds `using-labby`, `using-codemode`, `using-snippets`, and `making-pages`
-in the binary and serves them under `skill://labby/<name>/SKILL.md`. Every product
-build advertises the `io.modelcontextprotocol/skills` extension. The root
-route lists these skills by default over stdio `labby mcp`, the stdio bridge to
-a running daemon, and HTTP `/mcp`. A protected route lists them only when its
-loadout enables Skills. Operator skills in `$LABBY_HOME/skills` share the
-`labby` origin and follow the same rules.
+1. **Write and save.** `artifacts.create`, `.save` and `.import` store a version that never changes again. Agents don't get it yet.
+2. **Turn it on.** `artifacts.activate` gives agents exactly one version. `artifacts.rollback` goes back to an older one. Each skill appears to agents as soon as Labby has published the new set.
+3. **Turn it off.** `artifacts.deactivate` takes it away from agents and keeps every version.
+4. **Put it away.** `artifacts.archive` hides it from others. You and admins keep its history, and turning a version on brings it back.
 
-Claude Code reads skills through this extension and names each one
-`<server>:<skill>`. It does not merge an MCP skill with a local skill of the
-same name. The Labby plugin installs the same four skills locally and also
-starts `labby mcp`. Without an opt-out, the client would load each skill twice.
+After each change, ask for the list again. Labby sends no message that the library changed.
 
-`labby mcp --no-bundled-skills`, or `LABBY_MCP_NO_BUNDLED_SKILLS=1`, removes
-the embedded skills from `skills/list` on that connection. `skills/get` and
-`resources/read` still serve them by URI, as SEP-2640 requires. Operator,
-Artifact and upstream skills stay listed. The generated plugin MCP
-configurations set the environment variable, because those plugins already
-install the skills. Older binaries ignore an unknown variable, so the plugin
-works with any release. Connections without the plugin, such as VML or a
-hand-added `claude mcp add`, keep the default listing.
-
-Labby cannot see what a client has installed. SEP-2640 has no capability or
-identity field for "the client already has this skill", and Claude Code
-documents no de-duplication. For a local copy that did not come from the
-plugin, such as a file under `~/.claude/skills/using-labby`, choose one of
-these client-side options:
-
-- set `LABBY_MCP_NO_BUNDLED_SKILLS=1` in that client's Labby server entry;
-- deny the MCP copy with a Claude Code permission rule such as
-  `Skill(labby:using-labby)` (use the server name from `/mcp`);
-- remove the local copy and use the MCP skill.
-
-HTTP has no per-client switch. A client that installs the plugin connects
-through its stdio entry, which carries the setting.
-
-## Catalog Performance And Freshness
-
-Native pagination reuses a bounded, immutable aggregate catalog across requests
-with the same caller scope. Before reuse, Labby checks the local generation,
-upstream catalog revisions and expiry, and the current exposure configuration.
-Changes rebuild the aggregate and retain the existing cursor validation rules.
-Incomplete upstream discovery is not admitted to this cache. Cold upstreams
-use the ordinary listing attempt; cache validation never initiates network I/O.
-
-On a cold upstream cache, `skills/get` overlaps the target request with catalog
-discovery. The catalog still validates ownership and collisions before an
-unlisted target can be returned. Listed entries can finish without waiting for
-the speculative target request; credential or catalog invalidation rejects late
-unlisted results.
-
-The local ArtifactStore shares a bounded parsed-head cache across clones. Each
-query still enumerates current heads and checks Unix file identity, change time,
-modification time, size, and mode. Unchanged heads avoid repeated JSON reads,
-validation, and sorting. External edits and deletions invalidate reuse; platforms
-without Unix change metadata read and validate every head. Debug logs report
-elapsed time, cache reuse, and parsed-head counts without record contents.
-
-## Lifecycle
-
-Labby keeps four facts separate:
-
-1. **Stored**: an immutable Artifact revision is durable.
-2. **Materialized**: its logical files passed canonical Skill validation.
-3. **Active**: a particular revision belongs to the committed active set.
-4. **Published**: that committed set has been installed as the process-wide
-   Skills generation visible to readers.
-
-Create, save, and import store a revision but never activate it. Activate and
-rollback publish an exact revision as a new generation. Deactivate removes a
-Skill from the active generation without deleting its revisions. Archive is a
-recoverable catalog state transition and retains immutable revision storage for
-the owner or an administrator; activating a revision brings the Skill back.
-
-Every successful mutation returns the committed and published library versions,
-generation facts, the library digest, and explicit re-list guidance. Labby does
-not emit a Skills-specific `list_changed` notification; clients re-run
-`artifacts.list` or native `skills/list`.
-
-## Library Actions
-
-The canonical action catalog is generated from code. The lifecycle groups are:
-
-| Group | Actions | Contract |
+| For | Actions | What to know |
 | --- | --- | --- |
-| Browse | `artifacts.search`, `.list`, `.get`, `.history`, `.read` | Versioned, bounded, caller-filtered metadata; only `.read` returns one manifest-bound file body |
-| Author | `artifacts.validate`, `.create`, `.save` | Logical UTF-8 files; validation is side-effect free; create/save do not activate |
-| Publish | `artifacts.activate`, `.deactivate`, `.rollback`, `.refresh` | Exact revision and optimistic library-version preconditions; publication is atomic |
-| Acquire | `artifacts.import`, `.import_batch` | Exact immutable selectors through server-configured connections; no caller-supplied endpoint, path, bytes, or credential |
-| Managed distribution | `artifacts.transfer_options`, `.pin`, `.follow_managed`, `.follow_update`, `.fork_personal` | Inspect transfer rights, materialize or update an authorized mirror, or create a personal fork |
-| Retire | `artifacts.archive` | Hides the record from other readers while retaining immutable owner/admin history |
+| Looking | `artifacts.search`, `.list`, `.get`, `.history`, `.read` | You see only what you may see. Only `.read` gives you a file's text, one file at a time |
+| Writing | `artifacts.validate`, `.create`, `.save` | Text files in UTF-8. Validating changes nothing, and saving turns nothing on |
+| Turning on | `artifacts.activate`, `.deactivate`, `.rollback`, `.refresh` | You name the exact version. The change happens completely or not at all |
+| Getting from elsewhere | `artifacts.import`, `.import_batch` | An exact version, from a source in Labby's settings. You can't pass in an address, a path, file contents or a password |
+| Following someone else's | `artifacts.transfer_options`, `.pin`, `.follow_managed`, `.follow_update`, `.fork_personal` | See what you may do with it, keep a copy that follows it, or make one of your own |
+| Putting away | `artifacts.archive` | Others no longer see it. You and admins keep its history |
 
-To save an edit, send the `expected_revision_id` returned when you opened the
-skill. Another tenant can update its own skills while your edit is open.
-Callers that require a particular whole-library state can send
-`expected_library_version` instead. When a save supplies both, both must match.
-Each mutation requires a bounded `idempotency_key`. Retrying a committed
-request with the same key and input returns its original receipt.
+**To save an edit,** send the `expected_revision_id` you got when you opened the skill. Then you can't overwrite a change by someone else, and changes to other skills don't get in your way. If you need the whole library to be unchanged, send `expected_library_version`. If you send both, both have to match.
 
-Every Artifact action passes one transport gate: scope,
-audience, and product-credential binding to the requested Project. On a
-Project-bound route the requested Project must be the route's own, and on a
-Team-bound route the Team is the route's Team; `x-labby-project-id` and
-`x-labby-team-id` may restate them but never redirect a call. The owned
-`artifacts` tool also honors a loadout that disables Tools.
-`artifacts.transfer_options` performs a server-credentialed exact acquisition,
-so it requires the same write scope and `AssetUse` permission as
-`artifacts.import`.
+**Each change needs an `idempotency_key`**, a name you make up for it. If you don't know whether a change worked, send it again with the same key and the same data. You get the first answer back, and nothing happens twice.
 
-The MCP App presents these actions through the `artifacts` tool. It is
-a compact conversation card with an expandable, multi-file authoring view. Host
-callbacks are the only data path: the app does not fetch arbitrary endpoints,
-read local files, store credentials, or decide authorization.
+## Who can see a skill
 
-## Visibility And Authorization
+- A new skill is **private**: only you and admins can find and read it.
+- A **shared** skill can be read by everyone in the company while it is turned on.
+- Only you and admins can change it.
+- If you may not see something, Labby doesn't tell you that it exists.
 
-New entries are `private` by default; an authorized creator may explicitly
-choose `shared`.
+Labby checks this at the last moment, from your sign-in. What an app claims about your name, role or email counts for nothing. Lists never show who owns something by name, where it came from exactly, paths, passwords or file contents. `allowed_actions` says what you can do with an item right now.
 
-- Private Skills are discoverable and readable only by their owner and current
-  administrators.
-- Shared Skills become company-readable only while active.
-- The owner and current administrators may mutate a record. Another member may
-  not mutate it.
-- Role and membership are evaluated from verified request identity at the final
-  operation boundary. Client-supplied owner, role, tenant, email, subject, or
-  `_meta` claims are never authority.
-- Unauthorized reads are non-enumerating.
+At an address that belongs to a Project or a Team, calls stay in it: `x-labby-project-id` and `x-labby-team-id` may repeat it, but can't choose another. If a loadout turns tools off, the `artifacts` tool is off too. `artifacts.transfer_options` really fetches the version, so it needs the same rights as `artifacts.import`.
 
-List and item responses expose privacy-preserving relationships and source
-categories, not principal identifiers, source URLs, repository names, paths,
-credentials, or file bodies. Their `allowed_actions` fields are authoritative
-for the current caller and record state.
+The card in the chat gets everything through the app. It never goes to other addresses, reads files on your computer, keeps passwords or decides who may do what.
 
-### Audit correlation
+## Skills that come with Labby
 
-Every Skill Library authorization decision receives a server-minted request correlation
-id. A client-supplied `x-request-id` is transport metadata/correlation context only; it
-is never trusted as the audit deduplication identity. Retained audit-ring entries may
-coalesce exact replay events, but every authorization decision is still emitted to the
-trace stream. Ring evictions are counted and surfaced in tracing so audit loss is
-operator-visible.
+Labby has four skills inside: `using-labby`, `using-codemode`, `using-snippets` and `making-pages`. Agents find them at `skill://labby/<name>/SKILL.md`, over `labby mcp` and over HTTP at `/mcp`. At an address with a loadout, they show only if the loadout has skills turned on. The same goes for your own skills in `$LABBY_HOME/skills`.
 
-## Storage And Recovery
+### If a skill shows twice
 
-Managed Skill Artifacts live beneath `$LABBY_HOME/artifacts`; operator-provided
-directory Skills remain a separate input under `$LABBY_HOME/skills`.
-`.git`, `__pycache__`, `.DS_Store`, and `Thumbs.db` are never part of a directory
-or git source Skill.
-The Artifact store uses immutable revisions plus a durable, checksummed library
-authority. Publication commits durable authority before installing the exact
-candidate generation. On startup, Labby reconstructs the committed active
-generation before serving Skills. During reconstruction it reports unreadable
-revisions, colliding names, and entries that exceed admission limits. Other
-verified records remain available under their original ownership policies.
+Claude Code names a skill from a server `<server>:<skill>`, and doesn't notice that you also have it on your computer. The Labby plugin installs these skills locally, so its connection tells Labby to leave them out of the list. If you have a copy from elsewhere, such as `~/.claude/skills/using-labby`, do one of these:
 
-Each tenant can activate 256 managed Skills across its owners, Teams, and
-Projects. Activating a different revision of an active Skill uses the same
-slot. The process also limits the entire first-party generation to 16,384
-Skills, 64 MiB of content, and 131,072 resources across all tenants and
-local providers.
+- Set `LABBY_MCP_NO_BUNDLED_SKILLS=1` in the entry for Labby in that app, or start it with `labby mcp --no-bundled-skills`.
+- Block Labby's copy in Claude Code, with a rule such as `Skill(labby:using-labby)`. `/mcp` shows the server's name.
+- Delete the copy on your computer.
 
-An interrupted or failed refresh leaves the last published generation readable.
-`artifacts.refresh` republishes the current durable Artifact active set through the
-single activation/publication composer; it does **not** rescan `$LABBY_HOME/skills`.
-The daemon watches `$LABBY_HOME/skills` instead (or `$LABBY_HOME` until that
-directory exists; platforms without a native watcher poll every five seconds).
-After a burst of file events settles, it rescans the directory under the same
-limits as startup and, if the skill set changed, publishes a new generation and
-sends `notifications/resources/list_changed` to subscribed MCP clients, because
-skill manifests are listed as resources. When the Skills in `$LABBY_HOME/skills`
-themselves break a limit, the rescan keeps the previous directory and git source
-Skills live and logs the limit. A directory Skill whose name
-matches an active Artifact Skill is held back while that Artifact is active;
-the Artifact stays served, and the directory Skill returns when it is deactivated.
-The published generation is composed from bundled Skills, the latest directory scan,
-and active Artifact Skills. Artifact activations and directory rescans share one
-transaction lock. An activation prepared before a rescan is refused before its
-durable commit with a stale-version conflict, so the caller re-lists and retries
-against limits and names that include the new directory Skills. Startup and
-replay reconciliation build their candidate while holding that lock, so they
-are always checked against the current directory Skills. Neither writer can
-undo the other. The `resources/list_changed` for a directory change goes only to
-clients whose route exposes skills. A watcher that starts also rescans once, to pick up changes made
-since the startup scan.
-Skills from configured git repositories (`[[skills.sources]]`, see
-[Runtime Configuration](../runtime/CONFIG.md#git-skill-sources)) are scanned
-after the directory, in configured order, as part of the same directory layer;
-each fetched commit that changes them triggers the same rescan and notification.
-The limits are spent in that order, after bundled and active Artifact Skills: a
-git source that breaks one is refused whole, and the directory and every source
-that fits are published without it. See
-[Limits](./SKILL_SOURCES.md#limits) for what a refused source serves.
-Idempotent receipt replay returns the terminal outcome without applying a second
-mutation. A configured but unavailable repository source cannot prevent
-local create, save, activate, restart recovery, list, get, or read.
+The first one only takes these four out of `skills/list` on that connection. An agent that knows a skill's address can still open it, and all other skills stay. An older Labby ignores the setting. Over HTTP there is no such setting for one app. Labby can't see what an app has installed, and the extension has no way to say so.
 
-## Acquisition Paths
+## Skills from a folder
 
-A configured repository source is an optional acquisition path into the local
-library; it is not a runtime dependency for serving an already imported Skill.
-Imports select one exact remote Artifact and revision via a named, server-owned
-connection and do not implicitly activate the result. See
-[Artifact Sources](../runtime/CONFIG.md#artifact-sources) for source
-configuration and address pinning, and
-[Durable Artifact Imports](../runtime/CONFIG.md#durable-artifact-imports) for
-the request shape and bearer placement.
+Put your own skills in `$LABBY_HOME/skills`. Labby watches the folder, and a few moments after you save, agents have the change. Apps that asked for it get `notifications/resources/list_changed`. On systems that can't watch a folder, Labby looks every five seconds.
 
-`artifacts.follow_managed` accepts only `update_policy: "pinned"`: no source
-reports new revisions, so an update happens when the caller sends
-`artifacts.follow_update` with the exact new revision. A background pass
-rechecks each managed mirror and removes the local copy once its owner or
-assignment no longer permits it.
+- `.git`, `__pycache__`, `.DS_Store` and `Thumbs.db` are left out.
+- If a skill in the folder has the same name as one that is turned on in the library, the library's counts. The other one returns when you turn that off.
+- If the folder breaks a limit, what was there before stays, and the log says which limit.
 
-An external skill catalog, Depot included, connects as an ordinary MCP
-upstream. Its Skills are federated live under the upstream's own exposure
-settings and are not stored in the local library. See
-[Gateway](./GATEWAY.md) for upstream configuration.
+Skills from [Git repositories](./SKILL_SOURCES.md) come after the folder, in the order of your settings. One that breaks a limit is left out whole, and everything else stays. See [its limits](./SKILL_SOURCES.md#limits).
 
-Operator directory Skills under `$LABBY_HOME/skills` coexist with managed
-Artifacts. Active first-party names are globally unique in Labby's
-`skill://labby/...` namespace; a conflicting activation has exactly one winner.
-Artifact Skill URIs derive from the name alone, so same-name Artifact records
-from different owners, in any Project or tenant, collide: a mutation that would
-make a second one active is refused with `active_skill_collision`, and the
-first stays served under its own access policy. The refusal reveals only that
-some active Skill already uses the name. If duplicates are already active (for
-example from an older release), neither is served and the gateway logs the
-conflicting Skill name so an operator can rename or deactivate all but one.
+## Get a skill from elsewhere
 
-## Source Metadata Boundary
+Name a source in the settings, and import one exact version from it. Importing doesn't turn it on. Once a skill is in your library, Labby doesn't need the source anymore. See [the sources](../runtime/CONFIG.md#where-artifacts-may-be-fetched-from) and [how to import](../runtime/CONFIG.md#bring-in-an-artifact-and-keep-it).
 
-On import, the local Artifact Library persists the immutable revision contents
-and a smaller source-provenance projection. Source errors are normalized to
-Labby's stable error taxonomy; raw source error bodies are not returned to
-callers.
+`artifacts.follow_managed` takes only `update_policy: "pinned"`, because no source tells Labby about new versions. To update, send `artifacts.follow_update` with the version you want. Labby checks these copies now and then, and deletes one when its owner no longer lets you have it.
 
-## Limits And Reading
+A catalog of skills that is an MCP server, such as Depot, is added as [one of your servers](./GATEWAY.md). Its skills then come straight from there, and aren't kept in your library.
 
-Library pages default to 50 entries and accept at most 100. Cursors and
-idempotency keys are bounded. History is metadata-only and newest-first; use
-`artifacts.read` with an exact Artifact, revision, and manifest path for
-content.
+## When two skills have the same name
 
-Native Skill consumers read the same immutable published snapshot.
-A reader that began against generation N remains pinned to N while a refresh
-publishes N+1, so a manifest and its bytes cannot be mixed across generations.
+Agents find a skill by its name alone, as `skill://labby/...`, so only one skill with a name can be turned on in the whole Labby. That also holds across people, Teams and Projects. Turning on a second one gives `active_skill_collision`, and the first stays. The error tells you that the name is taken, and not by whom. If two are on already, perhaps from an older version, agents get neither, and the log has the name. Rename one, or turn one off.
 
-## Verification
+## Storage and recovery
 
-For a release touching the library, prove each boundary independently:
+The library is in `$LABBY_HOME/artifacts`. Versions never change, and a record with checksums says which ones are on. Labby writes that record first and then shows the new set. When it starts, it builds the same set again. It reports versions it can't read, names that clash and what breaks a limit, and everything else stays available.
 
-- storage receipt and immutable revision identity;
-- materialization and manifest digests;
-- activation and committed/published library versions;
-- native `skills/list`, `skills/get`, and `resources/read`;
-- restart reconstruction, authorization/non-enumeration, failed-refresh
-  rollback, collision handling, and source-offline local serving;
-- MCP App console, network, CSP, accessibility, desktop, and mobile behavior.
+If something goes wrong halfway, agents keep the set they had. `artifacts.refresh` publishes the library again. It doesn't look at your folder.
 
-Do not describe unit tests or a rendered shell alone as fresh-client or
-production-equivalent proof.
+**Limits**
+
+| What | Limit |
+| --- | --- |
+| Library skills turned on for one tenant, with all its people, Teams and Projects | 256 |
+| All of Labby's skills together | 16,384 skills, 64 MiB and 131,072 files |
+| One page of a list | 50 entries, and 100 if you ask |
+
+Another version of a skill that is on doesn't count again. Limits are used up in this order: skills inside Labby, your folder, the library, then Git repositories.
+
+## How it works inside
+
+This part is for people who work on Labby.
+
+**Four states** are kept apart: *stored* (a version is saved), *materialized* (its files passed the check), *active* (it belongs to the saved set) and *published* (that set is what readers see). Each change answers with the saved and the published library version, and a digest.
+
+**One lock** covers turning skills on and reading the folder again. If the folder changed after an activation was prepared, the activation is refused with a conflict, so list again and retry. Neither can undo the other. Starting up and replays use the same lock.
+
+**Readers keep their version.** Who started to read a set goes on reading it while the next is published, so a list and its files always fit together.
+
+**Lists are kept in memory** for the same caller, and only when all servers answered. Before each use, Labby checks whether its own skills, a server's list or your settings have changed, without asking over the network. If nothing is in memory, `skills/get` asks for the skill and the list at the same time. A skill that isn't listed is given out only once the list has shown that it clashes with nothing, and not if a sign-in or the list changed meanwhile.
+
+**The store remembers what it has read**, and checks each file's identity, times, size and mode before it relies on that. Where Unix doesn't tell when a file changed, it reads every one again. The debug log has the time it took and the counts, without contents.
+
+**In the log,** each decision about who may do what gets an ID from Labby. An app's `x-request-id` is only noted. Repeated entries may be joined in the short list that Labby keeps in memory, but each goes to the trace. If old entries drop out of that list, the trace says how many. Errors of a source are turned into Labby's own, and its raw text isn't passed on.
+
+**Before a release that changes the library,** prove each of these by itself. Unit tests, or a page that only opens, aren't proof:
+
+- a saved version and its ID
+- its files and their digests
+- turning it on, and the saved and published versions
+- `skills/list`, `skills/get` and `resources/read`
+- a restart, who may see what, going back after a failed refresh, names that clash, and working without the source
+- the card: console, network, CSP, accessibility, on a computer and on a phone

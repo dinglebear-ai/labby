@@ -1,16 +1,39 @@
-# Labby Browser Bridge extension
+# Labby Browser Bridge
 
-Load this directory as an unpacked Manifest V3 extension during development. It connects directly to Labby's `/browser/socket` endpoint and does not require a separate web application or bridge process. Loopback endpoints may use HTTP; remote Labby services must use HTTPS and connect over WSS. Chrome 116 or newer is required so WebSocket activity can extend the Manifest V3 service-worker lifetime; the bridge sends an acknowledged protocol heartbeat every 20 seconds while connected and reconnects when that liveness check times out.
+Some websites offer tools to agents. The standard for that is called WebMCP. This Chrome extension lets your Labby find those tools on the pages you have open and use them. It connects straight to your Labby, at `/browser/socket`, and needs nothing else running.
 
-The default `granted_sites` mode scans only tabs whose origin Chrome already permits. Invoking Labby on the current tab grants a one-tab `activeTab` scan from that explicit user gesture without broadening background access. Selecting `all_tabs` triggers Chrome's optional-host-permission prompt and shows a persistent warning. Returning to granted-sites mode removes the broad permission.
+On a page without WebMCP it does nothing. It never clicks around in a page in its place.
 
-Discovery feature-detects `document.modelContext.getTools()` in the page main world. Unsupported pages are ignored; the extension does not emulate WebMCP with DOM automation.
+## Install it
 
-## Credential storage and recovery
+You need Chrome 116 or newer. In Chrome's extensions page, turn on developer mode and load this folder as an unpacked extension.
 
-Pairing creates a non-extractable Ed25519 private `CryptoKey`. The extension displays a short fingerprint derived from the pending request and that public key; the operator must supply the same fingerprint when approving the pairing in Labby. This binds approval to the browser that initiated the request instead of trusting the request name or WebSocket Origin alone. The key is preserved by IndexedDB structured cloning and is never exported to `chrome.storage.local`; that storage contains only non-secret settings and server pairing/association identifiers. Copying ordinary extension settings therefore does not produce an exportable signing credential, but this is not an OS hardware-keystore guarantee: anyone controlling the browser profile and browser process may still be able to use the key through WebCrypto.
+Your Labby needs an HTTPS address. Only a Labby on this same computer may use HTTP.
 
-There is no key export or recovery phrase. A missing, corrupt, revoked, or legacy JWK identity fails closed: the extension removes the stale association, generates a new non-extractable key, and requires operator-approved pairing again. Removing/reinstalling the extension or clearing its site data has the same recovery consequence. After suspected profile compromise or workstation decommissioning, revoke the paired browser in Labby, clear/reinstall the extension, and approve only the newly displayed pairing request.
+## Connect it to your Labby
+
+The extension shows a short code, the fingerprint. Give Labby the same code when you approve the connection there. That way you approve this browser, and not another one that uses the same name.
+
+It then stays connected. It sends a sign of life every 20 seconds, which also keeps Chrome from stopping it, and connects again if no answer comes.
+
+## Choose which pages Labby can see
+
+- **Only sites you allowed** (`granted_sites`, the default): Labby looks at the pages that Chrome already lets the extension see. If you start Labby on a tab yourself, it may look at that one tab.
+- **All tabs** (`all_tabs`): Chrome asks you for permission, and a warning stays visible. If you go back to allowed sites, the permission is taken away again.
+
+## If you have to connect again
+
+When you connect, the extension makes a secret key (Ed25519) that it can use but never hand out. The key stays in this Chrome profile, in IndexedDB. `chrome.storage.local` holds only settings and the connection's ID, so copying those gives nobody the key. **Your computer's key hardware doesn't protect it, though.** Whoever controls your Chrome profile and the running browser may still be able to use it.
+
+You can't export the key, and there is no recovery code. If the key is missing, broken, taken back or of the old kind (JWK), the extension forgets the connection, makes a new key and asks you to approve it again. The same happens after you remove the extension or clear its data.
+
+**If someone may have got into your browser, or you give the computer away:**
+
+1. Remove this browser in Labby.
+2. Clear or reinstall the extension.
+3. Approve only the new request that you see.
+
+## Check your changes
 
 ```bash
 npm ci

@@ -1,70 +1,44 @@
 ---
-title: "Reverse Proxy Deployment"
+title: "Put Labby behind a reverse proxy"
 created: "2026-07-30"
-updated: "2026-12-25"
+updated: "2027-01-02"
 ---
 
-# Reverse Proxy Deployment
+# Put Labby behind a reverse proxy
 
-Labby can serve the web UI, OAuth server, native `/mcp`, and Gateway-managed
-protected MCP routes from the same HTTP listener. Put your reverse proxy in
-front of that listener and configure public MCP routes in Labby.
+A reverse proxy such as nginx, Caddy or Traefik gives Labby a public HTTPS address. Labby serves the web console, sign-in, its own `/mcp` and your protected MCP addresses all from one port. Point the proxy at that port, and set up the public MCP addresses in Labby.
 
-## Model
+## How it fits together
 
-- `LABBY_PUBLIC_URL` is the Labby app and OAuth issuer, for example `https://lab.example.com`.
-- Each protected MCP route has its own public resource identity, for example `https://mcp.example.com/tools`.
-- The reverse proxy forwards public hosts to Labby without rewriting the path.
-- Labby matches `Host + path`, serves route-specific OAuth metadata, validates route-audience JWTs, and proxies accepted MCP traffic to the private backend.
+- `LABBY_PUBLIC_URL` is the address of the Labby web console and of sign-in, for example `https://lab.example.com`.
+- Each protected MCP route has its own public address, for example `https://mcp.example.com/tools`.
+- The proxy sends requests for these hosts to Labby and leaves the path as it is.
+- Labby looks at the host and path and tells the app where to sign in for that address. It checks that the sign-in was made for that address, and then passes the request to the private MCP server behind it.
 
-## Required Proxy Behavior
+## What the proxy must do
 
-- Preserve the original `Host` header. A proxy that speaks cleartext HTTP/2 to
-  Labby may name the host in `:authority` instead; Labby uses it when the
-  request has no `Host`.
-- Set `X-Forwarded-Proto` to the original scheme.
-- Forward `Authorization`, `Accept`, `Content-Type`, `Mcp-Protocol-Version`,
-  and every SEP-2243 `Mcp-*` routing header (`Mcp-Method`, `Mcp-Name`, and
-  `Mcp-Param-*`).
-- Disable request and response buffering on MCP paths.
-- Disable compression on MCP paths.
-- Use read/write/idle timeouts suitable for long-lived Streamable HTTP and SSE.
-- Forward `/.well-known/oauth-protected-resource/<route>` to Labby.
-- Forward `/.well-known/ai-catalog.json` and `<route>/server-card` to Labby
-  without authentication (SEP-2127 Server Cards; see `docs/surfaces/MCP.md`).
-- Forward `<route>/labby-files/*` (the files relay; see `docs/surfaces/MCP.md`)
-  with `GET`, `PUT` and `POST`, keep `Authorization`, `Content-Length` and
-  `Range`, and allow request bodies up to `[mcp.files].max_file_bytes` (256 MiB
-  by default). The last path segment is a secret ticket: leave this path out of
-  proxy access logs.
-- Forward `/auth/oidc/callback` unchanged when Authelia is selected, and
-  `/login` when `oidc` is. Disable
-  request-target/query logging on OAuth callbacks: authorization `code`,
-  `state`, and provider error parameters must not enter proxy access logs,
-  traces, analytics, or error pages.
+For everything:
 
-Labby intentionally uses `Host` for protected-route lookup by default. If a
-proxy cannot preserve that authority, `[api].trust_forwarded_headers = true`
-makes the first `X-Forwarded-Host` value authoritative for protected-route and
-route-metadata selection. This is safe only when the Labby listener is not
-directly reachable by clients and every trusted proxy overwrites the inbound
-header. It does not enable trust for `X-Forwarded-Proto`. The public browser
-WebSocket admission path also uses the first `X-Forwarded-For` address when
-this option is enabled; overwrite that header with a proxy-controlled client
-address rather than preserving an untrusted prefix. Other client-IP attribution
-is unchanged. Prefer preserving `Host` and leaving the option at its default `false`.
+- Keep the original `Host` header. A proxy that speaks unencrypted HTTP/2 to Labby may name the host in `:authority` instead. Labby uses that when there is no `Host`.
+- Set `X-Forwarded-Proto` to the original scheme, `http` or `https`.
 
-The built-in authorization, registration, and token rate limits are
-process-local, and Labby attributes clients by the direct peer rather than
-trusting forwarded client-IP headers. A multi-process deployment therefore
-multiplies those limits and must enforce an aggregate limit at the trusted
-edge. Never expose Labby's listener directly when trusting forwarded host
-authority; the sole trusted proxy must overwrite that header.
+For MCP addresses:
+
+- Pass on `Authorization`, `Accept`, `Content-Type`, `Mcp-Protocol-Version` and every `Mcp-*` routing header from SEP-2243 (`Mcp-Method`, `Mcp-Name` and `Mcp-Param-*`).
+- Turn off buffering of requests and responses.
+- Turn off compression.
+- Allow long read, write and idle times. Streamable HTTP and SSE connections stay open for a long time.
+
+For these paths:
+
+- Pass `/.well-known/oauth-protected-resource/<route>` to Labby.
+- Pass `/.well-known/ai-catalog.json` and `<route>/server-card` to Labby without asking for a sign-in. Apps read them to learn what the server is (SEP-2127 Server Cards, see `docs/surfaces/MCP.md`).
+- Pass `<route>/labby-files/*` to Labby with `GET`, `PUT` and `POST`. Apps send and fetch files there (see `docs/surfaces/MCP.md`). Keep `Authorization`, `Content-Length` and `Range`, and allow uploads up to `[mcp.files].max_file_bytes` (256 MiB unless you change it). **The last part of the path is a secret ticket, so keep this path out of the proxy's access logs.**
+- Pass `/auth/oidc/callback` on unchanged if you sign in with Authelia, and `/login` if you use `oidc`. **Turn off logging of the address and its query for sign-in callbacks.** The `code`, the `state` and the provider's error details must not end up in access logs, traces, analytics or error pages.
 
 ## nginx or SWAG
 
-Host-level forwarding is the portable baseline. Both `lab.example.com` and
-`mcp.example.com` can point at the same Labby container/listener.
+Passing whole hosts to Labby works with every proxy. `lab.example.com` and `mcp.example.com` can both point at the same Labby.
 
 ```nginx
 server {
@@ -135,9 +109,21 @@ server {
 }
 ```
 
-Use the same upstream for `lab.example.com`; the app host can keep normal
-buffering for static assets if your proxy lets you scope MCP streaming behavior
-to `mcp.example.com`.
+`lab.example.com` can use the same settings. If your proxy lets you limit the streaming settings to `mcp.example.com`, the web console's files can keep normal buffering.
+
+## If your proxy can't keep `Host`
+
+Labby uses `Host` to find the protected address that a request is for. If your proxy can't keep it, set `[api].trust_forwarded_headers = true`. Labby then goes by the first `X-Forwarded-Host` value for protected addresses and their sign-in details.
+
+**Only do this if nobody can reach Labby's port directly, and your proxy is the only one you trust and always overwrites that header.** Otherwise anyone could send a header of their own.
+
+The setting also makes Labby use the first `X-Forwarded-For` address when a browser connects to the public WebSocket. Overwrite that header with the address your proxy sees, and don't keep what came in. Nothing else about how Labby recognizes callers changes, and it doesn't make Labby trust `X-Forwarded-Proto`.
+
+If you can, keep `Host` and leave this setting at `false`.
+
+## Limits on sign-in attempts
+
+Labby limits how often a caller can sign in, register an app or ask for a token. It counts inside 1 process, and it goes by the address that connects to it, not by a forwarded header. If you run several Labby processes, each has its own count, so set a limit for all of them together in your proxy.
 
 ## Caddy
 
@@ -181,11 +167,11 @@ http:
           - url: http://labby:8765
 ```
 
-Avoid compression and buffering middleware on the MCP router.
+Don't add compression or buffering middleware to the MCP router.
 
 ## Cloudflare Tunnel
 
-Create public hostnames for the app and MCP gateway that both target Labby:
+Make a public hostname for the web console and one for MCP, and point both at Labby:
 
 ```yaml
 ingress:
@@ -196,20 +182,15 @@ ingress:
   - service: http_status:404
 ```
 
-Do not place an Access policy in front of the MCP route unless it is compatible
-with MCP OAuth clients. Labby needs to return its own OAuth metadata and bearer
-challenge.
+Don't put a Cloudflare Access policy in front of the MCP address unless it works with MCP apps that sign in with OAuth. Labby has to send its own sign-in details to the app.
 
 ## Tailscale Funnel
 
-Expose Labby's HTTP listener through Funnel for each public hostname you use, or
-put Funnel in front of a local reverse proxy that preserves `Host` and forwards
-to Labby. Keep the public route path intact.
+Open Labby's port through Funnel for each public hostname you use. Or put Funnel in front of a local reverse proxy that keeps `Host` and passes requests on to Labby. Keep the path as it is.
 
-## Verification
+## Check that it works
 
-Run the built-in proxy doctor from any environment that resolves the public
-hosts:
+Run this on any machine that can reach the public addresses:
 
 ```bash
 labby doctor proxy \
@@ -218,11 +199,6 @@ labby doctor proxy \
   --route /tools
 ```
 
-The repository also ships `plugins/scripts/protected-mcp-smoke` as a thin
-compatibility wrapper around the same command. Use `LABBY_BIN=/path/to/labby`
-or `--labby-bin /path/to/labby` with that wrapper when testing a specific
-binary. Run the wrapper by that path: it has no Justfile recipe and no copy
-under `scripts/`.
+It checks that the web console answers, that the protected address says where to sign in, and that it turns away a request without a sign-in in the right way.
 
-The check verifies app health, route-specific protected-resource metadata, and
-the expected unauthenticated OAuth bearer challenge on the protected route.
+The repository also has `plugins/scripts/protected-mcp-smoke`, a small script around the same command. Run it by that path: there is no `just` recipe for it and no copy under `scripts/`. To test a certain Labby program, use `LABBY_BIN=/path/to/labby` or `--labby-bin /path/to/labby`.

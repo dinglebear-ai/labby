@@ -34,7 +34,7 @@ Aurora terminal output should feel:
 - dark-first
 - precise, not chatty
 - premium, but not ornamental
-- dense enough for operators
+- dense enough for daily use
 - calm under normal operation
 
 Aurora terminal output should avoid:
@@ -64,7 +64,7 @@ The CLI must remain pipeable by default.
 
 Supported color policy values:
 
-- `auto` — default
+- `auto`: default
 - `plain`
 - `color`
 
@@ -305,7 +305,7 @@ Rules:
 
 ## Spacing Contract
 
-The CLI uses compact operator spacing.
+The CLI uses compact spacing.
 
 - `1` space for inline separators
 - `2` spaces for key/value alignment gutters
@@ -452,7 +452,7 @@ A CLI output surface is not aligned unless it satisfies all of the following:
 - uses the shared semantic token system
 - honors the shared color policy
 - remains readable when piped or redirected
-- preserves dense operator-first hierarchy
+- preserves dense hierarchy
 - keeps status accents muted and explicit
 - avoids incompatible per-command styling languages
 

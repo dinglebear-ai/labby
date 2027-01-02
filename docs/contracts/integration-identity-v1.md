@@ -1,10 +1,12 @@
 ---
 title: Integration identity v1
 created: 2026-09-04
-updated: 2026-12-23
+updated: 2027-01-02
 ---
 
 # Integration identity v1
+
+A program on the same machine can ask Labby which installation it is talking to. This page fixes that answer.
 
 `GET /v1/integration/identity` returns a non-authorizing snapshot of the local
 daemon. It uses normal `/v1` authentication and is mounted only when a static
@@ -33,8 +35,8 @@ canonical resource calculation. `token_endpoint_origin` is the URL origin,
 without an issuer path. These values are null without OAuth. There is no invented
 `/v1` audience or service-identity mode. `principal_cache_scope` and
 `credential_generation` are explicitly null: this endpoint grants no principal
-cache authority and does not expose or hash credentials. Callers must continue
+cache authority and does not reveal or hash credentials. Callers must continue
 normal authentication and cannot use discovery as a credential-validation cache.
 
-`streams` describes this integration endpoint only: it exposes no event stream
+`streams` describes this integration endpoint only: it offers no event stream
 or resumable event cursor. Other service-specific streaming APIs are unchanged.

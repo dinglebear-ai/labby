@@ -1,117 +1,77 @@
 ---
-title: "Labby Plugins"
+title: "Plugins for Claude and Codex"
 created: "2026-07-30"
-updated: "2026-12-25"
+updated: "2027-01-02"
 ---
 
-# Labby Plugins
+# Plugins for Claude and Codex
 
-The checked-in `plugins/install-labby` and `plugins/labby` trees ship **no binary**. Hosts install `labby`
-explicitly and the binary owns the setup flow from there:
+Labby's plugins teach Claude and Codex how to use Labby. There are two, and you need only the one that fits:
+
+- **`labby`** has the six skills for everyday work: Code Mode, snippets, your servers and so on.
+- **`install-labby`** has a skill that guides you through installing Labby, and connects Claude to a Labby that runs already.
+
+**Neither contains Labby itself.** Installing a plugin never installs, sets up or changes Labby on a server, and there are no Claude Code hooks that do something in the background.
+
+Find both in [dendrite](https://github.com/dinglebear-ai/dendrite), our plugin marketplace. Labby no longer has a marketplace of its own, and doesn't install or remove Claude Code plugins.
+
+## Install Labby first
+
+Choose a release, `vX.Y.Z`. Download its `labby-install.sh` and the checksum, and check both before you run it: `gh attestation verify` proves that we built it, and the SHA-256 file that it arrived whole. The [README](../README.md) has the commands. Then:
 
 ```bash
-# Download labby-install.sh and its checksum from one explicit vX.Y.Z release,
-# verify `gh attestation verify` plus the SHA-256 sidecar, then:
 LABBY_INSTALL_VERSION=vX.Y.Z sh ./labby-install.sh
 labby setup
 ```
 
-The root `install.sh`, the canonical `scripts/install.sh`, and the web-served
-copy are generated as identical, self-contained scripts. The supported workflow
-downloads the installer from an explicit release, verifies its GitHub attestation
-and SHA-256 sidecar before execution, and then selects the matching immutable
-release containing the platform asset, requires its SHA-256 sidecar, and
-installs it into `~/.local/bin/labby`. Source fallback is disabled by default
-and only occurs when `LABBY_ALLOW_SOURCE_FALLBACK=1` is explicitly set; pinned
-versions remain pinned during fallback. Successful installs retain
-content-addressed artifacts and an owner-only receipt under the install
-directory's `.labby-install/` folder. `LABBY_INSTALL_ROLLBACK=1` restores the
-prior verified executable offline without changing durable Labby state. The
-installer journals the pre-install binary and receipts before activation; its
-next invocation restores an interrupted activation before attempting new work.
-An unrestorable journal is retained and reported rather than discarded. The
-installer's only job is bootstrap; everything after first contact (config,
-credentials, connectivity, repair) is owned by `labby setup`.
+What the installer does:
 
-## Checked-in plugins
+- It gets Labby for your system from that release, refuses it if its SHA-256 file is missing or doesn't match, and puts it at `~/.local/bin/labby`.
+- It doesn't build from source, unless you set `LABBY_ALLOW_SOURCE_FALLBACK=1`. Even then it keeps to the version you chose.
+- It keeps what it installed, and a note about it that only you can read, in `.labby-install/` beside the program.
+- `LABBY_INSTALL_ROLLBACK=1` goes back to the version before, without the internet. Your data stays as it is.
+- If it is interrupted, the next run first restores what was there. If it can't, it keeps its notes and tells you.
 
-The `install-labby` plugin owns the installer skill and MCP configuration; the `labby` plugin owns the usage skills. The installer plugin `.mcp.json` connects over HTTP to a
-running `labby serve` (`${user_config.server_url}/mcp`), so machines that
-install the plugin remotely never need a local binary at all. The suggested
-`server_url` is `http://localhost:8765`, the default address of a fresh local
-setup. `scripts/ci/test_native_plugin_generation.py`, part of `just docs-check`,
-keeps that address equal to the setup default, and the license in every plugin,
-APM, and licensed npm manifest equal to the workspace license. The plugin ships
-**no Claude Code hooks**. The former SessionStart / ConfigChange setup shims,
-server-environment synchronization, and per-service Claude plugin lifecycle are
-retired. Plugin configuration is client-only and never mutates the Labby host.
+That is all it does. Settings, keys, connections and repair are the job of `labby setup`.
 
-The installer skill is the guided orchestration entry point; it delegates
-durable setup and repair to the binary. The checked-in MCP connection always
-injects `Authorization: Bearer ${user_config.api_token}`. Treat it as a bearer
-convenience, not automatic OAuth discovery. For OAuth, register the endpoint
-through the client's native MCP configuration without that static header and
-use its OAuth login flow. The usage plugin contains no MCP registration.
+`install.sh` in the top folder, `scripts/install.sh` and the copy that Labby's web page offers are the same script.
 
-The [implementation workflow skill](../plugins/labby/.apm/skills/implement-in-microsandbox/SKILL.md) guides explicitly authorized tasks through persistent development and retained staging; it does not add a deployment service or mutate production.
+## Connect Claude to your Labby
 
-## APM package (`apm.yml`)
+`install-labby` connects over HTTP to a running `labby serve`, at `${user_config.server_url}/mcp`. So a computer with the plugin needs no Labby of its own. The suggested address is `http://localhost:8765`, where a fresh Labby on the same computer answers.
 
-The repository root is also an [APM](https://microsoft.github.io/apm/) package.
-`apm install -g dinglebear-ai/labby` installs the nested `plugins/labby` APM package.
-Its `.apm/skills/` directory is the source of the six skills. Root `skills/`
-entries are symlinks to that same source for repository discovery. The nested
-package also registers the `labby` stdio MCP server through the npm launcher.
-That registration sets `LABBY_MCP_NO_BUNDLED_SKILLS=1`: the package installs the
-skills locally, so the server leaves its embedded copies out of `skills/list`.
-See [Bundled Skills over MCP](services/SKILLS.md#bundled-skills-over-mcp).
-The root `apm.yml` carries a `# x-release-please-version` marker, so Release Please keeps
-its version aligned with the workspace. The package ships no binary and no
-hooks; host provisioning stays with `install-labby` and `labby setup`.
+It always sends the token you give it, as `Authorization: Bearer ${user_config.api_token}`. **To sign in with OAuth instead, don't use this connection.** Add the address in the app's own MCP settings, without that header, and sign in there.
 
-## Primitive authoring
+When you install `labby` from the Claude marketplace, you get only the skills, and no connection.
 
-The [root guide](../AGENTS.md#plugin-primitives-source-and-regeneration) and
-[plugin guide](../plugins/labby/AGENTS.md#primitive-ownership) define the authoring
-contract. Edit canonical skills/references/agent metadata under .apm/skills, then
-regenerate and check client projections. Update binary embedding and the live tool
-descriptor when a primitive introduces a new agent workflow. Installed client
-caches and generated packages are never the source of truth.
+If something on the server is turned off or broken, Doctor and the warning in Labby tell you. The plugins don't try to repair it.
 
-## Direct client packages
+## Install the skills with APM
 
-`plugins/labby/claude/` and `plugins/labby/codex/` are checked-in,
-self-contained packages. Each has a portable Agent Plugins `plugin.json`,
-copies of the six canonical skills, and APM-generated native skill paths.
-Other clients can connect to Labby over MCP but have no package here. The
-source of truth is `plugins/labby/.apm/skills/`. Run
-`python3 scripts/generate-native-plugins.py --check` to detect drift.
-The `native-plugins` CI job runs that generator into its `plugins/labby/`
-checkout with APM 0.31.0, then fails if tracked or newly created files differ
-from the commit. It also verifies the separate installer plugin's skill copy
-against the canonical source. Run the generator locally and commit its output
-whenever canonical skills or plugin metadata change; CI's checkout is temporary.
+This repository is also an [APM](https://microsoft.github.io/apm/) package. `apm install -g dinglebear-ai/labby` installs the six skills and adds a `labby` MCP server that runs through npm. That entry sets `LABBY_MCP_NO_BUNDLED_SKILLS=1`, so that Labby doesn't list the same skills a second time. See [the skills inside Labby](services/SKILLS.md#skills-that-come-with-labby).
 
-The Claude usage plugin at `plugins/labby/` stays available for existing
-marketplace consumers; `plugins/install-labby/` owns the HTTP MCP client setup.
+It contains no program and no hooks either. Setting up a server stays with `install-labby` and `labby setup`.
 
-## Marketplace distribution
+## Packages for one app
 
-Labby no longer generates or publishes an in-product plugin marketplace. The marketplace
-moved to a dedicated repo, [dendrite](https://github.com/dinglebear-ai/dendrite), so it
-is decoupled from this Rust workspace. Dendrite catalogs both plugin packages (via a
-`git-subdir` source pointing at this repo) alongside the other Labby/Labby plugins
-and third-party entries.
+`plugins/labby/claude/` and `plugins/labby/codex/` are complete packages: an Agent Plugins `plugin.json`, copies of the six skills, and the same skills where the app looks for them. Other apps can connect to Labby over MCP, but have no package here.
 
-Install `labby` with `scripts/install.sh` (above). Plugin marketplace discovery and distribution now belong to Dendrite; Labby does not expose a `marketplace` dispatch service or marketplace web surface.
+`plugins/labby/` itself stays for people who installed it from the Claude marketplace.
 
-Labby does not inspect, install, or uninstall Claude Code plugins as part of the
-setup service. Host configuration belongs to Labby's Settings, setup CLI, and
-configuration surfaces. Capability-affecting host problems are exposed through
-Doctor and the global capability-health warning instead of being hidden behind
-client-plugin hooks or transport-specific guards.
+## Change a plugin
 
-`labby help` is offline and derives from the compiled Clap command graph;
-`labby help --all` expands the command tree. MCP service discovery through
-`lab://catalog` is a separate, environment-aware surface. Do not use CLI help
-as evidence that a running gateway exposes a service.
+The skills live in `plugins/labby/.apm/skills/`. Edit them there, and never in a package or in an app's own copy. The entries in the top folder's `skills/` are links to them. Then run:
+
+```bash
+python3 scripts/generate-native-plugins.py
+python3 scripts/generate-native-plugins.py --check
+```
+
+Commit what that changes. The `native-plugins` job in CI runs it again with APM 0.31.0 and fails if something differs. It also compares the installer plugin's skill.
+
+- If a skill brings a new way of working, also change what the program carries inside and what its tool says about itself. The [contributor rules](../AGENTS.md#plugin-primitives-source-and-regeneration) and the [plugin guide](../plugins/labby/AGENTS.md#primitive-ownership) say how.
+- The `# x-release-please-version` mark in `apm.yml` lets Release Please keep its version equal to Labby's.
+- `scripts/ci/test_native_plugin_generation.py`, part of `just docs-check`, checks that the suggested address is the one setup uses, and that every package names the same license.
+- The [microsandbox skill](../plugins/labby/.apm/skills/implement-in-microsandbox/SKILL.md) guides work in a sandbox that you have allowed. It adds no way to deploy, and changes nothing in production.
+
+To see which commands your Labby has, use `labby help`, or `labby help --all` for all of them. That works offline and comes from the program. What a running Labby offers over MCP is in `lab://catalog`, and can differ.

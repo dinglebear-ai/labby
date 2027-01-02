@@ -1,186 +1,122 @@
 ---
-title: "Stdio MCP Proxy Guide"
+title: "Share a local MCP server"
 created: "2026-08-01"
-updated: "2026-10-04"
+updated: "2027-01-02"
 ---
 
-# Stdio MCP Proxy
+# Share a local MCP server
 
-`labby proxy` runs a stdio MCP server in the foreground and exposes its tools
-as a Streamable HTTP endpoint. With `--mcp-json`, it aggregates local stdio
-and remote HTTP servers from a `.mcp.json`. Funnel makes the endpoint reachable
-from the public internet; Labby permits Funnel only with OAuth. In Funnel mode, this
-single proxy process also serves the OAuth routes, including the Google
-callback. It needs durable Labby OAuth state but no separate `labby serve`.
+Many MCP servers are programs that run on your computer and talk only to the app that started them (stdio). `labby proxy` starts such a server and gives it a web address, so that other apps and devices can use it too. It can do the same for several servers at once from a `.mcp.json` file, including ones that are already on the web.
 
-## The 30-second version
+You choose who can reach the address:
 
-**You need:** Node.js, signed-in Tailscale with Funnel enabled, and Apple
-Silicon or Linux with KVM. Verify the selected release includes Funnel proxy support with `proxy --help`.
+- **Only this computer** (`--local`).
+- **The devices in your tailnet**, through Tailscale Serve. This is what you get if you choose nothing.
+- **The whole internet**, through Tailscale Funnel. Labby allows this only with a Google sign-in (OAuth).
 
-1. **Get your Google callback first:**
+It runs as long as its window stays open. With Funnel, this one program also handles the sign-in, so you don't need `labby serve` beside it. Its sign-in data has to stay in your Labby folder.
+
+## The short version: ChatGPT with a sandbox
+
+**You need** Node.js, Tailscale signed in with Funnel turned on, and a Mac with Apple Silicon or Linux with KVM. Check that `proxy --help` of your Labby version lists `--funnel`.
+
+1. **See which address Google has to send people back to:**
 
    ```console
    npx -y @dinglebear/labby proxy --funnel --port 443
    ```
 
-   Copy the printed callback into a Google Cloud **Web application** OAuth
-   client's authorized redirect URIs. This preview publishes nothing.
-2. **Configure OAuth and save defaults.** Replace the example origin with the
-   printed origin; provide your Google client ID, secret, and admin email when
-   setup requests them:
+   This only shows it and opens nothing to the internet. In Google Cloud, create an OAuth client of the type **Web application**, and add the address to its authorized redirect URIs.
+2. **Set up the sign-in and save your choices.** Use the address that was printed in place of the example. Setup asks for your Google client ID, its secret and the admin's email:
 
    ```console
    npx -y @dinglebear/labby setup --role server --auth oauth --oauth google --public-url https://YOUR-NODE.ts.net
    npx -y @dinglebear/labby config proxy set --exposure funnel --auth oauth --port 443 --yes
    ```
 
-3. **Start it and keep it running:**
+3. **Start it and leave it running:**
 
    ```console
    npx -y @dinglebear/labby proxy -- npx -y microsandbox-mcp
    ```
 
-4. **Connect ChatGPT:** enable Developer mode, create an app using the printed
-   `/mcp` URL and **OAuth**, then sign in with Google.
-5. **Ask ChatGPT:** “Check the Microsandbox runtime, install it if needed,
-   then create, run, and remove a test sandbox.”
+4. **Connect ChatGPT.** Turn on Developer mode, create an app with the printed `/mcp` address and **OAuth**, and sign in with Google.
+5. **Ask ChatGPT:** "Check the Microsandbox runtime, install it if needed, then create, run, and remove a test sandbox."
 
-Keep `~/.labby` across restarts. Subscriptions work; no OpenAI API integration
-is required. See the detailed steps below for prerequisites and troubleshooting,
-or use the [private OpenAI tunnel](#optional-private-mcp-connection-with-openai-secure-mcp-tunnel).
+Keep the folder `~/.labby` between runs. A ChatGPT subscription is enough, and you don't need OpenAI's API. The same steps with more detail come next. To keep the address off the internet, use [OpenAI's tunnel](#keep-it-private-with-openais-tunnel).
 
-## ChatGPT web with Google OAuth and Microsandbox
+## ChatGPT with Google sign-in, step by step
 
-Guided ChatGPT setup defaults to public HTTPS 443. Keep existing mappings; use another node if 443 is occupied, or explicitly select an alternate supported Funnel port. Labby binds a separate unprivileged local loopback port.
+Guided setup uses port 443. If 443 is already in use on this computer, keep what is there and use another computer, or choose another port that Funnel allows. Labby itself listens on a different port, which only this computer can reach.
 
-Run `npx -y @dinglebear/labby setup --chatgpt --dry-run` to derive the callback before registering a Google client. This preview reports missing credential names without requesting secrets or writing configuration.
+To see Google's address before you create the client, you can also run `npx -y @dinglebear/labby setup --chatgpt --dry-run`. It names the settings that are missing, and neither asks for secrets nor saves anything.
 
-Labby and the Microsandbox MCP adapter can both run through `npx`; there is no
-separate manual Labby binary install for this path. You still need Node.js
-22+ and Tailscale. The Microsandbox runtime can be installed through its MCP
-tools after connecting ChatGPT. The Labby npm launcher downloads
-the matching native Labby release binary on first use and verifies its release
-checksum. A download that breaks off, receives no data for 30 seconds, or is
-redirected from HTTPS to HTTP ends with an error; run the command again to
-retry. The launcher does not verify the release's build attestation; use the
-[verified installer](../../README.md) if that provenance check is
-required. The npm launcher supports macOS Apple Silicon and Linux x86-64.
-Keep npm's cache and `$LABBY_HOME` available across runs.
-The commands below require a Labby release containing Funnel proxy support.
-Verify `proxy --help` lists `--funnel` and `--mcp-json` in the selected release.
-If either is absent, replace `npx -y @dinglebear/labby` with a checkout binary
-containing those features. Keep the child command `npx -y microsandbox-mcp`
-as shown.
+Labby and the Microsandbox server both run through `npx`, so you don't have to install Labby first. You need Node.js 22 or newer and Tailscale. Microsandbox itself can be installed from ChatGPT once it is connected.
 
-1. Install Tailscale on the host that will run Labby and the microVMs. On
-   macOS, Funnel requires a Tailscale open source variant. Sign in,
-   enable Funnel for the node in the tailnet admin console, and ensure its
-   HTTPS certificate is available. Run this **before** creating Google OAuth
-   credentials:
+What to know about `npx -y @dinglebear/labby`:
+
+- The first run downloads the Labby program for your computer and compares its checksum with the release.
+- If the download breaks off, gets nothing for 30 seconds or is sent from HTTPS to HTTP, it ends with an error. Run the command again.
+- It doesn't check the signed proof of where the program was built. If you need that, use the [installer that does](../../README.md).
+- It works on Macs with Apple Silicon and on Linux x86-64.
+- Keep npm's cache and `$LABBY_HOME` between runs.
+
+The commands below need a Labby version whose `proxy --help` lists `--funnel` and `--mcp-json`. If yours doesn't, build Labby from its code and use that program in place of `npx -y @dinglebear/labby`. Leave `npx -y microsandbox-mcp` as it is.
+
+1. Install Tailscale on the computer that will run Labby and the sandboxes. On a Mac, Funnel needs one of the open source versions of Tailscale. Sign in, turn on Funnel for this computer in the admin console, and make sure it has its HTTPS certificate. Do this **before** you create the Google client:
 
    ```console
    npx -y @dinglebear/labby proxy --funnel --port 443
    ```
 
-   Labby reads the node's public DNS name from `tailscale status --json` and
-   prints the exact Google redirect URI and MCP URL when provider credentials
-   are absent. The preview starts no child and makes no public mapping. Record
-   the printed port; use that same port on every run
-   so the callback and ChatGPT connector URL stay stable. Funnel supports
-   HTTPS ports 443, 8443, and 10000.
-2. In Google Cloud, configure the OAuth consent screen, then create a **Web
-   application** OAuth client. Add the printed redirect URI to its authorized
-   redirect URIs. Save the client ID and secret. Set up
-   [Labby Google OAuth](../services/SETUP.md#google-oauth-and-chatgpt-web)
-   using the printed origin as `--public-url`, and select `--auth oauth`:
+   Labby gets this computer's public name from `tailscale status --json`. As long as the Google settings are missing, it prints Google's redirect address and the MCP address, and starts nothing. Note the port, and use the same one every time. Otherwise both addresses change. Funnel allows the HTTPS ports 443, 8443 and 10000.
+2. In Google Cloud, set up the OAuth consent screen. Then create an OAuth client of the type **Web application**, and add the printed address to its authorized redirect URIs. Save the client ID and the secret. Now set up [Google sign-in in Labby](../services/SETUP.md#google-oauth-and-chatgpt-web), with the printed name as `--public-url`:
 
    ```console
    npx -y @dinglebear/labby setup --role server --auth oauth --oauth google \
      --public-url https://node.example.ts.net
    ```
 
-   Provide `LABBY_GOOGLE_CLIENT_ID`, `LABBY_GOOGLE_CLIENT_SECRET`, and
-   `LABBY_AUTH_ADMIN_EMAIL` through the setup's secret inputs. Server setup without `--deployment` prepares authentication without
-   installing or starting a daemon. The proxy initializes its durable OAuth
-   state on first startup. Keep `$LABBY_HOME`, its `.env`,
-   auth database, and signing key across restarts. The configured public origin
-   must exactly match the Funnel origin, including its port.
-   Save the proxy defaults once, using the same port:
+   Setup asks for `LABBY_GOOGLE_CLIENT_ID`, `LABBY_GOOGLE_CLIENT_SECRET` and `LABBY_AUTH_ADMIN_EMAIL`. Without `--deployment` it only prepares the sign-in, and installs or starts nothing in the background. The first start of the proxy creates the rest. Keep `$LABBY_HOME` with its `.env`, its sign-in database and its signing key. The public address in the settings must be exactly Funnel's, with its port.
+
+   Save your choices once, with the same port:
 
    ```console
    npx -y @dinglebear/labby config proxy set \
      --exposure funnel --auth oauth --port 443 --yes
    ```
-3. Ensure the host supports local microVMs: Linux needs KVM access, and macOS
-   requires Apple Silicon. The official
-   [microsandbox-mcp](https://github.com/superradcompany/microsandbox-mcp)
-   adapter starts through `npx` even before the runtime is installed. It
-   exposes `runtime_check` and `runtime_install` for the next step; starting
-   the adapter alone does not automatically install the runtime.
-4. Start the proxy. It reads Funnel, OAuth, and the stable port from the saved
-   configuration, so subsequent runs need no exposure or port flags:
+3. Make sure that the computer can run small virtual machines. Linux needs KVM, and a Mac needs Apple Silicon. The official [microsandbox-mcp](https://github.com/superradcompany/microsandbox-mcp) server starts before Microsandbox is installed. It doesn't install it by itself, but offers `runtime_check` and `runtime_install` for that.
+4. Start the proxy. It uses the choices you saved:
 
    ```console
    npx -y @dinglebear/labby proxy -- npx -y microsandbox-mcp
    ```
 
-   Pin the MCP package for a durable deployment. The proxy runs in the
-   foreground and prints its exact public `/mcp` URL. Keep it running.
-   `--funnel` selects OAuth automatically. Explicit `--auth none`, `bearer`,
-   or `tailnet` fails before publication. The longer
-   `--print-google-callback` option remains available to reprint the callback
-   later without starting the proxy.
-5. Enable [ChatGPT web developer mode](https://developers.openai.com/api/docs/guides/developer-mode)
-   in **Settings → Security and login**. Open **ChatGPT Plugins**, select the
-   plus button, and create a developer-mode app with the printed URL and OAuth
-   authentication, then
-   complete Labby's Google sign-in. On Business, a workspace admin/owner enables
-   developer mode and creates the app; Enterprise/Edu admins grant developer
-   access. Ask ChatGPT to call `runtime_check`, use `runtime_install` if needed,
-   and check again. Then create, run, and remove one disposable sandbox.
-   If MCP installation fails, use the official
-   [manual runtime installer](https://docs.microsandbox.dev/getting-started/quickstart)
-   on the host, then repeat `runtime_check`:
+   It prints its public `/mcp` address and keeps running. If you keep this for long, name a fixed version of the MCP package. `--funnel` always uses the Google sign-in: with `--auth none`, `bearer` or `tailnet` it stops before anything is public. To see Google's address again later without starting the proxy, add `--print-google-callback`.
+5. Turn on [ChatGPT's developer mode](https://developers.openai.com/api/docs/guides/developer-mode) in **Settings**, then **Security and login**. Open **ChatGPT Plugins**, select the plus button, and create an app with the printed address and OAuth. Then sign in with Google. On Business, a workspace admin or owner turns on developer mode and creates the app. On Enterprise and Edu, an admin gives you access to it.
+
+   Ask ChatGPT to call `runtime_check`, to use `runtime_install` if needed, and to check again. Then let it create, run and remove one test sandbox. If the installation fails, use Microsandbox's own [installer](https://docs.microsandbox.dev/getting-started/quickstart) on the computer, and repeat `runtime_check`:
 
    ```bash
    curl -fsSL https://install.microsandbox.dev | sh
    ```
 
-   Developer mode supports read and write tools on Plus, Pro, Business,
-   Enterprise, and Education web accounts, subject to confirmation settings and
-   workspace permissions. Select Developer mode and the app in the chat composer
-   before asking it to control a sandbox.
+   Developer mode can read and change things on Plus, Pro, Business, Enterprise and Education accounts on the web. What it asks first depends on your settings and your workspace. Choose Developer mode and the app in the message box before you ask for a sandbox.
 
-The proxy exposes the Microsandbox MCP tools directly. It does not install a
-coding agent inside a VM, manage task worktrees, or turn a one-off command
-sandbox into a durable worker. Give each task an explicit source transfer,
-agent runtime, resource limit, and cleanup plan.
+ChatGPT gets Microsandbox's tools as they are. Labby doesn't put a coding agent into the sandbox, doesn't keep folders for your tasks, and doesn't make a sandbox last. For each task, say how the files get in, which agent runs there, how much it may use and who cleans up.
 
-ChatGPT subscriptions can use custom MCP apps; a Responses API integration is
-not required.
+### Keep it private with OpenAI's tunnel
 
-### Optional: private MCP connection with OpenAI Secure MCP Tunnel
+[Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) connects ChatGPT to an address that isn't on the internet. Who may use it is decided by the permissions in your OpenAI organization and workspace. If you want the Google sign-in, use Funnel as above.
 
-[Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
-can connect ChatGPT to a private MCP endpoint. This alternative uses OpenAI
-organization/workspace permissions; the Google OAuth Funnel flow above remains
-available when Google sign-in is required.
-
-1. In [Platform tunnel settings](https://platform.openai.com/settings/organization/tunnels),
-   create a tunnel and associate its owning Platform organization and target
-   ChatGPT workspace. Personal accounts use their personal Platform organization.
-   Creating a tunnel requires **Tunnels Read + Manage**; running/selecting it
-   requires **Tunnels Read + Use**.
-2. Download `tunnel-client` from those settings or the
-   [official release](https://github.com/openai/tunnel-client/releases/latest).
-   Start a loopback-only Labby proxy; record its URL:
+1. In the [tunnel settings](https://platform.openai.com/settings/organization/tunnels), create a tunnel, and choose the Platform organization that owns it and the ChatGPT workspace. A personal account uses its own organization. You need **Tunnels Read + Manage** to create one, and **Tunnels Read + Use** to run or choose one.
+2. Download `tunnel-client` there or from its [releases](https://github.com/openai/tunnel-client/releases/latest). Start a proxy that only this computer can reach, and note its address:
 
    ```console
    npx -y @dinglebear/labby proxy --local --auth none --port 18765 -- npx -y microsandbox-mcp
    ```
 
-3. Supply the runtime API key as `CONTROL_PLANE_API_KEY`, then configure and run:
+3. Put the runtime API key in `CONTROL_PLANE_API_KEY`. Then set up the tunnel and run it:
 
    ```console
    tunnel-client init --sample sample_mcp_stdio_local --profile labby \
@@ -189,18 +125,13 @@ available when Google sign-in is required.
    tunnel-client run --profile labby
    ```
 
-4. Create the ChatGPT developer-mode app with **Connection → Tunnel**, select
-   the tunnel, and choose **No Authentication** for this private endpoint.
-   Keep both processes running. Never publish this unauthenticated listener.
+4. Create the app in ChatGPT with **Connection**, then **Tunnel**. Choose your tunnel and **No Authentication**. Leave both programs running. **Never put this address on the internet: it has no sign-in.**
 
-Tunnel transport does not automatically make an OAuth authorization server
-reachable for browser sign-in. If you select OAuth, its issuer and callback must
-still be reachable. Consult the linked tunnel documentation for permission and
-workspace-association troubleshooting.
+The tunnel doesn't make a sign-in page reachable. If you choose OAuth, the browser still has to reach the sign-in and Google's redirect address. OpenAI's page above helps with permissions and workspaces.
 
-## Zero-flag quickstart
+## Share one server in your tailnet
 
-Run the one-time setup, check the host, then launch a JavaScript server:
+Set it up once, check the computer, and start the server:
 
 ```console
 labby config proxy set
@@ -208,10 +139,7 @@ labby doctor proxy
 labby proxy /path/to/dist.js
 ```
 
-The built-in defaults are Tailscale Serve exposure, tailnet authentication,
-`/mcp`, and a random port from 49152 through 65535. After setup, the normal run
-needs no proxy flags. Startup prints the resolved child command, public URL,
-exposure, and auth policy, then waits for Ctrl+C.
+If you change nothing, the devices in your tailnet can reach it through Tailscale Serve, without another sign-in, at `/mcp` on a random port from 49152 to 65535. Labby prints what it started and where, and waits for Ctrl+C:
 
 ```text
 MCP proxy ready
@@ -224,60 +152,50 @@ MCP proxy ready
 Press Ctrl+C to stop.
 ```
 
-Use `--json` for one machine-readable readiness object. It contains `url`,
-`exposure`, `auth`, `external_port`, `local_addr`, `command`, `child_pid`, and
-`protocol_version`. It never contains a bearer token, OAuth token, lease ID,
-authorization header, or child environment value.
+For a script, `--json` prints one object with `url`, `exposure`, `auth`, `external_port`, `local_addr`, `command`, `child_pid` and `protocol_version`. It never holds a token, a lease ID, a sign-in header or a value from the server's environment.
 
-## Command and launcher resolution
+## Say which server to start
 
-Labby parses its options only before the first child token. Everything after
-that token belongs to the child, including values beginning with `-`:
+Labby's own options come before the server. Everything after the server's name belongs to the server, even if it starts with `-`:
 
 ```console
 labby proxy /path/to/dist.js --workspace /srv/data --read-only
 labby proxy --port 52177 /path/to/dist.js --child-flag
 ```
 
-An explicit separator is accepted but is not normally required:
+You can put `--` between them, but rarely need to:
 
 ```console
 labby proxy -- npx -y @modelcontextprotocol/server-filesystem /srv/data
 ```
 
-The first child token resolves in this order:
+Labby works out how to start it in this order:
 
-1. An existing executable file runs directly.
-2. An existing file with a valid shebang runs directly when executable; on
-   Unix, a non-executable file may use a standards-compliant interpreter plus
-   one optional shebang argument.
-3. `.js`, `.mjs`, and `.cjs` files use `node` from `PATH`.
-4. `.py` files use `python3` from `PATH`.
-5. A bare command is resolved through `PATH`.
-6. An unknown, non-executable file fails with an explicit-command suggestion.
+1. A program file is run as it is.
+2. A file whose first line names its interpreter (a shebang) is run that way. On Unix this also works if the file isn't marked as a program, with the usual interpreters and one argument.
+3. `.js`, `.mjs` and `.cjs` files run with `node` from your `PATH`.
+4. `.py` files run with `python3` from your `PATH`.
+5. A plain name is looked up in your `PATH`.
+6. For any other file, Labby stops and suggests naming the command.
 
-Labby never invokes a shell. TypeScript has no inferred launcher; use a
-shebang or an explicit command such as `labby proxy -- npx tsx server.ts`.
-Arguments are retained as `OsString`, including non-UTF-8 Unix arguments.
-`--cwd` changes the child working directory; otherwise the caller's current
-directory is used.
+Labby never uses a shell for this. It doesn't guess how to run TypeScript either: add a shebang, or name the command, such as `labby proxy -- npx tsx server.ts`. Arguments reach the server unchanged, even if they aren't valid UTF-8 (`OsString`). The server starts in the folder you are in, or in the one you name with `--cwd`.
 
-## Exposure, authentication, ports, and output
+## Choose who can reach it, and how they sign in
 
-| Setting | Behavior |
+| Setting | What it does |
 | --- | --- |
-| `tailscale` exposure | Binds HTTP to loopback, publishes one HTTPS port with Tailscale Serve, and prints the tailnet URL. This is the default. |
-| `funnel` exposure | Binds HTTP to loopback and publishes one public HTTPS port with Tailscale Funnel. Requires OAuth and port 443, 8443, or 10000. Random mode tries 443, 8443, then 10000. |
-| `local` exposure | Binds and prints a loopback HTTP URL only. Use `--local`; it never binds a LAN wildcard. |
-| `tailnet` auth | Adds no application token. Reachability and grants are owned by Tailscale. Valid only with Tailscale exposure. This is the default. |
-| `bearer` auth | Requires the separate proxy bearer token on every MCP request and SSE stream. A request without it gets `401` with a plain `WWW-Authenticate: Bearer` challenge: there is no OAuth server to discover. |
-| `oauth` auth | Validates Labby-issued JWTs for the exact proxy resource URL and configured scopes. Funnel hosts its own OAuth router; Serve uses a live OAuth daemon. |
-| `none` auth | Adds no application authentication. Intended for explicit loopback use such as `--local --auth none`. |
-| random port | Chooses an unused external Serve port from the configured range, with collision retries. |
-| fixed port | Uses the numeric `proxy.port` or one-run `--port`; startup fails rather than replacing an existing mapping. |
-| port with `local` exposure | A fixed port is the loopback port; `random` lets the operating system choose. `--local` ignores a `proxy.port` saved for `tailscale` or `funnel` exposure. |
+| exposure `tailscale` | The devices in your tailnet can reach it, at one HTTPS port through Tailscale Serve. This is the default. Labby itself listens only on this computer. |
+| exposure `funnel` | Anyone on the internet can reach it, at one HTTPS port through Tailscale Funnel. Needs OAuth and port 443, 8443 or 10000. With `random` it tries 443, 8443 and 10000, in that order. |
+| exposure `local` | Only this computer can reach it, over HTTP. Use `--local`. It never listens for other computers in your network. |
+| sign-in `tailnet` | No extra sign-in: Tailscale decides who gets through. Only with Tailscale. This is the default. |
+| sign-in `bearer` | Each request and stream needs the proxy's own token. Without it, the answer is `401` with a plain `WWW-Authenticate: Bearer`, because there is no sign-in page to point to. |
+| sign-in `oauth` | Each request needs a token that Labby gave out for exactly this address and the scopes you set. With Funnel, the proxy handles the sign-in itself. With Serve, a running `labby serve` does. |
+| sign-in `none` | No sign-in. Meant for this computer only, as in `--local --auth none`. |
+| port `random` | A free port from your range. If it is taken, Labby tries another. |
+| a fixed port | The number in `proxy.port`, or `--port` for one run. If something is there already, Labby stops and leaves it alone. |
+| the port with `local` | A fixed port is the one on this computer. With `random`, the system chooses. `--local` ignores a `proxy.port` you saved for `tailscale` or `funnel`. |
 
-One-run examples:
+For one run:
 
 ```console
 labby proxy --port 52177 /path/to/dist.js
@@ -287,30 +205,22 @@ printf '%s\n' "$TOKEN" | labby proxy --auth bearer --bearer-token-stdin /path/to
 labby proxy --local --auth none /path/to/dist.js
 ```
 
-`--bearer-token` also implies bearer mode, but shell history and process
-inspection can expose literal command-line secrets. Prefer setup-generated
-storage, the environment, or `--bearer-token-stdin`.
+`--bearer-token` works too, but a secret in a command can be seen in your shell's history and in the list of running programs. Better let setup store it, or use the environment or `--bearer-token-stdin`.
 
-There is no silent fallback. A Tailscale, bearer, OAuth, port, child, or
-publication failure stops startup; a runtime failure begins owned cleanup.
+Labby never switches to something weaker by itself. If Tailscale, the sign-in, the port or the server fails at the start, nothing starts. If something fails later, Labby stops and cleans up what it opened.
 
-## Configuration and precedence
+## Settings
 
-The effective order is:
+What counts first:
 
-1. one-run CLI options;
-2. existing process environment, then values loaded from exactly
-   `$LABBY_HOME/.env` (normally `~/.labby/.env`) for unset names;
-3. exactly `$LABBY_HOME/config.toml` when the absolute override is set,
-   otherwise `~/.labby/config.toml`;
-4. built-in defaults.
+1. the options of this run
+2. your environment, and then `$LABBY_HOME/.env` (normally `~/.labby/.env`) for names that aren't set
+3. `$LABBY_HOME/config.toml` if you set `LABBY_HOME`, otherwise `~/.labby/config.toml`
+4. the defaults
 
-Only secret and executable/logging controls use environment variables. Proxy
-preference keys do not have implicit one-to-one environment aliases. The
-working directory does not participate in configuration discovery. See
-[Runtime Configuration](../runtime/CONFIG.md) for the canonical path contract.
+Only secrets, paths to programs and logging can be set in the environment. The choices in the table below can't. Labby doesn't look for settings in the folder you are in. [Settings](../runtime/CONFIG.md) has the exact rules for these paths.
 
-Complete `[proxy]` table:
+All of `[proxy]`, with the defaults:
 
 ```toml
 [proxy]
@@ -326,71 +236,55 @@ inherit_env = []
 shutdown_grace_ms = 3000
 ```
 
-| Key | Accepted values and validation |
+| Setting | What you can use |
 | --- | --- |
-| `proxy.exposure` | `tailscale`, `funnel`, or `local`; default `tailscale`. |
-| `proxy.auth` | `tailnet`, `bearer`, `oauth`, or `none`; default `tailnet`. `local` plus `tailnet` is rejected. |
-| `proxy.path` | Absolute, non-root path without query, fragment, `.` segments, or `..` segments; default `/mcp`. |
-| `proxy.port` | `"random"` or a nonzero integer. It is the external HTTPS port for Tailscale publication, and the loopback port for `local` exposure. |
-| `proxy.port_range_start` | First random candidate; default `49152`, minimum `1024`. |
-| `proxy.port_range_end` | Last random candidate; default `65535`, and not below the start. |
-| `proxy.bearer_token_env` | Valid environment-variable name containing the bearer secret; default `LABBY_PROXY_BEARER_TOKEN`. |
-| `proxy.oauth_scopes` | Non-empty, whitespace-free scope tokens; default `mcp:read` and `mcp:write`. |
-| `proxy.inherit_env` | Extra valid ambient variable names copied into the otherwise scrubbed child environment. |
-| `proxy.shutdown_grace_ms` | Validated range `1..=60000`; default `3000`. |
+| `proxy.exposure` | `tailscale`, `funnel` or `local`. |
+| `proxy.auth` | `tailnet`, `bearer`, `oauth` or `none`. `local` with `tailnet` is refused. |
+| `proxy.path` | A path that starts with `/` and is more than that, without `?`, `#`, `.` or `..` parts. |
+| `proxy.port` | `"random"` or a number other than 0. It is the public HTTPS port, or this computer's port with `local`. |
+| `proxy.port_range_start` | The first random port. Default `49152`, at least `1024`. |
+| `proxy.port_range_end` | The last random port. Default `65535`, not below the first. |
+| `proxy.bearer_token_env` | The name of the variable that holds the token. Default `LABBY_PROXY_BEARER_TOKEN`. |
+| `proxy.oauth_scopes` | At least one scope, without spaces. Default `mcp:read` and `mcp:write`. |
+| `proxy.inherit_env` | Names of more variables to hand to the server. |
+| `proxy.shutdown_grace_ms` | How long the server gets to stop, in milliseconds, in the range `1..=60000`. Default `3000`. |
 
-Generated machine-readable and Markdown inventories are in
-[`proxy-config-reference`](../generated/proxy-config-reference.md) and the
-[`environment reference`](../generated/env-reference.md).
+The lists made from the code are the [`proxy-config-reference`](../generated/proxy-config-reference.md) and the [`environment reference`](../generated/env-reference.md).
 
-Proxy-relevant environment variables:
+Variables that matter here:
 
-| Variable | Purpose |
+| Variable | What it is for |
 | --- | --- |
-| `LABBY_PROXY_BEARER_TOKEN` | Default secret source. If `bearer_token_env` names another key, that configured key is used instead. |
-| `LABBY_TAILSCALE_BIN` | Overrides the `tailscale` executable used by publication and proxy preflight. |
-| `LABBY_GW_UPSTREAM_STDERR` | Controls the redacted child-stderr forwarding level; default `debug`, and `off` discards it. |
-| `LABBY_HOME` | Absolute durable-state root. Relocates config/secrets and fixes the access store at `$LABBY_HOME/access.db`; relative values fail closed. |
-| `LABBY_MCP_HTTP_HOST`, `LABBY_MCP_HTTP_PORT` | First live-daemon candidate for OAuth lease actions. |
-| `LABBY_MCP_HTTP_TOKEN` | Authenticates the proxy CLI to the daemon's admin gateway action route; it is not accepted by the proxied OAuth resource. |
-| `LABBY_PUBLIC_URL`, `LABBY_MCP_GATEWAY_URL` | Public live-daemon fallback candidates and stable OAuth issuer configuration, as described in the OAuth guide. |
-| `LABBY_PROXY_TEST_RENEW_MS` | Test-only renewal interval available with `proxy-testkit`; never use it as production configuration. |
+| `LABBY_PROXY_BEARER_TOKEN` | The token, unless `bearer_token_env` names another variable. |
+| `LABBY_TAILSCALE_BIN` | Which `tailscale` program to use. |
+| `LABBY_GW_UPSTREAM_STDERR` | At which log level the server's error output is logged, without secrets. Default `debug`. `off` throws it away. |
+| `LABBY_HOME` | The folder for everything Labby keeps, as a full path. Settings, secrets and `$LABBY_HOME/access.db` are there. Labby refuses a relative path. |
+| `LABBY_MCP_HTTP_HOST`, `LABBY_MCP_HTTP_PORT` | Where to look first for a running Labby, for OAuth over Serve. |
+| `LABBY_MCP_HTTP_TOKEN` | Lets the proxy command talk to that Labby as an admin. It is no key to the shared server. |
+| `LABBY_PUBLIC_URL`, `LABBY_MCP_GATEWAY_URL` | Where to look next, and the address that gives out sign-ins. See the OAuth guide. |
+| `LABBY_PROXY_TEST_RENEW_MS` | Only for tests, in builds with `proxy-testkit`. Never use it for real. |
 
-`PATH` is consulted for launcher inference. Runtime-essential variables are
-copied by the stdio spawn policy; other ambient variables require
-`proxy.inherit_env`, `--inherit-env NAME`, or an explicit `--env NAME=VALUE`.
-The latter two are child-process inputs, not persisted proxy preferences.
+The server doesn't get your whole environment. It gets what programs need to run. Hand it more with `proxy.inherit_env` or `--inherit-env NAME`, or set a value with `--env NAME=VALUE`. The last two count for this run and aren't saved.
 
-## Setup, secrets, and doctor
+## Save your choices, and check them
 
-`labby config proxy set` is interactive on a terminal. For automation use `--yes`
-and explicit flags; `--dry-run` previews without mutation. The setup action
-preserves unrelated TOML keys, comments, and `.env` entries and is byte-stable
-on a second identical run.
+`labby config proxy set` asks you in the terminal. In a script, use `--yes` and the options. `--dry-run` shows what would change. Your other settings, comments and `.env` entries stay as they are, and running it twice changes nothing more.
 
-Bearer setup has two safe paths:
+For a token:
 
 ```console
-# Generate a new 64-character random hex token when none exists.
+# Make a new one of 64 random characters, if there is none.
 labby config proxy set --yes --auth bearer
 
-# Store a supplied token from stdin; the literal is never written to TOML.
+# Or store your own. It is never written to config.toml.
 printf '%s\n' "$TOKEN" | labby config proxy set --yes --bearer-token-stdin
 ```
 
-The non-secret preferences go to `$LABBY_HOME/config.toml`; the bearer secret
-goes to the environment key named by `proxy.bearer_token_env` in
-`$LABBY_HOME/.env`. Existing secrets are reused unless stdin supplies a
-replacement. On Unix, setup creates or repairs `$LABBY_HOME` to mode `0700`
-and `.env` to mode `0600`. Output, debug formatting, and JSON report only that
-a secret changed, never its value.
+Your choices go to `$LABBY_HOME/config.toml`. The token goes to `$LABBY_HOME/.env`, under the name in `proxy.bearer_token_env`. A token that is there stays, unless you hand in a new one. On Unix, setup makes sure that only you can open the folder (`0700`) and `.env` (`0600`). It tells you that a secret changed, and never shows it.
 
-`labby doctor proxy` with no route arguments performs the zero-route local
-preflight: proxy config validation, Node/Python launcher presence, selected
-auth prerequisites, Tailscale version/connectivity/DNS/Serve capability, and
-OAuth issuer/daemon/create-renew-release action checks where applicable.
+`labby doctor proxy` checks this computer: your settings, Node and Python, what the sign-in needs, and Tailscale's version, connection, name and Serve. With OAuth it also checks the sign-in and the running Labby.
 
-The older routed reverse-proxy doctor remains available and unchanged:
+With these options it does something else, and checks a public Labby address and its routes instead:
 
 ```console
 labby doctor proxy \
@@ -399,22 +293,11 @@ labby doctor proxy \
   --route /telemetry
 ```
 
-Supplying route arguments selects that public Labby/protected-route check; it
-does not run the local stdio-proxy preflight.
+## Share several servers
 
-## Multiple MCP servers
+Put a `.mcp.json` in `~/.labby` (or your `LABBY_HOME`), and run `npx -y @dinglebear/labby proxy` with your saved choices. If there is none, Labby looks beside its own program. With npx, that is the folder of the downloaded program. If there are two, the one in the Labby folder counts.
 
-Save a `.mcp.json` containing stdio entries in `~/.labby` (or the configured
-`LABBY_HOME`), then run `npx -y @dinglebear/labby proxy` with your saved proxy
-defaults. If no file is present there, Labby looks beside its native executable.
-For the npm launcher, that means the downloaded binary's directory, not the
-Node wrapper's directory. The Labby home file wins when both exist.
-
-An explicit child command bypasses discovery. `--mcp-json PATH` selects a
-specific file instead. An unreadable or invalid selected file fails startup;
-Labby does not silently try another configuration.
-
-Example `.mcp.json`:
+If you name a server in the command, the file isn't used. To use another file, name it with `--mcp-json PATH`. If that file can't be read or isn't right, Labby stops, and doesn't try another.
 
 ```json
 {
@@ -429,22 +312,17 @@ Example `.mcp.json`:
 npx -y @dinglebear/labby proxy --funnel --port 443 --mcp-json /path/to/.mcp.json
 ```
 
-The file can contain up to 16 named servers, mixing local stdio commands and
-remote Streamable HTTP endpoints. Stdio entries support `command`, `args`, and
-an `env` object. HTTP entries use `url`, optionally `type: "http"` or
-`type: "streamable-http"`, and `headers`. Native gateway `transport`,
-`socket_path`, lifecycle and exposure settings also pass through shared
-validation. Paths resolve relative to the file's directory unless `--cwd`
-overrides it. Selected `--inherit-env` values reach
-all servers; each JSON entry overrides those values, and explicit `--env` values
-have the highest priority. Unselected ambient secrets remain scrubbed.
-Labby starts an isolated local MCP aggregator and connects to every
-configured local or remote server before public publication. Tools are
-qualified by upstream name, such as `sandbox::runtime_check`, so matching tool names can coexist.
-Native tool names containing `::` are rejected before startup publication.
-Labby-owned control tools are excluded from this aggregate surface. The file
-and any environment secrets must be readable only by the operator. Streamable
-HTTP is supported; legacy standalone SSE transport is not.
+- **Up to 16 servers**, on this computer or on the web (Streamable HTTP). The older SSE way isn't supported.
+- **A server on this computer** has `command`, `args` and an `env` object.
+- **A server on the web** has `url` and `headers`, and if you like `type: "http"` or `type: "streamable-http"`.
+- Labby's own settings for servers, such as `transport` and `socket_path`, work here too and are checked the same way.
+- Paths start from the file's folder, unless you use `--cwd`.
+- Variables you hand over with `--inherit-env` reach every server. A server's own `env` counts before them, and `--env` before both. The servers get no other secrets of yours.
+- Labby connects to every server before it opens the address. Each tool has its server's name in front, such as `sandbox::runtime_check`, so two servers can have a tool of the same name. A tool whose own name has `::` in it stops the start.
+- Labby's own control tools aren't offered here.
+- Make sure that only you can read the file and the secrets it uses.
+
+A server on the web that needs a key:
 
 ```json
 {
@@ -455,183 +333,105 @@ HTTP is supported; legacy standalone SSE transport is not.
 }
 ```
 
-`bearer_token_env` selects a credential from the supplied entry environment,
-CLI environment overrides, or the running Labby installation. Common
-`headers: {"Authorization": "Bearer ..."}` entries are also accepted and
-translated into private gateway credential references. HTTP credentials are
-kept in the isolated aggregate home and are not implicitly copied to unrelated
-stdio children; explicit `--env` and `--inherit-env` selections still apply to
-child processes. Missing configured credentials fail startup; there is no
-anonymous fallback. Other custom headers use the gateway validation rules.
+`bearer_token_env` names the variable with the key. Labby looks in the server's `env`, in this run's options and in your Labby settings. `headers: {"Authorization": "Bearer ..."}` works too, and is kept as a private key. Labby doesn't hand these keys to your other servers, but what you name with `--env` and `--inherit-env` does reach the programs it starts. If a key is missing, Labby stops, and doesn't try without it. Other headers follow the same rules as for servers in Labby.
 
-## OAuth resource lifecycle
+## How the OAuth sign-in works
 
-The OAuth authorization server has a stable issuer such as
-`https://lab.example.com`. The ephemeral proxy is a separate protected
-resource. Its identity is the exact public URL, including port and path:
+Labby's sign-in has one lasting address, such as `https://lab.example.com`. Each shared server is a separate thing to sign in to. Its name is its exact public address, with port and path:
 
 ```text
 issuer:   https://lab.example.com
 resource: https://node.example.ts.net:53147/mcp
 ```
 
-Changing either `53147` or `/mcp` changes the JWT audience. Each random-port
-run therefore creates a distinct resource URL. Use a fixed `proxy.port` for a
-long-lived connector configuration; otherwise update the connector to the URL
-printed by every run.
+A token is good for one such address only. So with a random port, each run is a new address to apps. **For an app that you keep connected, use a fixed `proxy.port`.** Otherwise, give it the new address each time.
 
-With Funnel, OAuth startup requires `LABBY_AUTH_MODE=oauth`, Google provider
-credentials, and persistent signing and token state in `$LABBY_HOME`. The
-proxy serves its own authorization server at the Funnel origin and registers
-its exact `/mcp` URL as a protected resource. No daemon or lease is needed.
+**With Funnel** you need `LABBY_AUTH_MODE=oauth`, the Google client, and the keys and sign-ins that Labby keeps in `$LABBY_HOME`. The proxy handles the sign-in at the Funnel address itself.
 
-With Tailscale Serve, OAuth requires a stable `LABBY_PUBLIC_URL` (or equivalent
-`[auth]`/`[public_urls]` configuration), the same-host signing keys, and a
-reachable `labby serve` daemon. The CLI verifies the daemon's metadata and
-JWKS, checks the three lease actions, then dispatches through authenticated
-`POST /v1/gateway`:
+**With Serve** you need a lasting `LABBY_PUBLIC_URL` (or the same in `[auth]` or `[public_urls]`), the signing keys on the same computer, and a running `labby serve`. The proxy checks that Labby's sign-in information and keys can be reached, and then borrows a place there, called a lease, through `POST /v1/gateway`:
 
 - `gateway.oauth.resource_lease.create`
 - `gateway.oauth.resource_lease.renew`
 - `gateway.oauth.resource_lease.release`
 
-These are gateway actions, not dedicated `/v1/internal/*` routes. They require
-`lab:admin`; lease IDs are opaque secrets and are redacted from diagnostics.
+These need `lab:admin`. There are no `/v1/internal/*` routes for it. Lease IDs are secret and left out of logs.
 
-The default lease TTL is 120 seconds. The proxy renews every 40 seconds plus up
-to four seconds of jitter. Renewal failure terminates the proxy. Normal
-shutdown releases the lease. Forced termination cannot perform an async
-release, so the daemon ignores the expired lease and prunes expired entries on
-its 30-second sweep. Configured protected resources and ephemeral leases are
-separate registries, so route refresh does not erase active proxy resources.
+A lease lasts 120 seconds. The proxy renews it every 40 seconds, plus up to 4 seconds at random. If that fails, the proxy stops. When you stop it, it gives the lease back. If it is killed, it can't, so Labby ignores the lease once it is too old and clears old ones every 30 seconds. Leases are kept apart from the addresses in your settings, so changing those doesn't end a running proxy.
 
-The proxy serves RFC 9728 metadata at the public origin root:
+Apps find the sign-in through a file at the top of the public address (RFC 9728):
 
 ```text
 GET https://node.example.ts.net:53147/.well-known/oauth-protected-resource
 ```
 
-That document advertises the exact resource with port and `/mcp`. The
-`WWW-Authenticate` challenge points to the same root metadata URL. This direct
-proxy does not use the path-suffixed metadata URLs used by configured Gateway
-protected routes. Local HTTP OAuth is intentionally rejected because daemon
-leases accept HTTPS resources only; there is no bearer or no-auth downgrade.
+It names the exact address, with port and `/mcp`, and the `WWW-Authenticate` header points to it. The addresses you set up in Labby's gateway put their path into this file's address. This proxy doesn't. OAuth with `--local` is refused, because a lease needs HTTPS. Labby doesn't switch to a token or to no sign-in instead.
 
-## Tailscale Serve ownership and cleanup
+## What Labby does with Tailscale
 
-Before publication Labby checks `tailscale version`, connected status, the
-node DNS name, and `tailscale serve status --json`. It treats ports present in
-either Serve TCP or web maps as occupied. A fixed-port collision fails. Random
-mode retries collision-shaped claim failures, up to 32 candidates.
+First it checks `tailscale version`, the connection, this computer's name and `tailscale serve status --json`. A port that Serve uses for anything counts as taken. A fixed port that is taken stops the start. With `random`, Labby tries up to 32 ports.
 
-The owned Serve command is exact:
+Then it runs exactly this, or the same with `funnel` in place of `serve`:
 
 ```console
 tailscale serve --yes --https=<external-port> http://127.0.0.1:<local-port>
 ```
 
-Funnel uses the same command shape with `funnel` instead of `serve`.
-Readiness and periodic checks require both the exact loopback backend and
-`AllowFunnel=true` for the exact public authority. If a mapping switches
-between Serve and Funnel, Labby stops and refuses to remove that changed
-mapping during cleanup.
+It is ready when Tailscale shows this name, port and target. For Funnel, `AllowFunnel=true` has to be there for the exact address too. Labby keeps watching that and the `tailscale` program. If the entry disappears or changes, also from Serve to Funnel or back, Labby stops.
 
-Readiness requires the exact DNS-name, port, root handler, and loopback backend
-to appear in Serve status. While running, Labby watches both the foreground
-Serve child and that exact mapping. A disappeared or changed mapping is a
-runtime failure.
-
-On Ctrl+C, SIGTERM, SIGHUP (a closed terminal, unless `nohup` started the proxy)
-or a supervised component failure, cleanup stops HTTP, terminates the
-Serve child, waits for the mapping to disappear, reaps the stdio child, and
-releases the OAuth lease. A signal during startup stops what has started; an
-OAuth lease taken by then ends with its TTL. If the owned mapping remains, Labby re-reads status
-and runs only:
+It cleans up when you press Ctrl+C, when it is told to stop (SIGTERM), when its terminal closes (SIGHUP, unless you started it with `nohup`), or when one of its parts fails. It stops listening, ends the `tailscale` program, waits until the entry is gone, ends the server and gives back the lease. If you stop it while it starts, it stops what has started, and a lease it already had runs out by itself. If the entry is still there, Labby looks again and runs only this:
 
 ```console
 tailscale serve --yes --https=<external-port> off
 ```
 
-It does that only while the mapping still points to its recorded loopback
-backend. If ownership changed, cleanup refuses to remove it. Labby never calls
-`tailscale serve reset` and never rewrites unrelated mappings.
+It does so only while the entry still points to its own port. If someone changed it, Labby leaves it. It never uses `tailscale serve reset`, and never touches your other entries.
 
-After an uncatchable process crash or power loss, inspect status before manual
-recovery. Remove only the printed port and only after confirming its backend is
-the dead proxy's `127.0.0.1:<local-port>` target. Never use `serve reset` as a
-proxy cleanup shortcut. The OAuth lease recovers independently through TTL
-expiry; restart the proxy only after resolving any surviving exact-port
-mapping.
+**After a crash or a power cut**, look at the status before you clean up by hand. Remove only the port that was printed, and only if it still points to the dead proxy's `127.0.0.1:<local-port>`. Don't use `serve reset` for it, because that removes everything. The lease runs out by itself. Start the proxy again once the old entry is gone.
 
-## Security rationale
+## What keeps it safe
 
-- The HTTP listener binds only to `127.0.0.1`; remote exposure belongs to
-  Tailscale Serve. There is no LAN wildcard or public Funnel fallback.
-- RMCP Host validation admits loopback authorities and, when applicable, only
-  the exact public resource host plus port. Origin validation similarly admits
-  loopback origins and the exact public origin. Unexpected Host or Origin
-  values are rejected to resist DNS rebinding and browser cross-origin abuse.
-- The child is launched as argv without a shell. Its environment starts with
-  `env_clear`, then a small cross-platform runtime allowlist is restored,
-  followed by explicitly inherited and explicit values. Ambient Labby/OAuth
-  and upstream secrets are not inherited by default.
-- Child stderr is continuously drained so a full pipe cannot deadlock the MCP
-  server. Diagnostic tails pass through central stdio redaction before logs.
-- Bearer tokens use constant-time comparison and are separate from
-  `LABBY_MCP_HTTP_TOKEN`. OAuth disables static-admin-token fallback.
-- Unix process groups and Windows Job Objects own descendants so normal and
-  supervised shutdown reap package-runner trees, not only the immediate PID.
+- The proxy listens only on `127.0.0.1`. Only Tailscale makes it reachable from elsewhere. It never opens itself to your network, and never uses Funnel unless you choose it.
+- It answers only requests for this computer's own address or the exact public address, with port, and refuses web pages from anywhere else. That protects against websites that try to reach it through your browser.
+- The server is started without a shell, and with an almost empty environment (`env_clear`): what programs need to run, and what you hand over. Your secrets for Labby, OAuth and other servers aren't in it.
+- The server's error output is always read, so a full pipe can't block it, and secrets are taken out before it is logged.
+- Tokens are compared in constant time, and the proxy's token isn't `LABBY_MCP_HTTP_TOKEN`. With OAuth, the admin token doesn't work as a way in.
+- When Labby stops, it ends everything the server started, and not only the first program.
 
-## Troubleshooting
+## When something goes wrong
 
 `proxy command resolution failed`
-: Install `node`/`python3`, add the executable to `PATH`, use a valid shebang,
-  or provide the launcher explicitly after `--`. `.ts` is never guessed.
+: Labby doesn't know how to start the server. Install `node` or `python3`, add the program to your `PATH`, give the file a shebang, or name the command after `--`. Labby never guesses for `.ts`.
 
 `tailnet auth requires Tailscale exposure`
-: `--local` does not silently weaken `tailnet`. Select `--auth bearer` or
-  `--auth none` explicitly for loopback use.
+: You used `--local` with the Tailscale sign-in. Choose `--auth bearer` or `--auth none`.
 
 `Tailscale publication port ... is already configured`
-: Choose another fixed port or return to `port = "random"`. Inspect
-  `tailscale serve status --json`; do not reset unrelated routes.
+: Choose another port, or go back to `port = "random"`. `tailscale serve status --json` shows what is there. Don't reset your other entries.
 
-`Tailscale ... offline`, missing DNS name, or Serve capability failure
-: Run `labby doctor proxy`, then repair Tailscale connectivity and HTTPS Serve
-  support. Labby does not fall back to local exposure.
+`Tailscale ... offline`, no name, or Serve doesn't work
+: Run `labby doctor proxy`. Then fix Tailscale's connection or turn on HTTPS and Serve. Labby doesn't switch to this computer only.
 
 `bearer auth requires ...`
-: Run `labby config proxy set --yes --auth bearer`, export the configured key, or
-  pipe the secret to `--bearer-token-stdin`. Confirm the effective
-  `$LABBY_HOME/config.toml` sets the intended `bearer_token_env`.
+: There is no token. Run `labby config proxy set --yes --auth bearer`, set the variable, or hand it in with `--bearer-token-stdin`. Check that `bearer_token_env` in `$LABBY_HOME/config.toml` names the variable you mean.
 
 `proxy OAuth requires a stable Labby public issuer`
-: For Serve exposure, configure OAuth and `LABBY_PUBLIC_URL`, start `labby serve`,
-  and verify its authorization-server metadata. For Funnel, use the callback
-  preview, configure Google OAuth in the same Labby home, and reuse the
-  previewed port. Funnel uses its own public origin as issuer.
+: With Serve, set up OAuth and `LABBY_PUBLIC_URL`, start `labby serve`, and check that its sign-in information opens. With Funnel, look up Google's address, set up Google sign-in in the same Labby folder, and use the same port again.
 
 `live Labby daemon does not support proxy OAuth leases`
-: The CLI reached an older daemon. Upgrade/restart the daemon and confirm all
-  three lease actions appear in `GET /v1/gateway/actions`.
+: The running Labby is too old. Update and restart it. `GET /v1/gateway/actions` should then list the three lease actions.
 
-OAuth 401 for a token that works elsewhere
-: Obtain a token whose audience is the exact printed URL, including external
-  port and `/mcp`, and whose scopes cover `proxy.oauth_scopes`. A token for the
-  same host on another port is intentionally rejected.
+`401` with a token that works elsewhere
+: The token is for another address. Get one for exactly the printed address, with port and `/mcp`, and with the scopes in `proxy.oauth_scopes`. One for another port on the same computer is refused on purpose.
 
-Host or Origin rejected
-: Connect to the exact printed URL. Reverse proxies and browser clients must
-  preserve its authority and origin; do not replace the port or MCP path.
+Host or Origin refused
+: Use exactly the printed address. If another proxy is in between, it has to pass the address and origin on unchanged.
 
-Proxy exits after startup
-: Inspect redacted logs for child closure, HTTP exit, Serve/Funnel ownership
-  drift, or (in Serve OAuth mode) lease renewal failure. Cleanup errors are
-  attached to the primary failure rather than replacing it.
+The proxy stops after it started
+: Look in the log: the server ended, the web part ended, someone changed the Tailscale entry, or (OAuth with Serve) the lease couldn't be renewed. If cleaning up failed too, that is listed beside the first error.
 
-## Related documents
+## Read more
 
-- [Stable contract](../contracts/stdio-mcp-proxy.md)
-- [OAuth runtime](../runtime/OAUTH.md)
-- [Transport security](../surfaces/TRANSPORT.md)
-- [Generated CLI help](../generated/cli-help.md)
+- [The exact rules](../contracts/stdio-mcp-proxy.md)
+- [Sign-in with OAuth](../runtime/OAUTH.md)
+- [How connections are protected](../surfaces/TRANSPORT.md)
+- [All commands and options](../generated/cli-help.md)

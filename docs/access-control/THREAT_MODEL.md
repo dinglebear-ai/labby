@@ -1,11 +1,13 @@
 ---
 title: "Access Control Threat Model"
 created: "2026-08-22"
-updated: "2026-12-23"
+updated: "2027-01-02"
 status: "design"
 ---
 
 # Access Control Threat Model
+
+This page lists the ways someone could try to get at things they shouldn't, and what Labby does against each of them.
 
 ## Security objective
 
@@ -43,14 +45,14 @@ A paired personal Labby is a separate administrative/runtime instance. Transfer 
 
 ### T1: Discovery filtering used as the only authorization check
 
-Attack: A caller manually invokes a hidden tool/resource by name even though it was absent from tools/list or Code Mode search.
+Attack: A caller manually calls a hidden tool/resource by name even though it was absent from tools/list or Code Mode search.
 
 Mitigations:
 
-- direct invocation always calls shared authorization;
+- a direct call always goes through shared authorization;
 - cached workspace must match current policy epoch/catalog generation;
 - target identity is canonicalized before checking;
-- tests invoke hidden targets directly through every supported surface.
+- tests call hidden targets directly through every supported surface.
 
 ### T2: Cross-project confused deputy
 
@@ -169,7 +171,7 @@ Mitigations:
 
 ### T9: Personal overlay privilege expansion
 
-Attack: user adds a personal Skill/Loadout that references a hidden upstream or production tool and thereby exposes it inside a Project.
+Attack: user adds a personal Skill/Loadout that references a hidden upstream or production tool and thereby makes it available inside a Project.
 
 Mitigations:
 
@@ -191,7 +193,7 @@ Mitigations:
 
 ### T11: Capability-name collision/confusion
 
-Attack: two upstreams expose a tool with the same human name and an Assignment or invocation resolves to the wrong one.
+Attack: two upstreams offer a tool with the same human name and an Assignment or call resolves to the wrong one.
 
 Mitigations:
 
@@ -429,7 +431,7 @@ Mitigations:
 
 Before default-on enforcement, tests must cover at least:
 
-- direct hidden tool invocation after filtered discovery;
+- direct hidden tool call after filtered discovery;
 - Code Mode search/call bypass attempts;
 - API and CLI direct object ID access from foreign Project/Organization;
 - lab:admin without domain permission;

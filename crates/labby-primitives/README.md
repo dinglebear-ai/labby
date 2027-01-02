@@ -1,5 +1,7 @@
 # labby-primitives
 
+This crate holds the small building blocks that all other Labby crates share, such as action descriptions, error kinds and address checks.
+
 `labby-primitives` owns stable vocabulary and validation shared by Labby's SDK,
 authentication, runtime, gateway, and Code Mode crates. It is a dependency leaf:
 **zero internal workspace dependencies**, with third-party dependencies declared
@@ -52,7 +54,7 @@ sender's authority or a signature's validity.
 and blocked IP literals using the shared SSRF policy. It performs **no DNS**.
 Outbound runtimes must also validate resolved addresses, control redirects,
 bind the connection to approved addresses, and check the connected peer where
-the transport exposes it. Static preflight alone does not prevent rebinding.
+the transport makes it visible. Static preflight alone does not prevent rebinding.
 Keep host/IP rules in this module rather than copying range checks into clients.
 
 `access` validates identifiers and distinguishes durable ownership from
@@ -88,7 +90,7 @@ become tenant, routing, capability, or authentication authority. See the
 Constructing a value does not launch a resource or enforce a daemon's runtime
 policy.
 
-Callers supply configuration and current state, then persist or execute through
+Callers supply configuration and current state, then persist or run through
 their owning layers. Random trace IDs use operating-system entropy
 and return typed errors when generation fails. Lexical path helpers use
 the target platform's path semantics. No running gateway or upstream service is

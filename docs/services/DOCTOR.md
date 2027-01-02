@@ -1,149 +1,116 @@
 ---
-title: "Doctor Service"
+title: "Check Labby with doctor"
 created: "2026-08-18"
-updated: "2026-12-25"
+updated: "2027-01-02"
 ---
 
-# Doctor Service
+# Check Labby with doctor
 
-The `doctor` service is Labby's always-on diagnostic surface for local system, authentication, access-store, OAuth relay, and reverse-proxy readiness. It is available through CLI, MCP, and HTTP API.
+Doctor tells you whether Labby works, and what to do if it doesn't. It looks at the computer, the sign-in, the access store (who may use what), the relay for sign-ins, and the proxy in front of Labby. **It never changes anything.** To repair things, use [setup](./SETUP.md).
 
-The generated [action catalog](../generated/action-catalog.md) is authoritative for exact parameters, scopes, and result schemas.
+Run `labby doctor`, or use the `doctor` service over MCP or the web API. It is always there. [Look after Labby](../OPERATIONS.md) has the commands and exit codes, and the [action list](../generated/action-catalog.md) the exact fields.
 
-## Current Actions
+## What it can check
 
-- `capabilities.status` reports configured capability readiness and degradation.
-- `system.checks` runs the local system diagnostic set.
-- `auth.check` validates current authentication readiness.
-- `access.check` inspects access-store readiness and filesystem safety without creating, migrating, repairing, or otherwise modifying the store.
-- `oauth.relay.check` checks callback-relay state and optionally probes configured targets; it requires `lab:admin`.
-- `proxy.check` validates a requested app/MCP/backend route combination.
-- `proxy.preflight` checks configured reverse-proxy prerequisites.
-- `audit.full` streams the combined diagnostic findings, including exactly one local access-store finding.
-- `help` and `schema` provide discovery metadata.
+| Action | What it does |
+| --- | --- |
+| `audit.full` | Checks everything, and shows results as they come |
+| `capabilities.status` | Which parts of Labby are ready, and which have a problem |
+| `system.checks` | The computer, the files and the settings |
+| `auth.check` | Whether people and apps can sign in |
+| `access.check` | The access store, without creating, moving or repairing it |
+| `oauth.relay.check` | The relay for sign-ins, and the machines behind it if you ask for that. Needs `lab:admin` |
+| `proxy.check` | One set of public addresses and routes that you give it |
+| `proxy.preflight` | What a proxy in front of Labby needs |
+| `help`, `schema` | What there is, and what each action takes |
 
-Doctor is diagnostic. It reports structured findings and recovery guidance rather than silently repairing state. Repair belongs to the `setup` service.
+Some checks start small programs. At most five run at once, also when several people check at the same time, and each has a time limit. If you stop a running check over the web, Labby ends its programs too, but can't end one that has made itself independent.
 
-Local subprocess probes use one process-wide five-probe admission budget across
-all concurrent audits, plus per-probe and aggregate deadlines. Dropping an HTTP
-SSE audit stream cancels its producer and cleans up the active probe subprocesses
-it manages. This is not a guarantee that independently detached programs stop
-when the client disconnects.
+## What `system.checks` looks at
 
-`system.checks` includes `config:backup-retention`. A warning means the bounded
-post-commit retention pass could not converge (more than 10 copies or more than
-64 MiB remain). Preserve the newest `config.toml.bak.*` recovery point, verify
-the active configuration, and follow the recovery procedure in
-[Configuration](../runtime/CONFIG.md); doctor never deletes backups.
-
-`system.checks` reports `stdio:file-isolation` when the installed configuration
-has an enabled [local command](./UPSTREAM.md#stdio-upstream). It is a warning
-where Labby starts those servers without file isolation, which is everywhere but
-in the Linux host service. It speaks for the process that runs doctor: a
-standalone `labby doctor` is not the host service, so ask the running Labby, for
-example in the web console, about its own. No other result says anything about
-the files that these servers can read.
-
-`system.checks` and `capabilities.status` also include the same offline `labby serve` config validations as the `setup check` `config` check: `capability:startup_config` when all pass, or else one `capability:<code>` finding for each problem, so two ignored settings give two `capability:config_key_ignored` findings. The installation root must be a real directory owned by the account that runs Labby, outside system directories and writable only by its owner. A fatal problem is a failure; a problem that would leave Artifact services unavailable, or disable one configured Artifact source on every path, is a warning. When doctor runs inside a serving process, each subsystem that started degraded appears as a failed `capability:<code>` finding (for example `capability:artifacts_unavailable`) with the full startup error chain, in place of what the config predicted for that code. The public `/ready` probe reports only the codes.
-
-On Unix, `system.checks` includes `config:installation-root/.env:permissions` when `.env` exists. A warning means that group or other users have access to that secrets file; run `chmod 600` on it.
-
-`system.checks` measures the volumes that hold the installation root, the logs,
-File Stash, and Code Mode artifacts. `disk:<name>` warns from 90% use, and
-`disk:<name>:write` fails when a small nameless test file cannot be written and
-stored. A directory on the same volume as the installation root is not listed
-again.
-
-`system.checks` also opens the files that `labby serve` opens at startup:
-`installation-id`, the auth store, `usage.db`, `task-routes.db`,
-`codemode_journal.db`, `code-mode-runs.db`, the agent inbox, and the File Stash database. They are
-opened read-only, and nothing is created or repaired. A damaged file, or one from
-a newer Labby, is a failed `state:<file>` finding with its path and what does not
-work without it. `setup check` includes the same result as its `state_files`
-check. Damage inside a table is not detected.
+- **The settings.** It checks them as `labby serve` would, like `labby setup check`. If all is well you get `capability:startup_config`, and otherwise one `capability:<code>` for each problem. Two settings that are ignored give two `capability:config_key_ignored`. Inside a running Labby you also get a failed `capability:<code>` for each part that didn't start, such as `capability:artifacts_unavailable`, with the whole error.
+- **The folder.** It has to be a real folder that belongs to the user who runs Labby, outside the system's folders, and only its owner may write to it.
+- **What is a failure and what a warning.** What stops Labby is a failure. What only makes artifacts unavailable, or turns off one of their sources, is a warning.
+- **Old copies of the settings**, `config:backup-retention`. A warning means that Labby couldn't clean them up, and more than 10 copies or 64 MiB are left. Keep the newest `config.toml.bak.*`, check that your settings work, and follow [Settings](../runtime/CONFIG.md). Doctor deletes none.
+- **Servers that run on this computer**, `stdio:file-isolation`, if you have a [local command](./UPSTREAM.md#stdio-upstream) turned on. A warning means that these programs can read the files that Labby can read. That is so everywhere except in Labby's Linux service. Doctor speaks for itself here, so ask the running Labby, for example in the web page. No other check tells you which files these servers can read.
+- **Your secrets file**, `config:installation-root/.env:permissions`, on Unix. A warning means that others on this computer can open it. Run `chmod 600` on it.
+- **Free space**, `disk:<name>`, for Labby's folder, the log, Stash and the files of Code Mode. It warns when 90% is used. `disk:<name>:write` fails when a small test file can't be written. Folders on the same disk are listed once.
+- **The databases** that Labby opens at the start: `installation-id`, the sign-in store, `usage.db`, `task-routes.db`, `codemode_journal.db`, `code-mode-runs.db`, the inbox for agents and Stash. It only reads them. One that is damaged or from a newer Labby is a failed `state:<file>`, with its path and what doesn't work without it. `setup check` shows the same as `state_files`. Damage inside a table isn't found.
 
 ## Readiness codes
 
-The public `/ready` probe reports only codes, without detail, in its `degraded`
-list. These are all the codes for a degraded process. The serving process records startup failures as `capability:<code>` findings.
-Log and state storage checks can recover while the process runs. `file_stash_unavailable` also appears when recovery blocks the store
-later; doctor then has no finding and the cause is in the server log. The two
-access codes show the state of the access store that the process holds: it
-is read at startup and again only when owner setup runs in that process, so a
-store that is repaired or damaged later changes `/ready` only after a restart.
-`access.check` inspects the store on disk at the time of the call.
+Anyone can ask a running Labby at `/ready` whether it is ready. The answer has only codes, in the list `degraded`, and no details. Doctor shows the same ones as `capability:<code>`, with details, if they come from the start of Labby.
 
-| Code | Meaning |
+- The checks of the log and of Labby's folder can turn good again while Labby runs.
+- `file_stash_unavailable` can also come up later. Doctor then shows nothing, and the log has the reason.
+- The two access codes show what Labby saw when it started, or when the first owner was created. If you repair the store later, `/ready` changes after a restart. `access.check` looks at the files as they are now.
+
+| Code | What it means |
 | --- | --- |
-| `access_blocked` | The access store is insecure, corrupt, newer-schema, locked, read-only, or unavailable. See `access.check`. |
-| `access_setup_pending` | The access store exists but is uninitialized, or a prepared owner bootstrap or migration has not completed, or the store is gone after accounts were set up. See `access.check`. |
-| `access_unavailable` | The access store was blocked, or its path could not be resolved, at startup. |
-| `actor_key_unavailable` | The actor-key secret could not be loaded, so activity records carry no actor key. |
-| `agent_notifications_unavailable` | The durable agent inbox failed to open, so agent notifications are off. |
-| `artifacts_unavailable` | Skill Library startup failed; Artifact services answer `service_unavailable`. |
-| `bootstrap_env_reload_degraded` | First-run setup could not reload the environment file it generated. |
-| `browser_sessions_unavailable` | The auth store is unavailable in bearer mode, so browser sign-in is off. |
-| `codemode_journal_unavailable` | Code Mode journaling is enabled but its store did not open. |
-| `codemode_runs_unavailable` | The record of running Code Mode tasks did not open, so a restart loses what they did. |
-| `file_stash_unavailable` | [File Stash](./STASH.md) is enabled but its store is blocked. |
-| `gateway_feature_unavailable` | Upstreams are configured but this build has no gateway feature. |
-| `log_file_unavailable` | Labby cannot write records to the log directory. |
-| `gateway_import_degraded` | Discovery or auto-import of external MCP configurations failed. |
-| `host_allowlist_wildcard_ignored` | The allowed MCP hosts contain `*`, which Labby ignores. |
-| `host_validation_disabled` | `LABBY_HOST_VALIDATION_DISABLED=1` turns off DNS-rebinding protection. |
-| `oauth_relay_unavailable` | The public OAuth callback relay registry did not load. |
-| `openapi_provider_degraded` | At least one configured OpenAPI spec was omitted, only partly loaded, or has no allowed operation. |
-| `remote_host_not_allowed` | Labby binds a non-loopback address but no non-loopback host is allowed. |
-| `stdio_upstream_runtime_suppressed` | A nested stdio process does not start upstreams. Such a process has no `/ready`; doctor inside it reports the code. |
-| `task_routes_unavailable` | The task route store did not open, so MCP task creation is refused. |
-| `state_storage_unwritable` | The installation root cannot accept writes. |
-| `usage_telemetry_unavailable` | Usage telemetry is enabled but its store did not open. |
+| `access_blocked` | Labby can't use the access store: others can read it, it is damaged, locked, read-only, missing something, or from a newer Labby. Run `access.check`. |
+| `access_setup_pending` | The access store is there but empty, creating the first owner or moving the data wasn't finished, or the store is gone although there were accounts. Run `access.check`. |
+| `access_unavailable` | When Labby started, it couldn't use the access store or find out where it is. |
+| `actor_key_unavailable` | A secret is missing that marks who did something, so activity has no such mark. |
+| `agent_notifications_unavailable` | The inbox for agents didn't open, so there are no messages to agents. |
+| `artifacts_unavailable` | The skill library didn't start. Artifact actions answer `service_unavailable`. |
+| `bootstrap_env_reload_degraded` | The first setup wrote settings that Labby couldn't read back. |
+| `browser_sessions_unavailable` | The sign-in store can't be used while you sign in with a token, so you can't sign in with the browser. |
+| `codemode_journal_unavailable` | Code Mode should keep a journal, but its store didn't open. |
+| `codemode_runs_unavailable` | The record of running Code Mode tasks didn't open, so a restart loses what they did. |
+| `file_stash_unavailable` | [Stash](./STASH.md) is turned on but can't be used. |
+| `gateway_feature_unavailable` | You have set up servers, but this build of Labby has no gateway. |
+| `log_file_unavailable` | Labby can't write to the log folder. |
+| `gateway_import_degraded` | Finding or importing the servers of other apps failed. |
+| `host_allowlist_wildcard_ignored` | The list of allowed MCP hosts has a `*`, which Labby ignores. |
+| `host_validation_disabled` | `LABBY_HOST_VALIDATION_DISABLED=1` turns off a protection against websites that try to reach Labby through your browser (DNS rebinding). |
+| `oauth_relay_unavailable` | The list of machines that sign-ins are passed on to didn't load. |
+| `openapi_provider_degraded` | At least one OpenAPI file was left out, loaded only in part, or allows no operation. |
+| `remote_host_not_allowed` | Labby listens for other computers, but no host name for them is allowed. |
+| `stdio_upstream_runtime_suppressed` | This Labby was started inside another one over stdio, so it starts no servers. It has no `/ready`. Doctor tells you when run inside it. |
+| `task_routes_unavailable` | The record of tasks didn't open, so Labby refuses new MCP tasks. |
+| `state_storage_unwritable` | Labby can't write to its folder. |
+| `usage_telemetry_unavailable` | Labby should count usage, but its store didn't open. |
 
 ## Configuration codes
 
-These codes appear only as doctor findings, never in `/ready`. Doctor shows one
-finding per code; `labby setup check` lists every problem. When `config.toml`
-cannot be loaded, the `labby doctor` command stops with that error instead of
-reporting findings, so `config_invalid` for such a file comes from a serving
-process whose configuration broke after it started:
+Only doctor shows these, and never `/ready`. Doctor shows each code once, and `labby setup check` lists every problem. If `config.toml` can't be read at all, `labby doctor` stops with that error. So you see `config_invalid` for such a file only from a Labby that was already running when the file broke.
 
-| Code | Severity | Meaning |
+| Code | How bad | What it means |
 | --- | --- | --- |
-| `startup_config` | OK | The configuration validations passed. |
-| `config_invalid` | failure | `config.toml` could not be located, loaded, or validated; `labby serve` exits. |
-| `installation_root_unusable` | failure | `labby serve` cannot use the installation root. A warning when root inspects another account's installation. |
-| `auth_config_invalid` | failure | `labby serve` would refuse the HTTP authentication settings from `config.toml` or the environment. |
-| `gateway_feature_required` | failure | Protected MCP routes are configured but this build has no gateway feature; `labby serve` exits. |
-| `artifact_source_disabled` | warning | At least one `[[artifacts.sources]]` entry was rejected and is disabled on every path. |
-| `config_service_retired` | warning | `config.toml` still names a built-in service that Labby removed. |
-| `config_key_ignored` | warning | `config.toml` holds at least one key that Labby does not read. |
+| `startup_config` | OK | The settings are fine. |
+| `config_invalid` | failure | Labby can't find, read or accept `config.toml`, and `labby serve` ends. |
+| `installation_root_unusable` | failure | `labby serve` can't use its folder. Only a warning when root looks at someone else's Labby. |
+| `auth_config_invalid` | failure | `labby serve` would refuse the sign-in settings in `config.toml` or the environment. |
+| `gateway_feature_required` | failure | You have protected addresses, but this build of Labby has no gateway. `labby serve` ends. |
+| `artifact_source_disabled` | warning | At least one entry in `[[artifacts.sources]]` was refused and isn't used anywhere. |
+| `config_service_retired` | warning | `config.toml` still names a built-in service that Labby no longer has. |
+| `config_key_ignored` | warning | `config.toml` has at least one setting that Labby doesn't read. |
 
-The offline validations can also warn with `artifacts_unavailable` and the
-host and gateway codes above.
+These checks can also warn with `artifacts_unavailable`, and with the codes above about hosts and the gateway.
 
 ## Access-store health
 
-`access.check` returns one agent-safe `access` / `store` finding. It does not expose database paths, SQL, identities, or raw storage errors. Its stable health classifications project to findings as follows:
+`access.check` gives one result, `access` / `store`, that is safe to show to an agent: no paths, names, SQL or raw errors.
 
-| Classification | Severity | Operator response |
+| State | How bad | What to do |
 | --- | --- | --- |
-| `ready` | OK | No action required. |
-| `missing` | warning | Run the explicit owner-bootstrap workflow before enabling access enforcement. |
-| `uninitialized` | warning | Initialize the store and complete owner bootstrap before enforcement. |
-| `migration_required` | warning | Stop Labby and run `labby state access migrate`; the finding names the found and needed schema. Users are kept, and owner bootstrap does not apply. |
-| `insecure` | failure | Secure the state directory, database, and any SQLite sidecars. |
-| `corrupt` | failure | Restore or explicitly repair the store before enforcement. |
-| `newer_schema` | failure | Upgrade Labby to a version that supports the store schema. |
-| `locked` | failure | Retry after the concurrent database operation or checkpoint completes. |
-| `read_only` | failure | Restore writable, owner-only access. |
-| `unavailable` | failure | Verify the configured path and filesystem availability. |
+| `ready` | OK | Nothing. |
+| `missing` | warning | Create the first owner before you turn on access rules. |
+| `uninitialized` | warning | Set up the store and create the first owner before you turn on access rules. |
+| `migration_required` | warning | Stop Labby and run `labby state access migrate`. The result names the version found and the one needed. Your users stay, and you don't create an owner again. |
+| `insecure` | failure | Make the folder, the database and the files beside it readable only for Labby's user. |
+| `corrupt` | failure | Restore or repair the store before you turn on access rules. |
+| `newer_schema` | failure | Update Labby. The store comes from a newer version. |
+| `locked` | failure | Something else is using it. Try again when that is done. |
+| `read_only` | failure | Let its owner, and only its owner, write to it. |
+| `unavailable` | failure | Check the path and the disk. |
 
-Missing, uninitialized and older-schema stores are advisory only while access enforcement remains disabled. All other non-ready states fail closed for readiness. Neither `access.check` nor `audit.full` performs owner bootstrap or changes access-control state.
+The three warnings are only advice as long as access rules are off. With any of the failures, Labby doesn't count as ready. Neither `access.check` nor `audit.full` creates an owner or changes who may do what.
 
-## Related Docs
+## Read more
 
-- [Setup](./SETUP.md)
-- [Operations](../OPERATIONS.md)
-- [OAuth](../runtime/OAUTH.md)
-- [Reverse proxy](../runtime/REVERSE_PROXY.md)
+- [Set up Labby](./SETUP.md)
+- [Look after Labby](../OPERATIONS.md)
+- [Sign-in with OAuth](../runtime/OAUTH.md)
+- [Put Labby behind a reverse proxy](../runtime/REVERSE_PROXY.md)
 - [Errors](../dev/ERRORS.md)

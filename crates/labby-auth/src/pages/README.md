@@ -1,5 +1,7 @@
 # OAuth browser documents
 
+These are the pages you see in the browser while you sign in to Labby or allow an app.
+
 Upstream source: `dinglebear-ai/aurora` commit
 `4bd1195cd210634872c032bee5b5ae24eef0e69f` (branch `codex/oauth-document`).
 

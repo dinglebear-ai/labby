@@ -14,7 +14,7 @@ pin change, then synchronize installer copies. The generator emits
 `ci/github-verifier-bootstrap.sh` and the embedded Unix and Windows installer
 blocks from the corresponding `.sh.in` and `.ps1.in` templates. Both templates
 consume the same reviewed pin inventory. The helper requires GitHub CLI 2.102.0 or newer; if absent or
-older, it verifies the pinned official archive before executing its member.
+older, it verifies the pinned official archive before running its member.
 CI provenance verification and bundle export use this same policy.
 The caller owns a private temporary directory and its cleanup; no PATH mutation
 or globally installed helper is required. Bundle verification uses an empty

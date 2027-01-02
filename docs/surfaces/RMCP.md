@@ -1,10 +1,12 @@
 ---
 title: "RMCP"
 created: "2026-07-30"
-updated: "2026-12-25"
+updated: "2027-01-02"
 ---
 
 # RMCP
+
+`rmcp` is the official Rust library for MCP. This page says which parts of it Labby uses, and the rules for code that uses it.
 
 This document defines the integration contract between Labby and the official Rust Model Context Protocol SDK, `rmcp`.
 
@@ -12,7 +14,7 @@ It is the source of truth for:
 
 - which `rmcp` features Labby relies on
 - how Labby structures its MCP server around `rmcp`
-- which RMCP capabilities Labby exposes
+- which RMCP capabilities Labby offers
 - where auth, transport, schema, and handler ownership live
 - what patterns are allowed or disallowed when adding RMCP-related code
 
@@ -72,7 +74,7 @@ upgrade has to be started again.
 
 rmcp 3.17 also refuses a callback without `iss` (RFC 9207) when the
 authorization endpoint is on another origin than the issuer. Labby already
-refuses such a server unless the operator lists the origin in
+refuses such a server unless the admin lists the origin in
 `oauth.additional_endpoint_origins`, so a server with such a list may still
 answer without `iss`. An `iss` that is present must always match.
 
@@ -167,7 +169,7 @@ upstream follow the same redirect policy.
 ### Native protocol adoption
 
 - SSE subscriptions allow three consecutive failed reconnect GETs. Successful
-  GET establishment resets that budget. Retry delays use endpoint jitter and
+  GET establishment resets that budget. Retry delays use jitter per address and
   stay within 15 seconds and one third of the request timeout. A server retry
   hint above that cap stops reconnection; Labby never reconnects earlier than
   a server hint or replays an uncertain POST.
@@ -190,7 +192,7 @@ upstream follow the same redirect policy.
 
 Labby has one MCP server product surface.
 
-That surface may be exposed through multiple transports and may filter which services are visible at runtime, but it is still one server with one shared catalog, one shared dispatch model, and one shared contract.
+That surface may be offered through multiple transports and may filter which services are visible at runtime, but it is still one server with one shared catalog, one shared dispatch model, and one shared contract.
 
 Rules:
 
@@ -214,7 +216,7 @@ Rules:
 
 - business logic stays out of RMCP handlers
 - `rmcp` handlers call shared dispatch code; they do not reimplement service operations
-- the same runtime registry determines what tools, prompts, and resources are exposed
+- the same runtime registry determines what tools, prompts, and resources are offered
 - HTTP MCP and the existing Axum API must be able to coexist in one process
 
 ## Required RMCP Posture
@@ -253,9 +255,9 @@ Labby supports three MCP transports:
 
 Rules:
 
-- all transports expose the same MCP server behavior
+- all transports offer the same MCP server behavior
 - `labby serve` defaults to HTTP/TCP unless CLI, env, or config selects stdio or `unix_socket`
-- stdio remains available for explicit local child-process sessions via `labby mcp`
+- stdio remains available for explicit local child-process sessions through `labby mcp`
 - hosted Streamable HTTP is mounted inside the Axum application under a dedicated MCP path such as `/mcp`
 - the Axum API continues to own non-MCP routes such as `/health`, `/ready`, and `/v1/...` for both TCP and Unix listeners
 - transport configuration must not fork the catalog or discovery model
@@ -285,7 +287,7 @@ Axum route-boundary rules:
 
 ## Capability Contract
 
-Labby intends to expose these RMCP capability families:
+Labby intends to offer these RMCP capability families:
 
 - tools
 - prompts
@@ -297,7 +299,7 @@ Other capabilities may be added later, but these are the baseline contract.
 Rules:
 
 - tools remain the primary operation surface
-- prompts are for guided usage, workflows, summaries, and agent-facing composition — not for leaking secrets or replacing structured tool outputs
+- prompts are for guided usage, workflows, summaries, and agent-facing composition, not for leaking secrets or replacing structured tool outputs
 - resources are for stable discovery and read-oriented contextual data, not for mirroring every tool call as a fake resource
 - elicitation is used when the server must explicitly ask the client for confirmation or input
 
@@ -379,7 +381,7 @@ Rules:
 
 - HTTP MCP auth happens before requests reach the RMCP Tower service
 - bearer token validation, OAuth enforcement, and request scoping belong in Axum middleware and app state
-- RMCP `auth` support is part of the server contract when Labby exposes OAuth-protected HTTP MCP, but it does not replace the surrounding HTTP auth boundary
+- RMCP `auth` support is part of the server contract when Labby offers OAuth-protected HTTP MCP, but it does not replace the surrounding HTTP auth boundary
 - RMCP handlers may read authenticated request context from injected HTTP request parts or extensions, but they do not own auth enforcement
 
 ### Using Labby as an MCP client

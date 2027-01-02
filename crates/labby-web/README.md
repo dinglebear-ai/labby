@@ -1,5 +1,7 @@
 # labby-web
 
+This crate finds the files of Labby's web console, either inside the program or in a folder, and hands them to the server.
+
 Host-neutral static asset lookup for Labby's exported Gateway Admin UI. This
 crate returns bytes and header metadata; the product host owns routing,
 authentication, node-role policy, HTTP methods, and response construction.
@@ -19,7 +21,7 @@ selects a source, maps failures to 404, and removes bodies for `HEAD`.
 | `AssetSource::Directory(PathBuf)` | Resolves and reads files from the selected directory for each request. |
 | `serve_asset(path, source).await` | Returns `AssetResponse` or `AssetError::NotFound`. |
 | `AssetResponse` | Owns `bytes: Vec<u8>`, plus static `content_type` and `cache_control` strings. |
-| `resolve_fs_asset` / `resolve_embedded_asset` | Expose lower-level path/byte resolution without transport responses. |
+| `resolve_fs_asset` / `resolve_embedded_asset` | Reveal lower-level path/byte resolution without transport responses. |
 | `embedded_asset`, `embedded_asset_paths` | Look up an exact relative bundle key or enumerate embedded paths. |
 | `embedded_assets_available` | Checks whether the embedded `index.html` key exists. |
 
@@ -124,7 +126,7 @@ cargo clippy -p labby-web --all-targets -- -D warnings
 ```
 
 Embedded-asset verification requires a fresh frontend export before the Rust
-build/test invocation. The root `just web-build` recipe installs the locked
+build/test call. The root `just web-build` recipe installs the locked
 frontend dependencies and builds that export; raw Cargo does not refresh it.
 Tests cover filesystem serving, SPA/file-like fallbacks, symlink escape
 rejection, content types, and cache metadata. Embedded tests return early when

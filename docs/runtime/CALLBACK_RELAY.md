@@ -1,158 +1,127 @@
 ---
-title: "Public OAuth Callback Relay Operations"
+title: "The public relay for sign-in callbacks"
 created: "2026-07-30"
-updated: "2026-09-16"
+updated: "2027-01-02"
 status: "deployment-observation"
 ---
 
-# Public OAuth Callback Relay Operations
+# The public relay for sign-in callbacks
 
-The public callback-relay cutover described by the original July runbook has
-already occurred according to the dated deployment record below. Its SWAG configuration on SQUIRTS routed
-`https://callback.tootie.tv` to the Labby gateway on Dookie at
-`10.1.0.6:40100`. The legacy Python `callback-relay` container was
-running on SQUIRTS as the explicit rollback target. These are historical
-deployment observations, not facts established by the repository or a current
-health guarantee. Recheck host identity, routing, and rollback availability
-before applying the environment-specific commands below.
+When you sign in to a service, the service sends your browser back to the app that asked, often to an address on the app's own machine. That doesn't work when the app runs on another machine than your browser. Labby's relay solves this: it takes the answer at a public address and passes it to the right machine.
 
-The Labby relay is transport-only. It forwards the final OAuth callback request
-to the registered machine target. Codex or the MCP client still owns PKCE,
-`state`, and token exchange.
+The relay only passes the last request on. Codex, or whichever MCP app started the sign-in, still checks it (PKCE and `state`) and fetches the token.
 
-> **Point-in-time verification, 2026-09-16:** the deployed SWAG configuration is
-> still pointed at Labby, but a direct SQUIRTS-to-`10.1.0.6:40100` probe could
-> not connect and the public `/healthz` endpoint returned HTTP 502. Treat that
-> as the incident observed on that date, not as the expected relay contract.
-> Re-run the checks below after Dookie/Labby service recovery. The legacy
-> `callback-relay` container was still running at the time of this audit.
+This page describes one real setup, with its own machine names and addresses. It is a record of how things were on a date, not a promise that they still are. Before you use the commands, check the machines, the routing and whether the old relay is still there.
 
-## Recorded Topology (2026-09-16)
+On SQUIRTS, the SWAG reverse proxy sent `https://callback.tootie.tv` to the Labby on Dookie at `10.1.0.6:40100`. The older Python container `callback-relay` still ran on SQUIRTS, so that it was possible to switch back.
 
-- Public hostname: `callback.tootie.tv`.
-- Reverse proxy: SWAG on SQUIRTS.
-- Current upstream: Labby on Dookie, `http://10.1.0.6:40100`.
-- Rollback upstream: `callback-relay:39001`.
-- Public relay health path: `/healthz`.
-- Deep registry/target check: `labby doctor relay --probe-targets`.
+> **Checked on 2026-09-16:** SWAG still pointed at Labby, but SQUIRTS could not connect to `10.1.0.6:40100`, and the public `/healthz` address answered with HTTP 502. That was a fault on that day, not how the relay should behave. Run the checks below again once Labby on Dookie is back. The older `callback-relay` container was still running at that time.
 
-The checked-in Labby implementation owns the public relay registry, forwarding
-policy, admin surface, and doctor checks. SWAG owns only the public reverse-proxy
-hop.
+## The setup on 2026-09-16
 
-## Client Behavior
+- Public address: `callback.tootie.tv`
+- Reverse proxy: SWAG on SQUIRTS
+- Where it goes now: Labby on Dookie, `http://10.1.0.6:40100`
+- Where it goes if you switch back: `callback-relay:39001`
+- Address for a quick check: `/healthz`
+- Full check of the machine list and the machines: `labby doctor relay --probe-targets`
 
-Regular non-headless desktop clients should keep local loopback callbacks.
-Remote, headless, or cross-namespace clients may use:
+Labby keeps the list of machines, decides what may be passed on, and has the pages and checks for it. SWAG only makes it reachable from outside.
+
+## Which apps need it
+
+An app on a computer with a screen should keep using its own local address. Apps on a remote machine, without a screen, or in another network namespace may use the relay:
 
 ```toml
 mcp_oauth_callback_url = "https://callback.tootie.tv/callback/<machine>"
 ```
 
-Valid public-relay targets use a concrete Tailscale CGNAT address in
-`100.64.0.0/10`, for example:
+Each machine on the list needs its own Tailscale address in `100.64.0.0/10`, for example:
 
 ```text
 http://100.99.0.1:38935/callback/<machine>
 ```
 
-The network range itself is not a valid hostname. Targets with HTTPS,
-non-38935 ports, userinfo, query strings, fragments, loopback, link-local, or
-non-Tailscale IPs are rejected by the relay policy.
+The range itself isn't an address you can use. The relay refuses HTTPS, ports other than 38935, user names, query strings, fragments, loopback and link-local addresses, and addresses that aren't Tailscale's.
 
-## Routine Verification
+## Check that it works
 
-Verify the current Labby upstream from the SWAG network. Preserve the public
-Host header so Labby's callback-relay routing policy sees the same host used by
-external traffic:
+First check Labby from the network that SWAG uses. Send the public host name along, so that Labby treats the request like one from outside:
 
 ```bash
 ssh squirts 'docker exec swag curl -fsS --max-time 5 -H "Host: callback.tootie.tv" http://10.1.0.6:40100/healthz'
 ```
 
-Verify the public shallow endpoint:
+Then check the public address:
 
 ```bash
 curl -fsS --max-time 5 https://callback.tootie.tv/healthz
 ```
 
-Expected healthy shape:
+A healthy answer looks like this. The number of machines depends on your list:
 
 ```json
 {"status":"ok","relay":"enabled","registry":"loaded","machines":7}
 ```
 
-The machine count is environment state, not a protocol constant.
-
-Run the deep registry and target check from an authenticated Labby operator
-context when reachability matters:
+To check the list and whether the machines can be reached, run this while signed in to Labby as an admin:
 
 ```bash
 labby doctor relay --probe-targets --json
 ```
 
-A failing public check and a failing direct-upstream check indicate a Labby or
-Dookie reachability problem. A healthy direct check with a failing public check
-points toward SWAG/DNS/TLS. A healthy shallow check with target-probe failures
-points toward relay registry entries or per-machine callback listeners.
+What the results mean:
 
-## Registry Operations
+- **Both checks fail:** Labby or Dookie can't be reached.
+- **The direct check works, the public one doesn't:** look at SWAG, DNS or TLS.
+- **Both work, but the check of the machines fails:** look at the list, or at the app on that machine that waits for the answer.
 
-Inspect current registry state before mutating it:
+## Change the list of machines
+
+Look at the list before you change it:
 
 ```bash
 labby auth relay registry list --json
 ```
 
-The CLI also supports check, add/update, enable/disable, remove, and
-whole-registry import operations; the page **Settings › OAuth relay** covers all
-of them but the import. Whole-registry import replaces the active registry and is a
-destructive operator action; do not use the legacy container as a routine source
-of truth after cutover.
+The command line can also check, add, change, turn on, turn off and remove machines, and import a whole list. **Settings › OAuth relay** in the web console does all of that except the import.
 
-The original migration used this one-time export/import path:
+**An import replaces the whole list.** Only an admin should do it, and don't use the old container as the source for everyday changes.
+
+This is how the list was moved over once:
 
 ```bash
 ssh squirts 'docker exec callback-relay cat /app/.cache/callback-relay/registry.json' > /tmp/callback-relay-registry.json
 labby auth relay registry import --file /tmp/callback-relay-registry.json --json
 ```
 
-Use that only for an intentional rebuild/recovery when the legacy registry is
-known to be authoritative. A failed import is all-or-nothing.
+Use it only when you rebuild the list on purpose and know that the old one is right. If the import fails, nothing changes.
 
-## SWAG Configuration
+## SWAG settings
 
-The live SWAG proxy configuration audited on 2026-09-16 resolves the public
-callback host to:
+On 2026-09-16, SWAG sent the public callback address to:
 
 ```text
 10.1.0.6:40100
 ```
 
-Validate and reload SWAG after any intentional proxy change:
+After you change the proxy, check its settings and load them:
 
 ```bash
 ssh squirts 'docker exec swag nginx -t'
 ssh squirts 'docker exec swag nginx -s reload'
 ```
 
-Do not repeat the old cutover procedure merely because the legacy
-`callback-relay` container is still running. Its continued presence is the
-rollback mechanism.
+Don't repeat the move just because the old `callback-relay` container still runs. It is there so that you can switch back.
 
-## Rollback
+## Switch back to the old relay
 
-Rollback is appropriate when Labby cannot serve the public relay and the legacy
-container is known healthy. Restore the SWAG upstream to:
+Switch back when Labby can't run the relay and you know that the old container works. Point SWAG at:
 
 ```text
 callback-relay:39001
 ```
 
-Then validate/reload SWAG and re-run the public health probe. If rollback points
-back to the Python relay, that relay's own health behavior is authoritative until
-traffic is cut back to Labby.
+Then check and load SWAG's settings, and run the public check again. Until you switch to Labby again, the old relay's own health check is the one to go by.
 
-After Labby is healthy again, re-qualify the direct upstream, public `/healthz`,
-and `labby doctor relay --probe-targets --json` before returning the
-public proxy to Labby.
+Once Labby works again, run the direct check, the public `/healthz` check and `labby doctor relay --probe-targets --json` before you point the proxy back at it.

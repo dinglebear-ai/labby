@@ -1,10 +1,12 @@
 ---
 title: "Contract: Stdio MCP Proxy"
 created: "2026-07-31"
-updated: "2026-10-01"
+updated: "2027-01-02"
 ---
 
 # Contract: Stdio MCP Proxy
+
+`labby proxy` makes a local MCP server that talks over stdin and stdout reachable over HTTP. This page fixes its options, output and behavior. To learn how to use it, start with the [guide](../guides/STDIO_MCP_PROXY.md).
 
 Status: implemented
 Surfaces: CLI, Streamable HTTP, internal HTTP API
@@ -22,8 +24,8 @@ Stable options:
 
 | Option | Meaning |
 |---|---|
-| `--port <u16>` | Override the external port for this invocation. |
-| `--auth <tailnet|bearer|oauth|none>` | Override the auth policy. |
+| `--port <u16>` | Override the external port for this call. |
+| `--auth <tailnet\|bearer\|oauth\|none>` | Override the auth policy. |
 | `--bearer-token <secret>` | One-run static token; implies bearer. |
 | `--bearer-token-stdin` | Read one-run static token from stdin; implies bearer. |
 | `--local` | Override exposure to a local loopback URL. |
@@ -159,7 +161,7 @@ A token with insufficient scope returns HTTP 403 and an `insufficient_scope` cha
 
 ## Bearer mode
 
-Missing or invalid static bearer credentials return HTTP 401. Static token comparison is constant-time. The bearer challenge may advertise the MCP resource URL but does not expose the configured token source.
+Missing or invalid static bearer credentials return HTTP 401. Static token comparison is constant-time. The bearer challenge may advertise the MCP resource URL but does not reveal the configured token source.
 
 ## Internal resource lease actions
 

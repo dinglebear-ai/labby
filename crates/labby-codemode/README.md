@@ -1,5 +1,7 @@
 # labby-codemode
 
+Code Mode lets an agent write a short JavaScript program that calls many tools at once. This crate runs those programs, safely shut off from the machine.
+
 Host-neutral Code Mode kernel for running JavaScript against a host-provided
 capability catalog. The crate owns the QuickJS runner, its broker protocol,
 discovery helpers, snippets, artifacts, error contracts, and result shaping.
@@ -41,7 +43,7 @@ prompt, and Skill defaults reject unsupported operations. Artifact search
 defaults to an empty result. Step decisions default to `Execute`, and recording
 defaults to a no-op. None of these defaults creates a persistence service.
 
-`CodeModeBroker::new(Some(host))` creates the broker for one execution. Use a
+`CodeModeBroker::new(Some(host))` creates the broker for one run. Use a
 fresh broker per request: it retains that run's discovery snapshot and captured
 widget metadata. `execute` returns the model-facing response;
 `execute_with_trace_context` adds a host-owned request trace, and
@@ -49,9 +51,9 @@ widget metadata. `execute` returns the model-facing response;
 
 `ExecCtx` carries protocol sequence, execution identity, call ordinal, step
 ordinal, and optional trace context into host hooks. `CodeModeCaller` and
-`CodeModeSurface` describe the initiating authority and transport; they do not
+`CodeModeSurface` describe the starting authority and transport; they do not
 establish identity by themselves. The outer adapter must authenticate callers
-and gate whether its Code Mode surface is enabled before invoking the broker.
+and gate whether its Code Mode surface is enabled before calling the broker.
 
 The crate also exports bounded discovery functions, schema validation,
 `normalize_user_code`, namespace resolution helpers, history/source stores,
@@ -92,7 +94,7 @@ startup and return `run_code_mode_runner_stdio()`'s `ExitCode`. The
 [snippet harness executable](examples/snippet_harness.rs) demonstrates this
 branch and a Tokio runtime. The library alone does not install that subcommand.
 
-`RunnerPool::from_env()` defaults to re-executing the current binary with those
+`RunnerPool::from_env()` defaults to re-running the current binary with those
 arguments. `LABBY_CODE_MODE_RUNNER_EXE` selects an absolute, validated override;
 Unix validation rejects group/world-writable files and owners other than the
 current user or root. A separate executable can instead be supplied through
@@ -111,12 +113,12 @@ also attempts to replace its working directory with a fresh jail subdirectory.
 That reset is best-effort: filesystem failures are non-fatal and can leave state
 in the isolated runner directory. It is defense-in-depth, not a hard containment
 boundary. Only successful completion with native `reuse_ready` consumption proof
-returns the process to the pool. Success without that proof, every execution
+returns the process to the pool. Success without that proof, every run
 error, timeouts, and protocol faults evict the process without replay. A pooled
 process that exits before any valid protocol activity gets one attempt on a
 fresh runner; activity followed by a crash does not trigger automatic replay.
 
-Pool defaults are two slots, recycle after 100 executions, and 64 overflow
+Pool defaults are two slots, recycle after 100 runs, and 64 overflow
 runners. Terminal eviction and recycling return the response while the existing
 lease retires the process and refills its slot. A checkout waiting for refill
 uses its own admission deadline. Shutdown drains these leases.
@@ -134,11 +136,11 @@ Runner output includes `ToolCall`, `ArtifactWrite`, `SnippetResolve`,
 step results reuse their begin sequence. Stdout is protocol-only. The runner
 accepts another start after completion and exits on stdin EOF.
 
-`codemode.step(name, fn)` awaits the host decision, executes the function, and
+`codemode.step(name, fn)` awaits the host decision, runs the function, and
 waits for recording acceptance before returning. `StepRecorded` means the hook
 accepted the value. The gateway buffers bounded, redacted records in memory and
 flushes them at the run boundary; the acknowledgement does not prove a durable
-per-step write. The gateway uses the default execute decision. Replay variants
+per-step write. The gateway uses the default run decision. Replay variants
 are reserved seams, with no caller pause, confirmation, or resume facility.
 
 ## Scope and discovery
@@ -147,7 +149,7 @@ are reserved seams, with no caller pause, confirmation, or resume facility.
 `ToolScope::new([], [])` is unscoped; `scoped_namespaces([], [])` denies all
 namespaces. Tool entries are filtered with `scope.allows` before proxy creation
 and checked again for dispatch. A read-only scope also requires the host to
-verify the live descriptor at invocation, beyond catalog filtering.
+verify the live descriptor at call, beyond catalog filtering.
 
 Hosts that recompute discovery visibility must use `discovery_render_params`
 and `discovery_entry_visible`. Metadata entries are authorized by their owning
@@ -205,7 +207,7 @@ Writes reject traversal and existing symlink ancestors and return size/digest
 receipts. Oversized results can also produce recoverable output artifacts.
 Artifact visibility follows caller/scope policy. `read_receipted_artifact`
 validates retained bytes against receipt identity, size, and SHA-256; the host
-must authorize the execution before calling it. Storage uses Labby's home
+must authorize the run before calling it. Storage uses Labby's home
 directory; configure its location and retention through the owning runtime.
 
 ## Reserved providers and authority
@@ -216,7 +218,7 @@ before host tool dispatch. Their methods cannot route to a same-named upstream.
 | Provider | Boundary and prerequisites |
 | --- | --- |
 | `state` | Unscoped admin/trusted local authority; virtual paths and quotas within the host's Code Mode workspace. Shares the local-provider lock with `git`. |
-| `git` | Same authority and workspace; invokes the host Git executable with constrained commands, paths, and remote policy. Refuses implicit bare repositories (`safe.bareRepository=explicit`, `core.fsmonitor=false`, discovery ceiling at the workspace root's parent, and a pre-run refusal of a cwd whose ancestors hold `HEAD`, `objects`, and `refs`). Requires Git on the host; 2.38 or newer enforces the `safe.bareRepository` fence. |
+| `git` | Same authority and workspace; calls the host Git executable with constrained commands, paths, and remote policy. Refuses implicit bare repositories (`safe.bareRepository=explicit`, `core.fsmonitor=false`, discovery ceiling at the workspace root's parent, and a pre-run refusal of a cwd whose ancestors hold `HEAD`, `objects`, and `refs`). Requires Git on the host; 2.38 or newer enforces the `safe.bareRepository` fence. |
 | `openapi` | Uses `labby-openapi` registry and hardened HTTPS client outside that lock. Static/no-auth operations require unscoped admin/trusted authority. Subject-scoped OAuth operations can admit authenticated, unscoped execution callers with a verified subject; the host resolves credentials after the sandbox boundary. |
 
 Git uses `/usr/bin/git` on Unix by default. For systems such as Nix where Git
@@ -255,7 +257,7 @@ kill-on-drop, Unix process groups, and Windows Job Object containment. QuickJS
 has no ambient fetch, Node modules, or direct host filesystem API. Linux also attempts
 to disable process dumps. Tool authority and credentials stay in the parent.
 
-On Linux, the default process runner re-executes `/proc/self/exe` to retain the running host binary across pathname replacements. An explicit runner override and the Microsandbox mount use validated filesystem paths. Other platforms resolve the current executable by path.
+On Linux, the default process runner re-runs `/proc/self/exe` to retain the running host binary across pathname replacements. An explicit runner override and the Microsandbox mount use validated filesystem paths. Other platforms resolve the current executable by path.
 
 The separate Linux-only runner transport is enabled with
 `LABBY_CODE_MODE_RUNNER_BACKEND=microsandbox`. It requires validated absolute
@@ -289,7 +291,7 @@ generated catalogs or other documentation owners.
 ## Discovery implementation history
 
 A prior investigation (bead `lab-5cgrz`) evaluated converting `search`/`describe`
-to host-RPC via the `local_provider.rs` pattern specifically and rejected it: the
+to host-RPC through the `local_provider.rs` pattern specifically and rejected it: the
 claimed injection cost was negligible at then-current scale, that approach would
 have serialized repeated calls behind the global local-provider lock, and reusing
 `local_providers_allowed()` verbatim would have wrongly restricted them to
@@ -297,14 +299,14 @@ admin-only. `describe()` alone was later revisited once catalog sizes grew large
 enough for the injection cost to matter (informally benchmarked with an ad-hoc
 `#[ignore]`d probe against a real QuickJS runtime, not a checked-in regression
 test: roughly 3x smaller injected payload, roughly 1.8x faster parse at 4,000
-tools — re-measure before treating these numbers as current) — solving the
+tools; measure again before you rely on these numbers). That solved the
 concerns the bead flagged as prerequisites: the
 `__lab_internal::*` mechanism sidesteps both the lock-serialization and
 admin-only-gating objections by construction (it's a different mechanism, not a
 fix to the rejected one), and `ToolsRender`/`CatalogRenderCache`
 (`labby-codemode`/`labby-gateway`) Arc-wrap `entries`/`catalog_json`. The
-broker now retains that render for the execution, removing the old second
+broker now retains that render for the run, removing the old second
 `list_tools()` call from the normal `describe()` path entirely. `search()` was
-left alone — its injection cost (index metadata only, never full types) is a
+left alone: its injection cost (index metadata only, never full types) is a
 fixed, small fraction of what `describe()` used to embed, so the bead's original
 "negligible at scale" conclusion still holds for it.

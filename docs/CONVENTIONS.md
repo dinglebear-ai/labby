@@ -1,10 +1,12 @@
 ---
 title: "Conventions"
 created: "2026-07-30"
-updated: "2026-09-27"
+updated: "2027-01-02"
 ---
 
 # Conventions
+
+This page lists the rules for writing code in this repository, such as how to name actions and where things go.
 
 These are locked implementation rules. They are not optional style suggestions.
 
@@ -63,22 +65,22 @@ Do not maintain separate hand-written copies of action metadata.
 
 ## Action Naming & Deprecation
 
-Action names are dotted `<resource>.<verb>` (lowercase, dot-separated) — this is
-the **canonical** form (e.g. the current names in the generated action catalog). The dotted form is enforced by a catalog lint:
+Action names are dotted `<resource>.<verb>` (lowercase, dot-separated): this is
+the **canonical** form (for example the current names in the generated action catalog). The dotted form is enforced by a catalog lint:
 `catalog_action_names_are_dotted` in `crates/labby/tests/architecture_orchestrator.rs`
 fails CI for any catalog action that does not match `^[a-z0-9_]+(\.[a-z0-9_]+)+$`.
 
 Some services historically shipped **bare/flat** action names. Only names in the current test allowlist remain supported; retired product names are not compatibility APIs. Retained bare names
 are kept as **deprecated aliases** for back-compat: the canonical dotted form is
 added alongside the bare name, both dispatch to the same handler, and the bare
-name is exempted from the dotted-name lint via the `DEPRECATED_ACTION_ALIASES`
+name is exempted from the dotted-name lint through the `DEPRECATED_ACTION_ALIASES`
 allowlist in the same test file. Removing an alias from that allowlist (after the
 dotted form has been added) makes the lint enforce the dotted name and is the
 mechanism for retiring a deprecated alias.
 
 Rules:
 
-- New actions MUST use the dotted `<resource>.<verb>` form only — never add a new
+- New actions MUST use the dotted `<resource>.<verb>` form only, never add a new
   bare alias.
 - A deprecated alias and its canonical dotted form must dispatch identically.
 - Until tooling flags them, deprecated aliases appear as equal first-class catalog
@@ -96,7 +98,7 @@ Rules:
 - use `<verb>_many`
 - prefer bounded concurrency
 - return per-item results rather than all-or-nothing batch wrappers
-- only add batch forms where there is a real operator use case
+- only add batch forms where there is a real admin use case
 
 ## Progress Reporting
 
@@ -111,7 +113,7 @@ Rules:
 - rustdoc warnings must be treated seriously
 - examples on public client methods should be real and compilable when practical
 
-Public API prose should be added whenever a public contract is touched. Use `just rustdoc-audit` to expose historical gaps; missing prose is audited separately from the strict Rustdoc correctness gate so existing product-crate debt does not incentivize filler comments.
+Public API prose should be added whenever a public contract is touched. Use `just rustdoc-audit` to show historical gaps; missing prose is audited separately from the strict Rustdoc correctness gate so existing product-crate debt does not incentivize filler comments.
 
 ## Testing Policy
 
@@ -138,7 +140,7 @@ The canonical serialization and output-boundary contract lives in [design/SERIAL
 
 Compiled service inventory, runtime registration, feature/platform availability, caller authorization, route exposure, and MCP App opt-in are distinct filters. Preserve the shared discovery policy rather than inventing per-surface visibility rules.
 
-The [generated catalogs](./generated/README.md), [MCP contract](./surfaces/MCP.md), and [CLI contract](./surfaces/CLI.md) own current behavior. The operator CLI help comes from the Clap graph, not a second handwritten copy of the MCP action catalog.
+The [generated catalogs](./generated/README.md), [MCP contract](./surfaces/MCP.md), and [CLI contract](./surfaces/CLI.md) own current behavior. The admin CLI help comes from the Clap graph, not a second handwritten copy of the MCP action catalog.
 
 ## Security and Privacy
 

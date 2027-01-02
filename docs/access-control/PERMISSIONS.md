@@ -1,15 +1,17 @@
 ---
 title: "Permissions, Roles, and Inheritance"
 created: "2026-08-22"
-updated: "2026-08-22"
+updated: "2027-01-02"
 status: "design"
 ---
 
 # Permissions, Roles, and Inheritance
 
+This page lists the single permissions, such as reading a Project, and the roles that bundle them.
+
 ## Principles
 
-Permissions are the authorization API. Roles are named bundles of permissions for humans/operators.
+Permissions are the authorization API. Roles are named bundles of permissions for people.
 
 Implementation code MUST check permission identifiers, never role names.
 
@@ -96,7 +98,7 @@ All distribution actions are capped by license, publication, takedown, source po
 | runtime_binding.use | Allow dispatch to select an approved opaque Project runtime binding |
 | runtime_binding.manage | Create/change Project-to-target runtime binding metadata |
 
-runtime_binding.use never exposes credential material to the caller.
+runtime_binding.use never shows credential material to the caller.
 
 ### Policy, destinations, and audit
 
@@ -286,7 +288,7 @@ Mandatory should be used sparingly for security/compliance baselines.
 
 Public Artifact publication is separate from organization membership.
 
-If Labby later exposes anonymous/public Artifact discovery/use, anonymous access should map to an explicit constrained anonymous/public policy context, not a fake organization member Principal.
+If Labby later offers anonymous/public Artifact discovery/use, anonymous access should map to an explicit constrained anonymous/public policy context, not a fake organization member Principal.
 
 Public distribution still respects Artifact license/publication/distribution policy. Public use never implies export/fork/reshare unless the contract explicitly grants it.
 
