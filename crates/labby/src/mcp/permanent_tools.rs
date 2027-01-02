@@ -225,6 +225,80 @@ fn atomic_dispatch_output_schema(
     }
 }
 
+/// The messages tool has six existing success shapes (one per action).
+#[cfg(feature = "gateway")]
+fn messages_output_schema() -> Arc<Map<String, Value>> {
+    static SCHEMA: LazyLock<Arc<Map<String, Value>>> = LazyLock::new(|| {
+        let session = json!({
+            "type":"object",
+            "required":["session_id","label","active","last_seen_unix_ms"],
+            "properties":{
+                "session_id":{"type":"string"},"label":{"type":"string"},
+                "active":{"type":"boolean"},"last_seen_unix_ms":{"type":"integer"}
+            }
+        });
+        let header = json!({
+            "type":"object",
+            "required":["message_id","sender_session_id","sender_label","summary","created_at_unix_ms","expires_at_unix_ms"],
+            "properties":{
+                "message_id":{"type":"string"},"sender_session_id":{"type":"string"},
+                "sender_label":{"type":"string"},"summary":{"type":"string"},
+                "created_at_unix_ms":{"type":"integer"},"expires_at_unix_ms":{"type":"integer"}
+            }
+        });
+        let mut full = header.clone();
+        full["required"].as_array_mut().unwrap().push(json!("body"));
+        full["properties"]["body"] = json!({"type":"string"});
+        Arc::new(json!({"type":"object","anyOf":[
+            session.clone(),
+            {"required":["sessions"],"properties":{"sessions":{"type":"array","items":session}}},
+            {"required":["message_id","recipient_ids","duplicate"],"properties":{
+                "message_id":{"type":"string"},"recipient_ids":{"type":"array","items":{"type":"string"}},
+                "duplicate":{"type":"boolean"}
+            }},
+            {"required":["messages","more"],"properties":{
+                "messages":{"type":"array","items":header},"more":{"type":"boolean"}
+            }},
+            full,
+            {"required":["acknowledged"],"properties":{"acknowledged":{"type":"array","items":{"type":"string"}}}}
+        ]}).as_object().unwrap().clone())
+    });
+    Arc::clone(&SCHEMA)
+}
+
+/// MCP App control and runtime event acknowledgements have different shapes.
+#[cfg(feature = "gateway")]
+fn mcp_app_output_schema() -> Arc<Map<String, Value>> {
+    static SCHEMA: LazyLock<Arc<Map<String, Value>>> = LazyLock::new(|| {
+        let app = json!({"type":"object","required":["enabled","tool"],
+            "properties":{"enabled":{"type":"boolean"},"tool":{"type":"string"}}});
+        let mut code = app.clone();
+        code["required"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("text_tool"));
+        code["properties"]["text_tool"] = json!({"type":"string"});
+        Arc::new(json!({"type":"object","oneOf":[
+            {"required":["kind","accepted","app","event"],"properties":{
+                "kind":{"const":"mcp_app_event"},"accepted":{"const":true},
+                "app":{"type":"string"},"event":{"type":"string"}
+            }},
+            {"required":["kind","target","enabled","changed","scope","manager_tool","text_tool","ui_tool","apps","notification_scheduled"],
+             "properties":{
+                "kind":{"const":"mcp_app_control"},"target":{"type":"string"},
+                "enabled":{"type":"boolean"},"changed":{"type":"boolean"},
+                "scope":{"const":"gateway"},"manager_tool":{"type":"string"},
+                "text_tool":{"type":"string"},"ui_tool":{"type":"string"},
+                "notification_scheduled":{"type":"boolean"},
+                "apps":{"type":"object","required":["manager","codemode","skill_library","gateway_status","server_logs","add_server","settings"],
+                "properties":{"manager":app.clone(),"codemode":code,"skill_library":app.clone(),
+                    "gateway_status":app.clone(),"server_logs":app.clone(),"add_server":app.clone(),"settings":app}}
+            }}
+        ]}).as_object().unwrap().clone())
+    });
+    Arc::clone(&SCHEMA)
+}
+
 /// Typed dispatcher key for a permanent product tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PermanentToolId {
@@ -647,6 +721,7 @@ impl PermanentToolRegistry {
                 Arc::clone(&INPUT),
             )
             .with_annotations(ToolAnnotations::new().read_only(false).destructive(false).idempotent(false).open_world(true))
+            .with_raw_output_schema(messages_output_schema())
             .with_meta(MetaObject(Map::from_iter([(labby_gateway::upstream::TRANSPORT_LOCAL_TOOL_META.into(), Value::Bool(true))])))
             .model_only(),
         )
@@ -671,10 +746,7 @@ impl PermanentToolRegistry {
 
     /// Descriptor for the MCP App control tool.
     ///
-    /// Deliberately carries no `outputSchema`: its success payload is
-    /// `{"kind": "mcp_app_control", …}` (call_tool.rs), not the dispatch
-    /// envelope, and advertising a schema the results do not match is a hard
-    /// client-side error in strict SDKs.
+    /// Uses its own control/event schema, not the dispatch envelope.
     #[cfg(feature = "gateway")]
     #[must_use]
     pub(crate) fn mcp_app_tool(&self, app_visible: bool, model_visible: bool) -> Tool {
@@ -683,7 +755,8 @@ impl PermanentToolRegistry {
             mcp_app_tool_description(),
             mcp_app_tool_schema(),
         )
-        .with_annotations(mcp_app_annotations());
+        .with_annotations(mcp_app_annotations())
+        .with_raw_output_schema(mcp_app_output_schema());
         let tool = if app_visible {
             tool.with_meta(mcp_app_tool_meta(MCP_APP_TOOL_NAME))
         } else {
@@ -1295,14 +1368,19 @@ mod tests {
 
     #[cfg(feature = "gateway")]
     #[test]
-    fn admin_app_tools_advertise_envelope_schema_but_mcp_app_does_not() {
+    fn admin_app_tools_advertise_their_own_schemas() {
         let registry = PermanentToolRegistry::new();
         assert!(registry.add_server_tool().output_schema.is_some());
         assert!(registry.gateway_status_tool().output_schema.is_some());
         // mcp_app returns `{"kind": "mcp_app_control", …}`, not the dispatch
         // envelope — advertising the envelope schema would be a lie strict
         // clients enforce.
-        assert!(registry.mcp_app_tool(true, true).output_schema.is_none());
+        assert!(registry.mcp_app_tool(true, true).output_schema.is_some());
+        assert_ne!(
+            registry.mcp_app_tool(true, true).output_schema,
+            registry.add_server_tool().output_schema
+        );
+        assert!(registry.session_messages_tool().output_schema.is_some());
         // codemode_ui carries the trace schema, not the envelope schema.
         let ui_schema = registry.code_mode_ui_tool(&[]).output_schema;
         assert!(ui_schema.is_some());

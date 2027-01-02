@@ -140,7 +140,14 @@ fn ok(reply: &Value) -> &Value {
         "{reply}"
     );
     assert!(reply["result"]["structuredContent"].is_object(), "{reply}");
-    &reply["result"]["structuredContent"]
+    let schema = crate::mcp::permanent_tools::PermanentToolRegistry::new()
+        .session_messages_tool()
+        .output_schema
+        .unwrap();
+    let validator = jsonschema::validator_for(&serde_json::to_value(schema).unwrap()).unwrap();
+    let result = &reply["result"]["structuredContent"];
+    assert!(validator.is_valid(result), "{result}");
+    result
 }
 
 #[tokio::test]
