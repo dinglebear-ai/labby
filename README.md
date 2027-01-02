@@ -3,7 +3,7 @@
 
 # Labby
 
-One gateway for your MCP servers, skills and files, plus Claude and Codex chats in its web UI.
+Discover and run MCP tools, use skills and share files from one gateway with Claude and Codex chats.
 
 Canonical remote: `git@github.com:dinglebear-ai/labby.git`.
 

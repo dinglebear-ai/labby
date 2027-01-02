@@ -21,7 +21,7 @@ use rmcp::service::RequestContext;
 use serde_json::Value;
 
 #[cfg(feature = "gateway")]
-use crate::dispatch::upstream::pool::MAX_UPSTREAM_TOOLS;
+use crate::dispatch::upstream::pool::MAX_FLEET_TOOL_ROUTES;
 #[cfg(feature = "gateway")]
 use crate::mcp::bound_access::{
     ProjectDiscoveryShadow, ProjectExecutionBinding, project_execution_binding,
@@ -584,7 +584,7 @@ impl LabMcpServer {
                         self.route_scope.allowed_upstreams(),
                         &oauth_configs,
                         oauth_subject.as_deref(),
-                        MAX_UPSTREAM_TOOLS,
+                        MAX_FLEET_TOOL_ROUTES,
                     )
                     .await
                     .into_iter()
@@ -661,7 +661,7 @@ impl LabMcpServer {
                     .cached_subject_scoped_tools_bounded(
                         &oauth_configs,
                         oauth_subject.as_ref(),
-                        MAX_UPSTREAM_TOOLS,
+                        MAX_FLEET_TOOL_ROUTES,
                     )
                     .await
                 {

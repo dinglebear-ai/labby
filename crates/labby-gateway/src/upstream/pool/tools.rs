@@ -21,17 +21,24 @@ use super::UpstreamPool;
 use super::entries::{
     resolve_request_exposure_policy, resolve_request_resource_exposure_policy, resource_exposed,
 };
-use super::helpers::{SUBJECT_CONN_IDLE_TTL, UpstreamCachedSummary, max_response_bytes};
+use super::helpers::{
+    SUBJECT_CONN_IDLE_TTL, UpstreamCachedSummary, max_response_bytes, tool_limit_for_upstream,
+    upstream_tool_limit,
+};
 use super::{a2ui, native_ui};
 
-/// Hard cap on the tools one upstream puts into a listing.
+/// Default cap on the tools one upstream puts into a listing.
 ///
 /// Prevents runaway allocations when a malicious or misconfigured upstream
 /// exposes an extremely large catalog.  A truncation warning is emitted when
 /// this limit is hit.  The cap is per upstream, so that a full catalog never
 /// hides other upstreams; the serialized byte limit bounds the whole listing.
-/// Tests can reference this constant to assert bounds behavior.
-pub const MAX_UPSTREAM_TOOLS: usize = 1000;
+/// Tests reference this default; production uses `upstream_tool_limit()`.
+pub const MAX_UPSTREAM_TOOLS: usize = labby_runtime::gateway_config::DEFAULT_UPSTREAM_TOOL_LIMIT;
+
+/// Aggregate routed catalog safety ceiling, separate from any one upstream's
+/// configurable limit. Existing byte, page and timeout limits also still apply.
+pub const MAX_FLEET_TOOL_ROUTES: usize = 8_192;
 
 /// Hard cap on the resources, and on the templates, of one upstream in any
 /// listing: the live fan-out, the cached projection, and subject-scoped
@@ -196,7 +203,7 @@ fn insert_bounded_subject_tool(
 }
 
 impl UpstreamPool {
-    /// Get all healthy upstream tools, up to [`MAX_UPSTREAM_TOOLS`] of each
+    /// Get all healthy upstream tools, up to the configured maximum of each
     /// upstream and the response byte limit in total.
     ///
     /// The excess is dropped and a `tracing::warn!` is emitted.  This prevents a
@@ -221,6 +228,7 @@ impl UpstreamPool {
         let catalog = self.catalog.read().await;
         let mut candidates = Vec::new();
         for (name, entry) in catalog.iter() {
+            let limit = tool_limit_for_upstream(name);
             if !upstream_allowed(allowed, name) || !entry.tool_health.is_routable() {
                 continue;
             }
@@ -229,14 +237,14 @@ impl UpstreamPool {
                 .values()
                 .filter(|tool| entry.exposure_policy.matches(tool.tool.name.as_ref()))
                 .collect::<Vec<_>>();
-            if tools.len() > MAX_UPSTREAM_TOOLS {
+            if tools.len() > limit {
                 tracing::warn!(
                     upstream = %name,
-                    limit = MAX_UPSTREAM_TOOLS,
+                    limit,
                     "upstream tool catalog exceeds limit — truncating to cap"
                 );
                 tools.sort_unstable_by(|left, right| left.tool.name.cmp(&right.tool.name));
-                tools.truncate(MAX_UPSTREAM_TOOLS);
+                tools.truncate(limit);
             }
             candidates.extend(tools);
         }
@@ -646,7 +654,7 @@ impl UpstreamPool {
                 .collect::<Vec<_>>();
             tools.sort_unstable_by(|left, right| left.name.cmp(&right.name));
             let candidate_count = tools.len();
-            tools.truncate(limit);
+            tools.truncate(limit.min(upstream_tool_limit()));
             tools.retain(|tool| {
                 let bytes = listed_bytes.saturating_add(serialized_tool_bytes(tool));
                 let fits = bytes <= byte_limit;
@@ -876,7 +884,7 @@ impl UpstreamPool {
             configs,
             subject,
             allowed,
-            MAX_UPSTREAM_TOOLS,
+            MAX_FLEET_TOOL_ROUTES,
         )
         .await
     }
@@ -1208,10 +1216,10 @@ impl UpstreamPool {
                             insert_bounded_subject_tool(&mut bounded, &name, &tool, limit);
                         }
                     } else {
-                        if exposed_count > MAX_UPSTREAM_TOOLS {
+                        if exposed_count > MAX_FLEET_TOOL_ROUTES {
                             tracing::warn!(
                                 candidate_count = exposed_count,
-                                limit = MAX_UPSTREAM_TOOLS,
+                                limit = MAX_FLEET_TOOL_ROUTES,
                                 "subject-scoped OAuth registry exceeds item budget; failing closed"
                             );
                             return SubjectScopedToolsResult {
@@ -1488,13 +1496,14 @@ impl UpstreamPool {
             return Vec::new();
         };
         let mut names = Vec::new();
+        let limit = tool_limit_for_upstream(upstream);
         for name in entry.tools.values().filter_map(|tool| {
             entry
                 .exposure_policy
                 .matches(tool.tool.name.as_ref())
                 .then(|| tool.tool.name.to_string())
         }) {
-            insert_bounded_name(&mut names, name, MAX_UPSTREAM_TOOLS);
+            insert_bounded_name(&mut names, name, limit);
         }
         names
     }
@@ -2212,34 +2221,6 @@ mod tests {
         assert!(names.contains(&"search_repos".to_string()));
         assert!(names.contains(&"github_create_issue".to_string()));
         assert!(!names.contains(&"delete_repo".to_string()));
-    }
-
-    #[tokio::test]
-    async fn healthy_tools_are_sorted_before_the_global_cap_is_applied() {
-        let pool = UpstreamPool::new();
-        let upstream_name: Arc<str> = Arc::from("large");
-        let names = (0..(MAX_UPSTREAM_TOOLS + 50))
-            .rev()
-            .map(|index| format!("tool_{index:04}"))
-            .collect::<Vec<_>>();
-        let name_refs = names.iter().map(String::as_str).collect::<Vec<_>>();
-        let tools = test_upstream_tools(&upstream_name, &name_refs);
-        let entry = healthy_in_process_entry(Arc::clone(&upstream_name), tools);
-        pool.catalog
-            .write()
-            .await
-            .insert("large".to_string(), entry);
-
-        let listed = pool.healthy_tools().await;
-        let listed_names = listed
-            .iter()
-            .map(|tool| tool.tool.name.as_ref())
-            .collect::<Vec<_>>();
-
-        assert_eq!(listed_names.len(), MAX_UPSTREAM_TOOLS);
-        assert_eq!(listed_names.first().copied(), Some("tool_0000"));
-        assert_eq!(listed_names.last().copied(), Some("tool_0999"));
-        assert!(listed_names.is_sorted());
     }
 
     #[tokio::test]

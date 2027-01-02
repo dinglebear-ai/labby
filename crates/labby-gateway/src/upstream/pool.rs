@@ -232,13 +232,13 @@ pub(super) use helpers::DEFAULT_REQUEST_TIMEOUT;
 pub use helpers::{
     UPSTREAM_PROMPT_LISTING_ERROR_PREFIX, UPSTREAM_RESOURCE_LISTING_ERROR_PREFIX,
     UpstreamCachedSummary, in_process_upstream_name, redact_resource_uri_for_logging,
-    upstream_destructive_from_annotations, upstream_discovery_concurrency,
+    upstream_destructive_from_annotations, upstream_discovery_concurrency, upstream_tool_limit,
 };
 pub(crate) use helpers::{
     cached_upstream_tool, classify_upstream_error, install_max_response_bytes_default,
-    install_upstream_discovery_concurrency_default, published_max_response_bytes_default,
-    published_upstream_discovery_concurrency_default, upstream_call_concurrency,
-    upstream_discovery_timeout,
+    install_upstream_discovery_concurrency_default, install_upstream_tool_limit_default,
+    published_max_response_bytes_default, published_upstream_discovery_concurrency_default,
+    published_upstream_tool_limit_default, upstream_call_concurrency, upstream_discovery_timeout,
 };
 pub use list_changed_refresh::{
     LIST_CHANGED_COALESCE_WINDOW, ListChangedKinds, ListChangedRefresher,
@@ -258,7 +258,7 @@ pub use task_route_store::TaskRouteStore;
 #[cfg(test)]
 pub(crate) use tools::MAX_UPSTREAM_RESOURCES;
 pub use tools::{
-    MAX_UPSTREAM_TOOLS, tool_is_mcp_app_host_visible_for_config,
+    MAX_FLEET_TOOL_ROUTES, MAX_UPSTREAM_TOOLS, tool_is_mcp_app_host_visible_for_config,
     upstream_has_mcp_app_ui_owner_for_config,
 };
 pub(crate) use tools_call_exact::ExactToolCallError;

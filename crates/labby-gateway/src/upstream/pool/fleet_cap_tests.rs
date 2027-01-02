@@ -99,6 +99,83 @@ async fn a_full_server_leaves_the_tools_of_others_listed() {
     let owners = || tools.iter().map(|tool| tool.upstream_name.to_string());
     assert_eq!(count_of(owners(), "big"), MAX_UPSTREAM_TOOLS);
     assert_eq!(count_of(owners(), "small"), 2);
+    let published = pool.published_tool_catalog().await.unwrap();
+    assert_eq!(
+        published.routes().len(),
+        MAX_UPSTREAM_TOOLS + 2,
+        "fleet-wide publication must not reuse the one-upstream limit"
+    );
+}
+
+#[tokio::test]
+async fn configured_tool_limit_applies_to_each_upstream_independently() {
+    if crate::upstream::test_isolation::run(
+        "upstream::pool::fleet_cap_tests::configured_tool_limit_applies_to_each_upstream_independently",
+        &[],
+    ).await {
+        return;
+    }
+    super::helpers::install_upstream_tool_limit_default(Some(3));
+    let pool = UpstreamPool::new();
+    for (name, count) in [("big", 5), ("small", 2)] {
+        let names = (0..count)
+            .map(|index| format!("{name}_{index:04}"))
+            .collect::<Vec<_>>();
+        let names = names.iter().map(String::as_str).collect::<Vec<_>>();
+        let upstream: Arc<str> = Arc::from(name);
+        let tools = test_upstream_tools(&upstream, &names);
+        pool.catalog_write()
+            .await
+            .insert(name.to_string(), healthy_in_process_entry(upstream, tools));
+    }
+    let tools = pool.healthy_tools().await;
+    let owners = || tools.iter().map(|tool| tool.upstream_name.to_string());
+    assert_eq!(count_of(owners(), "big"), 3);
+    assert_eq!(count_of(owners(), "small"), 2);
+    assert_eq!(
+        pool.healthy_tool_names_for_upstream("big").await,
+        vec!["big_0000", "big_0001", "big_0002"]
+    );
+    super::helpers::install_upstream_tool_limit_default(None);
+}
+
+#[tokio::test]
+async fn a_small_external_limit_preserves_built_in_peers_and_fleet_routes() {
+    if crate::upstream::test_isolation::run(
+        "upstream::pool::fleet_cap_tests::a_small_external_limit_preserves_built_in_peers_and_fleet_routes",
+        &[],
+    ).await {
+        return;
+    }
+    super::helpers::install_upstream_tool_limit_default(Some(1));
+    let pool = UpstreamPool::new();
+    let builtin = super::helpers::in_process_upstream_name("fixture");
+    for (name, names) in [
+        (builtin.as_str(), vec!["router", "atomic_a", "atomic_b"]),
+        ("external", vec!["read"]),
+    ] {
+        let upstream: Arc<str> = Arc::from(name);
+        let tools = test_upstream_tools(&upstream, &names);
+        pool.catalog_write()
+            .await
+            .insert(name.to_string(), healthy_in_process_entry(upstream, tools));
+    }
+    let tools = pool.healthy_tools().await;
+    assert_eq!(
+        count_of(
+            tools.iter().map(|tool| tool.upstream_name.to_string()),
+            &builtin
+        ),
+        3
+    );
+    assert_eq!(
+        pool.healthy_tool_names_for_upstream(&builtin).await.len(),
+        3
+    );
+    assert_eq!(
+        pool.published_tool_catalog().await.unwrap().routes().len(),
+        4
+    );
 }
 
 #[tokio::test]
@@ -143,4 +220,33 @@ async fn a_full_server_leaves_the_prompts_of_others_listed() {
     assert_eq!(live.len(), MAX_UPSTREAM_PROMPTS + 2);
     assert_eq!(small, 2, "live listing");
     assert_eq!(count_of(cached(), "small"), 2, "cached listing");
+}
+
+#[tokio::test]
+async fn healthy_tools_are_sorted_before_the_global_cap_is_applied() {
+    let pool = UpstreamPool::new();
+    let upstream_name: Arc<str> = Arc::from("large");
+    let names = (0..(MAX_UPSTREAM_TOOLS + 50))
+        .rev()
+        .map(|index| format!("tool_{index:04}"))
+        .collect::<Vec<_>>();
+    let name_refs = names.iter().map(String::as_str).collect::<Vec<_>>();
+    let tools = test_upstream_tools(&upstream_name, &name_refs);
+    let entry = healthy_in_process_entry(Arc::clone(&upstream_name), tools);
+    pool.catalog
+        .write()
+        .await
+        .insert("large".to_string(), entry);
+
+    let listed = pool.healthy_tools().await;
+    let listed_names = listed
+        .iter()
+        .map(|tool| tool.tool.name.as_ref())
+        .collect::<Vec<_>>();
+
+    assert_eq!(listed_names.len(), MAX_UPSTREAM_TOOLS);
+    assert_eq!(listed_names.first().copied(), Some("tool_0000"));
+    let last = format!("tool_{:04}", MAX_UPSTREAM_TOOLS - 1);
+    assert_eq!(listed_names.last().copied(), Some(last.as_str()));
+    assert!(listed_names.is_sorted());
 }

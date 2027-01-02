@@ -161,7 +161,20 @@ async fn call(
         .call_tool_impl(request, context.clone())
         .await
         .unwrap();
-    serde_json::to_value(result).unwrap()
+    let wire = serde_json::to_value(result).unwrap();
+    if wire["isError"] != true {
+        let descriptor = tools()
+            .into_iter()
+            .find(|entry| entry.name == tool)
+            .unwrap();
+        let schema = serde_json::to_value(descriptor.output_schema.unwrap()).unwrap();
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        assert!(
+            validator.is_valid(&wire["structuredContent"]),
+            "{tool}: {wire}"
+        );
+    }
+    wire
 }
 
 #[test]
@@ -313,6 +326,15 @@ async fn home_answers_without_a_stash_and_shows_servers_to_no_reader() {
     assert_ne!(answer["isError"], true, "{answer}");
     assert_eq!(answer["structuredContent"]["files"], Value::Null);
     assert_eq!(answer["structuredContent"]["servers"], Value::Null);
+    let file = call(
+        &running,
+        &context,
+        OPEN_FILE_TOOL,
+        json!({"file":{"name":"notes.md","resourceUri":"host-resource://1"}}),
+    )
+    .await;
+    assert_ne!(file["isError"], true);
+    assert_eq!(file["structuredContent"]["file"]["name"], "notes.md");
 }
 
 #[tokio::test]

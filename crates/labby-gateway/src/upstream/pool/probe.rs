@@ -21,12 +21,12 @@ use super::bounded_connect::BoundedConnectError;
 use super::catalog_freshness::{PageFreshness, UpstreamListing};
 use super::catalog_pagination;
 use super::connect::stable_jitter_seed;
+use super::helpers::upstream_tool_limit;
 use super::helpers::{
     AUTH_FAILURE_REPROBE_ATTEMPT_FLOOR, DISCOVERY_TIMEOUT, auth_error_should_backoff_aggressively,
     classify_upstream_error, upstream_name_is_uri_safe, upstream_transport,
 };
 use super::skills_list::peer_declares_skills;
-use super::tools::MAX_UPSTREAM_TOOLS;
 use super::validate::validate_upstream_config;
 
 #[cfg(any(test, feature = "testkit"))]
@@ -402,7 +402,7 @@ impl UpstreamPool {
         match catalog_pagination::list_tools_noting(
             &observed.peer,
             DISCOVERY_TIMEOUT,
-            MAX_UPSTREAM_TOOLS,
+            upstream_tool_limit(),
             &freshness,
         )
         .await

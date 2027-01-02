@@ -54,7 +54,7 @@ const IDLE: Duration = Duration::from_mins(30);
 const MAX_LISTS: usize = 256;
 const MAX_PAGES: usize = 64;
 /// Most rows taken from one linked Labby. Higher than one server's
-/// `MAX_UPSTREAM_TOOLS`: this is everything behind it.
+/// configurable per-upstream tool limit: this is everything behind it.
 const MAX_LINKED_ENTRIES: usize = 5_000;
 
 /// One tool behind a linked Labby.
