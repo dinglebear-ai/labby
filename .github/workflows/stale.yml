@@ -16,25 +16,17 @@ permissions:
 
 jobs:
   stale:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/stale@1e223db275d687790206a7acac4d1a11bd6fe629 # v10
-        with:
-          days-before-stale: 60
-          days-before-close: 14
-          stale-issue-message: >-
-            This issue has been inactive for 60 days. Add current reproduction
-            details or implementation context to keep it open.
-          close-issue-message: >-
-            Closing after the stale grace period. Reopen with current evidence
-            if this still affects Labby.
-          stale-pr-message: >-
-            This pull request has been inactive for 60 days. Rebase it and
-            confirm the current verification status to keep it open.
-          close-pr-message: >-
-            Closing after the stale grace period. A refreshed pull request is
-            welcome when the work is ready to continue.
-          exempt-issue-labels: "bug,autorelease: pending"
-          exempt-pr-labels: "autorelease: pending,dependencies"
-          operations-per-run: 100
+    name: stale
+    permissions:
+      issues: write
+      pull-requests: write
+    uses: dinglebear-ai/workflows/.github/workflows/stale.yml@c6897f6b5922d37dbb608919ecdf000f53653f64
+    with:
+      runner-labels-json: '"ubuntu-24.04"'
+      exempt-issue-labels: "bug,autorelease: pending"
+      exempt-pr-labels: "autorelease: pending,dependencies"
+      operations-per-run: 100
+      stale-issue-message: "This issue has been inactive for 60 days. Add current reproduction details or implementation context to keep it open."
+      close-issue-message: "Closing after the stale grace period. Reopen with current evidence if this still affects Labby."
+      stale-pr-message: "This pull request has been inactive for 60 days. Rebase it and confirm the current verification status to keep it open."
+      close-pr-message: "Closing after the stale grace period. A refreshed pull request is welcome when the work is ready to continue."

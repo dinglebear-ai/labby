@@ -14,12 +14,10 @@ permissions:
 
 jobs:
   label:
-    name: label / label
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/labeler@b8dd2d9be0f68b860e7dae5dae7d772984eacd6d
-        with:
-          configuration-path: .github/labeler.yml
-          repo-token: ${{ github.token }}
-          sync-labels: true
+    name: label
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: dinglebear-ai/workflows/.github/workflows/repository-labeler.yml@c6897f6b5922d37dbb608919ecdf000f53653f64
+    with:
+      runner-labels-json: '"ubuntu-24.04"'
