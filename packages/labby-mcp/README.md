@@ -181,7 +181,7 @@ Both ways install only a newer, finished release, and check it as the installer 
 
 You need:
 
-- Rust 1.99.1 or newer
+- Rust 1.99.1 or newer. Labby's own checks use exactly 1.99.1.
 - `just`, which runs this repository's commands
 - Node.js 22.x and `pnpm 9.15.9`, to build the web page. [.mise.toml](./.mise.toml) and [apps/web/package.json](./apps/web/package.json) name the versions.
 - `cargo-nextest`, to run the tests
