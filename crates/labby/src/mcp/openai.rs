@@ -152,11 +152,29 @@ pub(super) fn tools() -> [Tool; 3] {
             "required": ["query"]
         }))
     });
+    static HOME_OUTPUT: LazyLock<Arc<JsonObject>> = LazyLock::new(|| {
+        schema(json!({
+            "type":"object",
+            "required":["files","next_cursor","files_error","servers","servers_error"],
+            "properties":{
+                "files":{"type":["array","null"],"items":{"type":"object",
+                    "required":["id","uri","name","folder","content_type","size_bytes","updated_at","owned","snippet"],
+                    "properties":{"id":{"type":"string"},"uri":{"type":"string"},"name":{"type":"string"},
+                        "folder":{"type":"string"},"content_type":{"type":"string"},"size_bytes":{"type":"integer","minimum":0},
+                        "updated_at":{"type":"integer"},"owned":{"type":"boolean"},"snippet":{"type":["string","null"]}}}},
+                "next_cursor":{"type":["string","null"]},"files_error":{"type":["string","null"]},
+                "servers":{"type":["array","null"],"items":{"type":"object","required":["name","enabled","connected","warnings"],
+                    "properties":{"name":{"type":"string"},"enabled":{"type":"boolean"},"connected":{"type":"boolean"},
+                        "warnings":{"type":"integer","minimum":0}}}},
+                "servers_error":{"type":["string","null"]}
+            }
+        }))
+    });
     static ITEMS: LazyLock<Arc<JsonObject>> = LazyLock::new(|| {
         schema(json!({
             "type": "object",
             "properties": {
-                "items": { "type": "array", "items": { "type": "object" } }
+                "items": { "type": "array", "items": { "type": "object", "required":["type","uri","name"], "properties":{"type":{"const":"resource_link"},"uri":{"type":"string"},"name":{"type":"string"},"title":{"type":"string"},"description":{"type":"string"},"mimeType":{"type":"string"},"size":{"type":"integer"}} } }
             },
             "required": ["items"]
         }))
@@ -175,6 +193,7 @@ pub(super) fn tools() -> [Tool; 3] {
             Arc::clone(&EMPTY_OK),
         )
         .with_title("Labby")
+        .with_raw_output_schema(Arc::clone(&HOME_OUTPUT))
         .with_annotations(read_only())
         .with_meta(app_meta(json!([{ "type": "global" }, { "type": "thread" }]))),
         Tool::new(
@@ -183,6 +202,7 @@ pub(super) fn tools() -> [Tool; 3] {
             Arc::clone(&FILE),
         )
         .with_title("Labby viewer")
+        .with_raw_output_schema(Arc::clone(&FILE))
         .with_annotations(read_only())
         .with_meta(app_meta(
             json!([{ "type": "file", "extensions": VIEWED_EXTENSIONS }]),

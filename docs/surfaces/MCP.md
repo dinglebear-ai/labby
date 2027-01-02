@@ -491,7 +491,7 @@ The admin chooses the pinned ones with
 reached through the general prompts, whose arguments have suggestions.
 
 - **Who sees what.** Skills follow `skills/list`, snippets follow
-  `snippets.list` and need the run scope, files follow the caller's Stash,
+  `snippets.list` and need the execute scope, files follow the caller's Stash,
   and actions leave out those the caller may not use. A loadout without Skills,
   the `snippets` or `stash` service, or Prompts hides the matching entries.
   Skills and files also need Resources, or Code Mode for skills. A pinned item

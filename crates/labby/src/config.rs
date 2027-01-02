@@ -664,6 +664,9 @@ impl LabConfig {
             self.upstream_request_timeout_ms,
             self.upstream_relay_timeout_ms,
         )?;
+        labby_runtime::gateway_config::validate_upstream_max_tools(
+            self.gateway.upstream_max_tools,
+        )?;
         if let Some(value) = self.mcp.catalog_notification_timeout_ms
             && !(1..=MAX_CATALOG_NOTIFICATION_TIMEOUT_MS).contains(&value)
         {

@@ -100,18 +100,29 @@ Labby checks the whole file first, as it does at startup. If anything in it isn'
 | `[[upstream]]`, pending and tombstoned imports | `[mcp]` other than `[mcp.extensions]`, `[api]`, `[web]`, `[auth]`, `[admin]`, `[oauth]` |
 | `upstream_request_timeout_ms`, `upstream_relay_timeout_ms` | `[public_urls]`, `[proxy]` |
 | `[code_mode]`, `[mcp_apps]`; `[mcp.extensions]` when the file watcher reloads | `[log]` other than `filter` |
-| `[gateway]`, including `upstream_max_response_bytes`, `upstream_stderr_level` and `upstream_discovery_concurrency` | Credentials overridden by the external process environment |
+| `[gateway]`, including `upstream_max_response_bytes`, `upstream_max_tools`, `upstream_stderr_level` and `upstream_discovery_concurrency` | Credentials overridden by the external process environment |
 | Loadouts and protected routes not bound to a gateway subset | `[[openapi.specs]]`, `[artifacts]`, `gateway_import_mode` |
 | `[log].filter`, unless `LABBY_LOG` or `--log` set the filter | Gateway-subset protected routes and the loadouts they mount |
 | Upstream credentials in `.env` | `.env`: `LABBY_MCP_HTTP_*` (with `LABBY_MCP_HTTP_TOKEN`), `LABBY_PUBLIC_URL`, `LABBY_MCP_GATEWAY_URL`, `LABBY_MCP_TRANSPORT`, `LABBY_MCP_UNIX_*`, `LABBY_MCP_ALLOWED_HOSTS`, `LABBY_CORS_ORIGINS`, `LABBY_HOST_VALIDATION_DISABLED`, `LABBY_WEB_*`, `LABBY_MCP_NO_BUNDLED_SKILLS` |
 | | `.env`: `LABBY_AUTH_*`, `LABBY_AUTHELIA_*`, `LABBY_GOOGLE_*`, `LABBY_OIDC_*`, `LABBY_MCP_TEAM_*`, `LABBY_LINEAR_CLIENT_ID`, `LABBY_LINEAR_WORKSPACE_ID`, `LABBY_LINEAR_MCP_UPSTREAM`, `LABBY_LINEAR_MCP_URL`, `LABBY_TOKEN_ENCRYPTION_KEY`, `LABBY_OAUTH_ENCRYPTION_KEY`, `LABBY_ADMIN_ENABLED` |
-| | `.env`: `LABBY_LOG`, `LABBY_LOG_*`, `LABBY_CODE_MODE_*`, `LABBY_CONFIG_WATCH`, `LABBY_GATEWAY_USAGE_DISABLED`, `LABBY_GATEWAY_MCP_LIST_WARM_TIMEOUT_MS`, `LABBY_GW_UPSTREAM_MAX_IN_FLIGHT`, `LABBY_GW_UPSTREAM_STDERR`, `LABBY_MCP_CATALOG_*`, `LABBY_PROTECTED_MCP_CONNECT_TIMEOUT_SECS`, `LABBY_STDIO_OAUTH_CALLBACK_PORT`, `LABBY_STDIO_SANDBOX_*`, `LABBY_UPSTREAM_DISCOVERY_CONCURRENCY`, `LABBY_UPSTREAM_MAX_RESPONSE_BYTES` |
+| | `.env`: `LABBY_LOG`, `LABBY_LOG_*`, `LABBY_CODE_MODE_*`, `LABBY_CONFIG_WATCH`, `LABBY_GATEWAY_USAGE_DISABLED`, `LABBY_GATEWAY_MCP_LIST_WARM_TIMEOUT_MS`, `LABBY_GW_UPSTREAM_MAX_IN_FLIGHT`, `LABBY_GW_UPSTREAM_STDERR`, `LABBY_MCP_CATALOG_*`, `LABBY_PROTECTED_MCP_CONNECT_TIMEOUT_SECS`, `LABBY_STDIO_OAUTH_CALLBACK_PORT`, `LABBY_STDIO_SANDBOX_*`, `LABBY_UPSTREAM_DISCOVERY_CONCURRENCY`, `LABBY_UPSTREAM_MAX_RESPONSE_BYTES`, `LABBY_UPSTREAM_MAX_TOOLS` |
 
-Labby can do the restart itself, and goes back to the old values if nobody gets in with the new ones: see [Restart for changed settings](../design/SETTINGS_RESTART.md).
+### Servers with very many tools
 
-If you save something that needs a restart, Labby logs one warning with the names of the sections or variables, never their values. Until the restart the old value counts. So after you replace `LABBY_MCP_HTTP_TOKEN`, the old token still works and the new one doesn't.
+Labby reads up to 2048 tools from each server. If one of yours has more, raise the limit in `config.toml`. You can set any number from 1 to 4096:
 
-Tokens, headers and `secret_env` keys in `.env` apply right away: Labby reconnects the servers that use them, and starts a stdio server again with the new value. This works in the host service too. Its `.env` is also loaded by systemd, and a key that had the same value in both when Labby started counts as coming from the file. If the environment has a different value, that one counts until you restart. A new `upstream_stderr_level` reaches a stdio server when the reload starts it again.
+```toml
+[gateway]
+upstream_max_tools = 3072
+# Optional and independent: larger catalogs may also need a larger byte budget.
+upstream_max_response_bytes = 20971520
+```
+
+- `LABBY_UPSTREAM_MAX_TOOLS` in the process environment wins over the file. Labby reads it once, at startup. If its value isn't a valid number, Labby logs an error and reads only 1 tool from each server, to be safe.
+- A wrong value in `config.toml` is refused at startup or reload. After you change it there, Labby connects to your servers again by itself.
+- The limits on size (10 MiB unless you change it), on tools per page, on pages and on time still hold. So for a very large list you may have to raise `upstream_max_response_bytes` too.
+- All servers together can have at most 8192 tools.
+- Labby's own built-in services keep the limit of 2048.
 
 ## Supported sections
 

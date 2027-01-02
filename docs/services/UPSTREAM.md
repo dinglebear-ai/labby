@@ -911,6 +911,7 @@ Now search for a tool or call one. The log then shows only the server you needed
 | Variable | Default | What it does |
 |----------|---------|-------------|
 | `LABBY_UPSTREAM_MAX_RESPONSE_BYTES` | 10485760 | The largest answer Labby takes from a server. If you don't set it here or in `config.toml`, files of a skill may be 24 MiB, which is enough for a 16 MiB binary file (SEP-2640) after base64. A value of your own counts for both |
+| `LABBY_UPSTREAM_MAX_TOOLS` | 2048 | How many tools Labby reads from each server, from 1 to 4096. See [Servers with very many tools](../runtime/CONFIG.md#servers-with-very-many-tools) |
 | (the name in `bearer_token_env`) | none | The token for that server |
 
 ## What the log shows
