@@ -1,14 +1,12 @@
 ---
 title: "CI/CD"
 created: "2026-07-30"
-updated: "2027-01-01"
+updated: "2027-01-02"
 ---
 
 # CI/CD
 
-Last updated: 2027-01-01
-
-This document is the authoritative contract for CI, release, and artifact delivery in Labby. All pipeline implementations must conform to this spec.
+This page explains what GitHub checks on every change, when which check runs, and how a release is made. The workflows must follow what it says.
 
 ## CI Path Routing
 
@@ -18,7 +16,7 @@ receipt tests and its path-routing regression. Every file under
 scripts, tests, locks, and descriptors. These checks do not launch a microVM
 on CI.
 
-The required docs-check job directly executes
+The required docs-check job directly runs
 `python3 crates/labby/tests/fixtures/snippets/worktree-identity.test.py`. Its disposable Git/SQLite
 fixtures exercise the real Python readers independently of the snippet's mocked
 Bash responses. Changes to either reader or the test file route to this job;
@@ -56,7 +54,7 @@ An incomplete/error/falsified result fails that advisory job; it is never
 converted to a successful bounded result. T0 and T1 retain evidence-separated
 JSON, text, Markdown and HTML reports and publish a job summary without changing
 the original execution status. The separate `verification-report.yml` PR-comment
-publisher is opt-in, disabled by default, fork-excluding and does not execute
+publisher is opt-in, disabled by default, fork-excluding and does not run
 checkout code with its write token. No current caller enables publication.
 
 The `verification-conformance.yml` call is required by `ci-gate` whenever it
@@ -151,7 +149,7 @@ that are branch protection and review on `.github/**` and `scripts/ci/**`.
 The workflow-policy and repository-contract checks run locally on
 GitHub-hosted runners. The repository contract still checks out its immutable
 implementation from the pinned workflows revision, but the validation job
-itself does not depend on the self-hosted fleet. Keeping these checks in the
+itself does not depend on our own runners. Keeping these checks in the
 caller makes the runner boundary visible and testable in this repository.
 The caller checkout lives in `caller/`, not `target/` or `vendor/`: the pinned
 checker excludes Cargo manifests beneath those build/dependency directory names.
@@ -159,15 +157,15 @@ checker excludes Cargo manifests beneath those build/dependency directory names.
 The repository-contract job first runs `scripts/ci/test_environment_gated_tests.py`:
 a Rust test that waits for a `LABBY_*` variable nobody sets has to be `#[ignore]`d
 (see [Testing](../dev/TESTING.md#tests-that-need-your-own-setup)). It then runs `scripts/ci/check_repository_contract.py`
-against that immutable fleet implementation. The adapter verifies the checker
-SHA-256 before loading it, executes the complete fleet check driver, and retains
+against that immutable shared implementation. The adapter verifies the checker
+SHA-256 before loading it, runs the complete shared check driver, and retains
 every finding except the two exact legacy symlink-direction diagnostics. It
 replaces those with strict Git-index checks requiring regular nonempty UTF-8
 `AGENTS.md` sources and mode-120000 `CLAUDE.md` / `GEMINI.md` aliases targeting
 exactly `AGENTS.md`. Private instruction files must not be tracked. This is the
 explicit AGENTS-first policy, not a skipped check or an alternate checkout:
-unknown diagnostics, other fleet failures, malformed index entries, and a
-changed upstream checker all fail. The adapter likewise replaces the fleet's
+unknown diagnostics, other failures of the shared checks, malformed index entries, and a
+changed upstream checker all fail. The adapter likewise replaces the shared checker's
 exact `channel must equal "1.97.1"` finding with a local toolchain floor:
 `rust-toolchain.toml` must name an exact `x.y.z` release no lower than 1.97.1,
 the ADR-0001 LLVM miscompilation floor. Other toolchain findings, such as
@@ -189,17 +187,17 @@ trusted classifier cannot emit, and every already-open pull request against an
 older base hits it too.
 
 That window must fail **open**. An unknown output evaluates to the empty
-string, and `'' == 'true'` is false — so without reconciliation the gated job
+string, and `'' == 'true'` is false, so without reconciliation the gated job
 skips, and `ci-gate` accepts the skip as intentional. The `classify` step
 therefore reconciles what the classifier emitted against two key sets it reads
 back out of `ci.yml`:
 
-- `needs.changes.outputs.<key>` — what other jobs gate on.
-- `steps.classify.outputs.<key>` — what the `changes` job forwards as a job
+- `needs.changes.outputs.<key>`: what other jobs gate on.
+- `steps.classify.outputs.<key>`: what the `changes` job forwards as a job
   output.
 
-A gated key the trusted classifier did not emit — or emitted with a value other
-than `true`/`false`, which fails `== 'true'` just as an absent key does — is
+A gated key the trusted classifier did not emit (or emitted with a value other
+than `true`/`false`, which fails `== 'true'` just as an absent key does) is
 forced to `true`, so the job runs. Those keys are annotated as warnings and
 exported as the `gate_key_drift` output, which `ci-gate` reports. Drift clears
 on its own once the base branch carries the new key.
@@ -210,8 +208,8 @@ running more jobs:
 - A gate with no matching `steps.classify.outputs.<key>` forward reads as the
   empty string no matter what the classifier emits. That is an authoring bug,
   so the step fails the build and names the key.
-- If key enumeration itself fails — `ci.yml` unreadable, moved, or no longer
-  matching the expression form — the step fails rather than quietly
+- If key enumeration itself fails (`ci.yml` unreadable, moved, or no longer
+  matching the expression form) the step fails rather than quietly
   reconciling nothing and reporting an all-clear.
 - `ci-gate` turns drift into an **error** on non-`pull_request` events, where
   the classifier comes from the same commit as `ci.yml`: there, drift means the
@@ -231,10 +229,10 @@ Three rules keep this contract honest:
   `changes` job leaves every gate expression empty, which would skip every
   gated job and turn the whole run vacuously green.
 
-Pinning the classifier also pins its path → category **mappings**, which lag
+Pinning the classifier also pins its path-to-category **mappings**, which lag
 the same way key names do: a branch that routes a new directory into an
 existing category gets a well-formed `false` from the base commit's classifier,
-and the gated job skips for real — no empty string, nothing for the drift
+and the gated job skips for real: no empty string, nothing for the drift
 reconciliation to notice. The classify step therefore re-runs the branch's own
 `scripts/ci/changed_paths.py` over the **trusted changed-file list** and unions
 the result: a `false` the branch raises to `true` is taken, and nothing else is.
@@ -274,7 +272,7 @@ pull request's branch-controlled `ci.yml`.
 If you add another normal CI job that must block merges, wire it into `ci-gate`
 rather than adding another required context. Separate required contexts are
 reserved for controls, like the protected-docs guard and repository contract,
-that intentionally execute from a trusted workflow boundary.
+that intentionally run from a trusted workflow boundary.
 
 The rmcp dependency is constrained by exact version and immutable Git revision
 in Cargo metadata, so the ordinary manifest, lockfile, security, and conformance checks cover SDK
@@ -385,7 +383,7 @@ unknown-skill errors, and process cleanup. Live trust-policy cases also verify
 that disabled Skills proxying and restrictive allowlists block both native
 skill lookup and direct resource reads without hiding the gateway's own skill.
 
-Clippy runs with `-D warnings` — zero warnings are permitted. Feature-slice,
+Clippy runs with `-D warnings`: zero warnings are permitted. Feature-slice,
 Clippy, test-archive, and focused MCP regression jobs keep job-wide
 `CARGO_BUILD_JOBS` unset. On extended Rust builds the gateway archive job also
 builds Labby's library and its binary and integration targets separately
@@ -461,7 +459,7 @@ integration manifest anonymously. It never publishes compiler outputs. The
 auth lanes and forks do not use this MinIO cache.
 
 That job also checks the complete dated specification inventory against the
-immutable source revision in `tools/verification/conformance/mcp-spec-sources.json`, then executes
+immutable source revision in `tools/verification/conformance/mcp-spec-sources.json`, then runs
 the registered oracles with `mcp_spec_compliance.py run --gate oracles`.
 The `mcp-spec-compliance` artifact retains receipts and explicit coverage gaps.
 This is a regression gate for the registered oracles, not a claim of full
@@ -520,13 +518,13 @@ nothing. Never move one merely to silence the check.
     matching GitHub release is still draft
   - Release Linux jobs use GitHub-hosted x86_64 and ARM64 runners; native macOS artifacts use GitHub-hosted Apple Silicon runners
 
-The pinned fleet policy and repository contract set `allow-arm64: true` for
-Labby. This removes the former fleet-wide ARM64 token rejection while keeping
+The pinned shared policy and repository contract set `allow-arm64: true` for
+Labby. This removes the former ARM64 token rejection while keeping
 the shared workflows' default x86_64-only for callers that do not opt in. The
 release matrix builds Linux ARM64 natively on `ubuntu-24.04-arm`.
 The `arm64-package-smoke.yml` workflow checks out the exact pull-request head
 (or the current main commit) on the same native runner, builds the frontend and release
-binary, verifies the archive checksum and contents, and executes the extracted
+binary, verifies the archive checksum and contents, and runs the extracted
 binary's Code Mode and Skill CLI smoke. It retains the archive, checksum, and a
 source-head/digest receipt for seven days. This qualification has read-only
 repository permissions and never publishes a tag, release, or package.
@@ -565,7 +563,7 @@ commands, and cancellation of another run. This is a review guard, not a securit
 boundary against repository writers who can change the policy itself.
 
 This exception does not reroute existing CI, gate merges, build releases, or
-permit automatic dispatch. The operator must separately authorize the one-run
+permit automatic dispatch. The admin must separately authorize the one-run
 scope and credentials, record the exact run/runner/Farm owner IDs, enforce a
 ten-minute queue-plus-execution observation budget, and stop/unregister only
 that owned runner with positive cleanup and capacity release. Do not infer a
@@ -574,7 +572,7 @@ real job pass from workflow lint or runner registration.
 Publishing requires explicit push approval. GitHub requires this workflow on
 the default branch before manual dispatch is available; a task branch or draft
 PR alone does not enable it. Human merge approval remains required. See the
-[operator acceptance notes](../../scripts/ci/fixtures/farm-runner-smoke-review.md).
+[admin acceptance notes](../../scripts/ci/fixtures/farm-runner-smoke-review.md).
 
 Rust jobs use the repository `setup-rust-kache` composite in credentialless
 GitHub Actions cache mode. Do not configure `KACHE_S3_ACCESS_KEY` or
@@ -595,7 +593,7 @@ manual ARM64 smoke builds keep using the GitHub Cargo cache.
 The dedicated MinIO bucket allows public GetObject under
 `labby-ci-kache/rust/main/` only. Anyone with an object path can download it.
 Keep secrets and private build inputs out of this cache. Objects expire after
-30 days. The fleet bucket stays separate.
+30 days. The shared bucket stays separate.
 
 Only protected pushes to `main` and the nightly ARM64 smoke populate MinIO.
 Both run only code that is already on `main`. GitHub must restrict the
@@ -606,7 +604,7 @@ after applying the policy. Keep `labby-kache-read` free of secrets.
 Fork PRs use only GitHub caches. Scheduled and manual runs on `main` refresh
 their gateway and extracted library caches.
 Closing a PR removes caches scoped to its merge ref. The cleanup workflow
-runs from the trusted base without checking out or executing PR code.
+runs from the trusted base without checking out or running PR code.
 
 Release builds use no such cache. `release.yml` jobs call the
 `setup-rust-kache` and `build-gateway-admin` actions with
@@ -624,9 +622,9 @@ protected environment whose deployment-branch policy permits only `main`, plus
 server-enforced least-privilege credentials; a client-side prefix is not an
 authorization boundary.
 
-Fleet policy runs as a local hosted job. The separate repository-contract
+The shared policy check runs as a local hosted job. The separate repository-contract
 workflow also selects its hosted runner locally and checks out the pinned
-organization-owned implementation for the adapter to execute.
+organization-owned implementation for the adapter to run.
 
 ## Build Matrix
 
@@ -696,14 +694,14 @@ used. Refreshing an unmerged dev PR preserves its version unless the version
 core changes or that tag has already been reserved.
 
 Merge the dev PR to approve that source snapshot. After the merged request passes
-main CI, the coordinator invokes the same immutable preparation described below.
+main CI, the coordinator calls the same immutable preparation described below.
 Before it mints the tag, the coordinator checks the merge commit against its first
 parent and requires that only `.release-please-dev.json` reached main. It does not
 trust the pull request file list, which GitHub derives from the base recorded when a
 long-lived request PR opened.
 The approved source remains frozen even if main advances while CI runs. The tag
 triggers the existing **Release** workflow and all normal qualification gates.
-Merging the request alone does not produce another dev PR; a subsequent product
+Merging the request alone does not produce another dev PR; a later product
 change is needed. Stable Release Please continues to manage its own manifest,
 version updates, and changelog independently.
 
@@ -779,7 +777,7 @@ the installed binary.
 4. Each platform archive is built, smoke-tested, and attested in its build job.
    The N-1 matrix verifies that exact archive attestation before extraction,
    checks the archive sidecar, and records an archive-to-extracted-binary digest
-   binding. It then invokes a platform-owned adapter for Unix on x86_64 and
+   binding. It then calls a platform-owned adapter for Unix on x86_64 and
    ARM64, macOS, and host-service deployment. All four legs must pass.
    Except for the explicit
    first-release ARM64 source bootstrap above, N-1 is the newest published
@@ -863,7 +861,7 @@ the installed binary.
    version's result independent so a newer complete release cannot hide an older
    incomplete one. It downloads each manifest and observes
    GitHub assets, npm version, and the MCP v0.1
-   version endpoint. The MCP publisher and observer hash the same canonical JSON
+   version address. The MCP publisher and observer hash the same canonical JSON
    object, so reconciliation fails closed unless the complete registry object,
    not merely its name and version, matches the published manifest digest. It
    also verifies the GitHub attestation identity for every

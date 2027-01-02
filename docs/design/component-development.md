@@ -1,10 +1,12 @@
 ---
 title: "Component Development Process"
 created: "2026-07-30"
-updated: "2026-12-25"
+updated: "2027-01-02"
 ---
 
 # Component Development Process
+
+This page walks you through building or changing a part of the web console.
 
 **Status:** Active  
 **Scope:** `apps/web` web UI feature and component work
@@ -43,7 +45,7 @@ The backend serves the newest HTML file at:
 
 The implementation lives in `crates/labby/src/api/dev_mockup.rs`; routing is registered in `crates/labby/src/api/router.rs` before the static web-app fallback. Named fragments reject path separators and `..`. Filesystem discovery runs on a bounded blocking pool.
 
-When credential auth is configured, these routes use the same auth layer as other protected operator routes. They are not a parallel API surface and they do not provide special mutation bypasses or read-only service endpoints.
+When credential auth is configured, these routes use the same auth layer as other protected admin routes. They are not a parallel API surface and they do not provide special mutation bypasses or read-only service addresses.
 
 Mockups are ephemeral design work products. Do not commit them to the repository. Once the direction is approved, implement the feature in the real web app and discard the mockup.
 

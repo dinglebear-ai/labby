@@ -1,5 +1,7 @@
 # labby-model
 
+This crate holds small models of how parts of Labby should behave. Tests compare the real Labby with them.
+
 `labby-model` contains deterministic, transport-free development models of
 selected Labby behavior. It supplies state machines for replay, bounded
 exploration, and comparison with product observations. Production code must
@@ -11,7 +13,7 @@ path dependency belongs to the separately managed
 can build that pure leaf without building that workspace's runner, host,
 or verifier backends. [Cargo.toml](Cargo.toml) declares no features, runtime,
 network, or filesystem dependencies. Model transitions do not read ambient
-configuration, start services, or execute page callbacks.
+configuration, start services, or run page callbacks.
 
 ## Targets and public interfaces
 
@@ -22,7 +24,7 @@ configuration, start services, or execute page callbacks.
 | `BrowserRequestModel`, `BrowserRequestState` | Browser request lifecycle and retained witnesses for active/terminal state, dispatch, and completion ownership. |
 | `Step`, alias `BrowserRequestStep` | Controlled connection, admission, dispatch, completion, cancellation, timeout, and invalidation events. |
 | `RequestPhase`, `TerminalOutcome` | Admission/dispatch boundary and the first authoritative terminal observation. |
-| `CapabilityVisibilityModel`, `CapabilityVisibilityState` | Startup guard and runtime-degradation state, including Doctor/readiness visibility and operator detail. |
+| `CapabilityVisibilityModel`, `CapabilityVisibilityState` | Startup guard and runtime-degradation state, including Doctor/readiness visibility and admin detail. |
 | `CapabilityVisibilityStep`, `CapabilityPhase`, `CapabilityCode`, `RuntimeCapability` | Configuration/startup events, configuring/running/blocked phases, and finite capability classifications. |
 | `MODEL`, `CAPABILITY_VISIBILITY_MODEL`, `MODELS` | Registry keys `browser_request` and `capability_visibility`, plus their complete model-key list. |
 | `CATALOG_TOML`, `catalog` | Compile-time invariant catalog text and validation against a caller-owned `BackendRegistry`. |
@@ -61,7 +63,7 @@ The [capability visibility model](src/capability_visibility.rs) accepts
 configuration changes only before startup is attempted. Startup either blocks
 a fatal feature/route mismatch or enters running state with visible degradation.
 Runtime degradation is accepted only while running. Every degraded capability
-must appear in Doctor and readiness projections with actionable operator detail.
+must appear in Doctor and readiness projections with actionable admin detail.
 This is an abstract policy model; it does not inspect an installed server.
 
 Browser canonicalization consistently renames opaque request/generation IDs in

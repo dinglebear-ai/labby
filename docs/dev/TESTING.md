@@ -1,12 +1,12 @@
 ---
 title: "Testing"
 created: "2026-07-30"
-updated: "2026-12-25"
+updated: "2027-01-02"
 ---
 
 # Testing
 
-This document is the canonical testing contract for Labby.
+This page shows which tests Labby has, how to run them and what a change needs before it can be merged.
 
 It defines:
 
@@ -66,7 +66,7 @@ Receipts and reports live under `target/mcp-spec-compliance/`. They bind the
 catalogs, actual worktree bytes, resolved Cargo dependencies (including dirty
 external path dependencies), and Rust toolchain. CI prepares the complete
 locked dependency graph with `cargo fetch --locked` before the reporter binds
-it using offline Cargo metadata. Python oracles must execute
+it using offline Cargo metadata. Python oracles must run
 exactly one non-skipped unittest; Cargo oracles use exact nextest selectors
 with zero tests treated as failure. Tests own fixture cleanup; the runner
 additionally terminates the test process group on timeout. A receipt is local
@@ -85,7 +85,7 @@ Rules:
 
 This applies to:
 
-- new service endpoints
+- new service addresses
 - shared contract changes
 - bug fixes
 - refactors that change observable behavior
@@ -143,7 +143,7 @@ Owned by the implementation task for the service or feature.
 Purpose:
 
 - confirm real integration behavior against a running service
-- verify observability and operator-facing behavior
+- verify observability and admin-facing behavior
 - catch mismatches between upstream docs and the real system
 
 Rules:
@@ -252,7 +252,7 @@ A new service is not fully online until all of the following exist:
 2. shared dispatch-layer tests for operation matching and validation
 3. MCP registry and shared-dispatch tests for envelope and schema behavior
 4. API adapter tests for status and JSON shape
-5. CLI tests for parsing and machine-readable output where the service exposes CLI behavior
+5. CLI tests for parsing and machine-readable output where the service offers CLI behavior
 6. non-destructive live verification for CLI and MCP when a real instance is available
 7. observability verification according to [OBSERVABILITY.md](./OBSERVABILITY.md)
 
@@ -321,7 +321,7 @@ Preferred runner:
 
 CI splits `crates/labby/tests/*.rs` across `labby-int-*` target shards. Many of
 those binaries embed the same `live_labby` process-supervision harness. Shards
-de-duplicate those internal support tests and execute them once through the
+de-duplicate those internal support tests and run them once through the
 `live_process_harness` target. The CI nextest profile also reserves all local
 test slots for process-owning integration binaries, so separate daemon/browser
 fixtures cannot consume one another's readiness, cleanup, or timeout budgets.
@@ -396,21 +396,21 @@ The PR tier includes the one-worker native live browser lane, including snippet
 replay, retained history, and exact artifact downloads. On Linux it also runs
 both guided Add Server canaries using the real stdio executables. Each checks the
 server-side rejection and retry of a missing source, saves its upstream, and
-asserts the discovered schema and authenticated Code Mode search and invocation.
+asserts the discovered schema and authenticated Code Mode search and call.
 After a real daemon restart and page reload, both must still pass discovery and
-invocation. The CLI fixture returns a fixed greeting. The OpenAPI fixture
+call. The CLI fixture returns a fixed greeting. The OpenAPI fixture
 verifies adapter rejection of an empty path parameter before DNS; the
 adapter's loopback suite separately covers a successful HTTP response. The
 automatic canaries do not need public network access. For a manual positive
 browser check, set `LABBY_LIVE_BROWSER_OPENAPI_PETSTORE=1` on the local
-`live_browser_supervisor` invocation (with the same built binaries and browser
+`live_browser_supervisor` call (with the same built binaries and browser
 assets). It sends a read-only GET to the public Swagger Petstore before and
 after daemon restart and verifies the structured Code Mode response. It sends no
 credentials or user data. `nightly` adds fault
 qualification and the mobile browser checks. `collision` runs two isolated
-copies of the stateful HTTP/CLI/API shard, and `repeat10` executes the hermetic
+copies of the stateful HTTP/CLI/API shard, and `repeat10` runs the hermetic
 PR tier ten times with seeds 1 through 10.
-`manual` is the credential-free operator tier. External-provider probes remain
+`manual` is the credential-free admin tier. External-provider probes remain
 informational and require their own explicitly supplied credentials.
 
 Every run writes a schema-versioned coverage report that joins every registered
@@ -447,13 +447,13 @@ The outer runner supervises every shard, including the ordinary sequential tier.
 `LABBY_E2E_SHARD_TIMEOUT_SECONDS` defaults to 900 and
 `LABBY_E2E_RUN_TIMEOUT_SECONDS` defaults to 7200. Cleanup helpers use private
 process groups; when supervised, they must register through the run-owned
-admission gate before executing recovery or artifact scanning. Cancellation
+admission gate before running recovery or artifact scanning. Cancellation
 closes admission before collecting helper groups, then terminates and verifies
 owned groups within bounded grace periods. Each launch has a unique admission
 directory with atomically published PID/start identity and admission-bound status;
 retained records from reused PIDs cannot complete a newer helper. Outer adoption
 rejects more than 8,192 admission entries rather than silently truncating the scan.
-Helper stderr is captured through a bounded nonblocking pipe; errors expose only
+Helper stderr is captured through a bounded nonblocking pipe; errors show only
 fixed diagnostic categories and a fingerprint, not raw subprocess output.
 A helper leader exiting successfully
 does not release ownership of its surviving descendants: a registered guardian

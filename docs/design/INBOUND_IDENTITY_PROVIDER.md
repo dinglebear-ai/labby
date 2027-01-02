@@ -1,10 +1,12 @@
 ---
 title: "Inbound Identity Provider Contract"
 created: "2026-09-05"
-updated: "2026-12-23"
+updated: "2027-01-02"
 ---
 
 # Inbound Identity Provider Contract
+
+This page explains how people sign in to Labby with Google, Authelia or another provider, and which rules keep that safe.
 
 **Status:** Implemented
 **Scope:** `labby-auth` interactive human login
@@ -15,10 +17,10 @@ as an inbound identity provider. Labby remains the OAuth authorization server
 seen by MCP clients. Google and Authelia authenticate the human; neither becomes
 the issuer of Labby access tokens.
 
-Two later providers use the same boundaries and are documented where operators
+Two later providers use the same boundaries and are documented where admins
 need them: [Linear](../runtime/OAUTH.md#linear) and the general
 [OpenID Connect login](../runtime/OAUTH.md#openid-connect-login), one
-operator-selected issuer used as a public client. That page says how it differs
+admin-selected issuer used as a public client. That page says how it differs
 from the Authelia profile below. The rest of this document is version 1.
 
 ## Boundaries
@@ -65,7 +67,7 @@ Authelia uses authorization code flow with PKCE S256, nonce, discovery, and
 does not request `offline_access` or persist an Authelia refresh token.
 
 Discovery is bound to the configured, normalized issuer. The discovered issuer
-must match exactly. Authorization, token, and JWKS endpoints must be HTTPS and
+must match exactly. Authorization, token, and JWKS addresses must be HTTPS and
 must satisfy the configured issuer-origin policy. ID tokens require exact
 issuer and audience validation, `azp` validation when applicable, nonce,
 expiry/not-before validation, a non-empty subject, and a verified email. The
@@ -73,7 +75,7 @@ accepted signing algorithms are an explicit configuration-independent allowlist;
 `none` and symmetric algorithms are never accepted.
 
 Public issuers use the hardened public-network HTTP policy. A private Authelia
-issuer requires an explicit typed trust capability created from static operator
+issuer requires an explicit typed trust capability created from static admin
 configuration for one exact normalized HTTPS origin (scheme, host, and effective
 port). It does not disable TLS verification, authorize redirects to another
 origin, or enable private networking globally.

@@ -1,17 +1,19 @@
 ---
 title: Agent error contract
 created: 2026-08-04
-updated: 2026-09-22
+updated: 2027-01-02
 ---
 
 # Agent Error Contract
+
+When something goes wrong, Labby tells an agent what happened, whether anything was changed and what to do next. This page fixes the format of that answer.
 
 Status: implemented
 Contract version: 1
 
 ## Purpose
 
-Labby exposes one additive, model-actionable error contract across MCP tools, MCP protocol errors, HTTP/OpenAPI responses, Code Mode JavaScript rejections, and `labby --json` failures. `ToolError` remains the canonical runtime error type; surfaces add identity and preserved evidence when they know more than the dispatcher.
+Labby offers one additive, model-actionable error contract across MCP tools, MCP protocol errors, HTTP/OpenAPI responses, Code Mode JavaScript rejections, and `labby --json` failures. `ToolError` remains the canonical runtime error type; surfaces add identity and preserved evidence when they know more than the dispatcher.
 
 ## Required fields
 
@@ -65,11 +67,11 @@ Surfaces add relevant identity without leaking request secrets:
 - `discouraged`: inspect or revise before retrying.
 - `never`: the request must change or external state must be repaired first.
 
-`side_effects` is conservative. `possible` or `unknown` means the caller must check whether work committed before repeating a mutating operation. Response-size limits and execution budgets can be reached after earlier work completed; a `budget` origin does not imply that nothing ran. A producer that knows the action was not sent says `none_expected`, whatever the kind: the CLI does so when its probe of the Labby server fails. Agents must inspect operation status and the execution trace, then resume only unfinished work.
+`side_effects` is conservative. `possible` or `unknown` means the caller must check whether work committed before repeating a mutating operation. Response-size limits and execution budgets can be reached after earlier work completed; a `budget` origin does not imply that nothing ran. A producer that knows the action was not sent says `none_expected`, whatever the kind: the CLI does so when its probe of the Labby server fails. Agents must inspect operation status and the run trace, then resume only unfinished work.
 
 For oversized responses, use supported pagination, ranges, or field selection. A size error does not guarantee omitted bytes were retained: use a resource or artifact reference only when one was actually returned. For `invalid_cursor`, restart the same listing without its cursor, preserve filters and scope, and deduplicate previously processed items.
 
-State-specific recovery keeps the original stable kind. OAuth state errors require a fresh authenticated flow; issuer/resource mismatches and unsupported PKCE methods require correcting the server or configuration without weakening validation. Stale enrichment suggestions and merge conflicts require regenerating against current state. Missing workspace configuration identifies `workspace.root`; `access_setup_required` means the durable access store is not set up, so nothing ran and retrying cannot help until the operator of the Labby server completes owner setup (browser owner setup in the web UI for installs with any OAuth provider; `labby setup --role server` on the server host followed by a restart of the serving process for bearer-token-only installs; `labby auth bootstrap consume` or `cleanup` when an owner bootstrap is pending); startup-mounted route conflicts require a coordinated service restart after inspecting staged configuration. `authority_changed` is a `policy` origin with `side_effects: possible`: the Agent session or Task attempt was fenced after it may have reached its provider, so the caller confirms current authority and inspects partial work before starting a new run rather than resuming the fenced one.
+State-specific recovery keeps the original stable kind. OAuth state errors require a fresh authenticated flow; issuer/resource mismatches and unsupported PKCE methods require correcting the server or configuration without weakening validation. Stale enrichment suggestions and merge conflicts require regenerating against current state. Missing workspace configuration identifies `workspace.root`; `access_setup_required` means the durable access store is not set up, so nothing ran and retrying cannot help until the admin of the Labby server completes owner setup (browser owner setup in the web UI for installs with any OAuth provider; `labby setup --role server` on the server host followed by a restart of the serving process for bearer-token-only installs; `labby auth bootstrap consume` or `cleanup` when an owner bootstrap is pending); startup-mounted route conflicts require a coordinated service restart after inspecting staged configuration. `authority_changed` is a `policy` origin with `side_effects: possible`: the Agent session or Task attempt was fenced after it may have reached its provider, so the caller confirms current authority and inspects partial work before starting a new run rather than resuming the fenced one.
 
 ## Surface rules
 
@@ -114,7 +116,7 @@ The process exit code remains nonzero.
 
 ### Code Mode
 
-Code Mode extends this contract with sanitized MCP evidence and tool safety hints. Caught and uncaught JavaScript failures expose the same object.
+Code Mode extends this contract with sanitized MCP evidence and tool safety hints. Caught and uncaught JavaScript failures show the same object.
 
 ## Compatibility
 

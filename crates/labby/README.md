@@ -1,20 +1,22 @@
 # labby
 
-`labby` composes the Labby product: the operator CLI, MCP server, HTTP API,
+This crate is the `labby` program itself. It joins all the others together.
+
+`labby` composes the Labby product: the admin CLI, MCP server, HTTP API,
 static web serving, configuration, installation lifecycle, and shared product
 operations. This crate builds the `labby` binary and a library used by that
 binary, integration tests, and product composition code.
 
 Start here when changing how a caller reaches a Labby operation. For upstream transport
 and gateway state, use [labby-gateway](../labby-gateway/README.md). The library's
-public modules expose product wiring rather than a separate host-neutral SDK.
+public modules offer product wiring rather than a separate host-neutral SDK.
 
 Read the [crate instructions](AGENTS.md), nearest nested instructions, and
 [workspace architecture](../../docs/ARCH.md) before changing ownership.
 
 ## Architecture and ownership
 
-CLI, MCP, and HTTP adapters invoke shared dispatch or the owning extracted
+CLI, MCP, and HTTP adapters call shared dispatch or the owning extracted
 runtime. Validation, authorization, destructive classification, retry policy,
 and typed errors belong below the adapters. A surface can have its own
 transport behavior, such as HTTP byte streaming or MCP elicitation.
@@ -24,7 +26,7 @@ transport behavior, such as HTTP byte streaming or MCP elicitation.
 | Module or interface | Responsibility |
 | --- | --- |
 | `run()` | Process entrypoint: parse arguments, load configuration, initialize diagnostics, and dispatch the command. |
-| `cli` | Clap command graph, offline help/completion, operator commands, and presentation adapters. `Cli` and `Command` define the public CLI grammar. |
+| `cli` | Clap command graph, offline help/completion, admin commands, and presentation adapters. `Cli` and `Command` define the public CLI grammar. |
 | `dispatch` | Shared product operations and adapters to extracted runtimes; `dispatch::error::ToolError` re-exports the shared runtime error. |
 | `registry`, `catalog` | Service registration, dispatch capabilities, and shared action discovery. `ToolRegistry` and `build_catalog` connect metadata to surface projections. |
 | `mcp` | MCP server, descriptors, resources, prompts, elicitation, and upstream projection. `mcp::server` defines `LabMcpServer`. |
@@ -163,14 +165,14 @@ LABBY_HOME=/absolute/path/to/dev-state cargo run -p labby --bin labby -- serve -
 
 This is a long-running runtime action: startup opens state and can bootstrap a
 local bearer token in the selected `.env`. `labby serve` hosts HTTP API routes,
-streamable HTTP MCP at `/mcp`, authentication routes, and the static operator
+streamable HTTP MCP at `/mcp`, authentication routes, and the static admin
 UI when its assets are available. There is no production Node server.
 
 `labby mcp` selects stdio. With gateway support it can bridge to an existing
 daemon; otherwise it can compose a standalone runtime. Explicit `--server`,
 `--context`, or configured remote targets must preserve destination-bound
 credentials and return an error when that authority fails. They do not silently
-execute against local state. See [remote gateway authority](../../docs/design/REMOTE_GATEWAY_TARGET.md)
+run against local state. See [remote gateway authority](../../docs/design/REMOTE_GATEWAY_TARGET.md)
 and [routing regressions](tests/remote_gateway_routing.rs).
 
 Normal service routers accept `action` plus `params`, represented on HTTP by
@@ -179,7 +181,7 @@ metadata. Input semantics are shared; each transport owns its response
 envelope. Use the [generated CLI help](../../docs/generated/cli-help.md),
 [generated catalog index](../../docs/generated/README.md),
 [MCP contract](../../docs/surfaces/MCP.md), and
-[HTTP API contract](../../docs/surfaces/HTTP_API.md) for exact exposed operations.
+[HTTP API contract](../../docs/surfaces/HTTP_API.md) for exact offered operations.
 
 ## Errors, security, and shutdown
 

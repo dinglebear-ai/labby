@@ -1,9 +1,11 @@
 # labby-gateway
 
+This crate connects Labby to your MCP servers and passes calls on to them. In the code such a server is called an upstream.
+
 `labby-gateway` is Labby's surface-neutral MCP gateway runtime. It connects to
 upstream servers, discovers and publishes their capabilities, routes calls,
 maintains OAuth-scoped peers, and binds gateway capabilities to Code Mode.
-Developers embedding or changing the runtime start here; operator setup belongs
+Developers embedding or changing the runtime start here; admin setup belongs
 in the [gateway guide](../../docs/services/GATEWAY.md) and
 [upstream contract](../../docs/services/UPSTREAM.md).
 
@@ -36,7 +38,7 @@ default registry. See the [architecture guide](../../docs/ARCH.md).
 
 [`gateway`](src/gateway.rs) exports the manager, gateway dispatch functions,
 configuration-store contract, service-publication types, and execution-loadout
-contracts. [`upstream`](src/upstream.rs) exposes the pool, transport helpers,
+contracts. [`upstream`](src/upstream.rs) offers the pool, transport helpers,
 capability types, and upstream error types. Prefer explicit manager injection
 through `dispatch_with_manager` or `dispatch_with_manager_scoped` when the host
 already owns a manager; the module also has process-level installation helpers.
@@ -53,7 +55,7 @@ Production hosts construct a manager with `GatewayManager::from_config` and
 | `GatewayRuntimeHandle` | Share the published pool and its publication generation |
 | `GatewayOauthConfig` | Supply the upstream OAuth cache, managers, encrypted store, key, and redirect URI |
 
-Usage recording, durable task routes, resource registration, and the execution
+Usage recording, durable task routes, resource registration, and the run
 capability provider are optional factory inputs. Builders attach Code Mode
 skill, artifact-search, personal-OAuth, OpenAPI, runner-spawn, and
 step-journal integrations. Providers do not confer implicit caller authority.
@@ -79,7 +81,7 @@ A production integration follows this sequence:
 4. Adapt incoming requests to the manager with the verified caller and scope.
    Code Mode's `CodeModeHost` implementation performs bounded cold discovery
    when an authorized request needs an upstream that is not warm yet.
-5. Preserve publication identities when listing and later invoking capabilities.
+5. Preserve publication identities when listing and later calling capabilities.
    The manager's `execute_published_tool_exact`, `execute_published_prompt_exact`,
    and `execute_published_resource_exact` paths validate the published target.
 6. Keep the Tokio runtime alive for active peers and cleanup. During shutdown,
@@ -90,7 +92,7 @@ The [manager tests](src/gateway/manager/tests.rs) contain construction fixtures.
 [Code Mode integration tests](src/gateway/manager/tests/code_mode.rs) exercise
 cold discovery, exposure, caller scope, and resource reads against mock upstreams.
 These are executable examples; README prose and code fences are not automatically
-compiled or executed.
+compiled or run.
 
 For a pool-only integration, `UpstreamPool::new()` accepts builders for the
 connector, OAuth cache, request/relay timeouts, concurrency, and stores.
@@ -117,7 +119,7 @@ The manager seeds lazy upstream entries and coordinates replacement pools.
 Reload publishes coherent configuration, route, and pool state before draining
 the displaced runtime. Per-upstream connection gates, capability-specific
 health, circuit breaking, and optional reconnect probes prevent one failing
-upstream from becoming fleet-wide execution authority or a global refresh lock.
+upstream from deciding for all of them or blocking every refresh.
 
 ## Bounded catalogs and exposure
 
@@ -134,11 +136,11 @@ Tools, resources, resource templates, and prompts have independent publication
 generations. [`catalog_publication.rs`](src/upstream/pool/catalog_publication.rs)
 constructs immutable routable projections and withholds invalid source rows
 according to the owning projection's admission rules. Subject-private, UI, and
-synthetic capabilities do not become ordinary fleet catalog rows. Preserve
+synthetic capabilities do not become ordinary rows of the shared catalog. Preserve
 native `ui://` identities and upstream annotations.
 
 `expose_tools`, `expose_resources`, and `expose_prompts` apply both to discovery
-and direct execution/read/get/completion paths. Operator inspection can retain
+and direct execution/read/get/completion paths. Admin inspection can retain
 hidden rows for administration; that snapshot does not authorize execution.
 Resource reads and listing use bounded cache warm-up, and `list_changed`
 refreshes coalesce per upstream before downstream notification. Refresh work for
@@ -167,15 +169,15 @@ configuration, including upstreams, mounted loadouts, routes,
 preferences, and Code Mode settings. Host loading owns environment and file
 precedence. Manager mutations serialize, validate, persist through the injected
 store, and coordinate live publication and rollback; import discovery preserves
-operator-owned configuration and import tombstones.
+admin-owned configuration and import tombstones.
 
 Configured gateway loadouts define reusable mounted capability projections.
 Changes that affect an enabled route can require staged desired state and a
-restart; the manager exposes desired-versus-runtime state explicitly.
+restart; the manager shows desired-versus-runtime state explicitly.
 [`execution_loadout`](src/gateway/execution_loadout.rs) is a separate contract:
 revisioned per-turn selections scoped to an explicit principal and tenant,
 resolved against a host-authoritative immutable capability snapshot. Selection
-does not grant permission beyond that snapshot or replace invocation-time checks.
+does not grant permission beyond that snapshot or replace call-time checks.
 
 Durable state includes host configuration/credentials, execution loadouts in
 `execution-loadouts.json` beside the configuration, and production agent
@@ -220,7 +222,7 @@ is not a breaker failure, while an actual upstream timeout remains one.
 Typed `HEADER_MISMATCH` recovery refreshes the exact peer schema and permits one
 replay under the original deadline, not a general retry of arbitrary failures.
 
-Stdio configuration is trusted operator input but still passes command,
+Stdio configuration is trusted admin input but still passes command,
 argument, environment, and sandbox guards. The basename allowlist does not
 verify executable identity. Preserve caller, tenant, loadout, OAuth, and retained
 result isolation, as well as response budgets, redirect policy, SSRF preflight,
@@ -231,7 +233,7 @@ rebinding. The [error guide](../../docs/dev/ERRORS.md) explains surface mapping.
 
 The `skills` feature enables upstream Agent Skills aggregation. Upstreams must
 also opt in through `proxy_skills`; `expose_skills` applies on every read of the
-subject-scoped validated cache. The `testkit` feature exposes inspection helpers
+subject-scoped validated cache. The `testkit` feature offers inspection helpers
 and a filesystem-backed `FsGatewayConfigStore` for downstream tests. Keep it in
 development/test builds; production hosts inject their own persistence store.
 

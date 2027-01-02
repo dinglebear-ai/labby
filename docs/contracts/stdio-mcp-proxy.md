@@ -1,10 +1,12 @@
 ---
 title: "Contract: Stdio MCP Proxy"
 created: "2026-07-31"
-updated: "2026-10-01"
+updated: "2027-01-02"
 ---
 
 # Contract: Stdio MCP Proxy
+
+`labby proxy` makes a local MCP server that talks over stdin and stdout reachable over HTTP. This page fixes its options, output and behavior. To learn how to use it, start with the [guide](../guides/STDIO_MCP_PROXY.md).
 
 Status: implemented
 Surfaces: CLI, Streamable HTTP, internal HTTP API
@@ -22,7 +24,7 @@ Stable options:
 
 | Option | Meaning |
 |---|---|
-| `--port <u16>` | Override the external port for this invocation. |
+| `--port <u16>` | Override the external port for this call. |
 | `--auth <tailnet|bearer|oauth|none>` | Override the auth policy. |
 | `--bearer-token <secret>` | One-run static token; implies bearer. |
 | `--bearer-token-stdin` | Read one-run static token from stdin; implies bearer. |
@@ -128,7 +130,7 @@ The object never includes bearer tokens, authorization headers, JWTs, OAuth code
 
 The configured path accepts MCP Streamable HTTP traffic. The public URL includes the selected external port when it is not 443.
 
-The endpoint preserves child MCP results and errors. Labby-generated failures use MCP JSON-RPC error data consistent with the existing bridge error mapping.
+The address preserves child MCP results and errors. Labby-generated failures use MCP JSON-RPC error data consistent with the existing bridge error mapping.
 
 ## OAuth metadata
 
@@ -159,7 +161,7 @@ A token with insufficient scope returns HTTP 403 and an `insufficient_scope` cha
 
 ## Bearer mode
 
-Missing or invalid static bearer credentials return HTTP 401. Static token comparison is constant-time. The bearer challenge may advertise the MCP resource URL but does not expose the configured token source.
+Missing or invalid static bearer credentials return HTTP 401. Static token comparison is constant-time. The bearer challenge may advertise the MCP resource URL but does not reveal the configured token source.
 
 ## Internal resource lease actions
 
@@ -243,7 +245,7 @@ Labby records the external port and exact loopback target it requested. Cleanup 
 The exact owned command is
 `tailscale serve --yes --https=<port> http://127.0.0.1:<local-port>`. Startup
 and runtime status checks require that exact backend. Ctrl+C performs normal
-cleanup; after an uncatchable crash, an operator may use exact-port `off` only
+cleanup; after an uncatchable crash, an admin may use exact-port `off` only
 after verifying ownership in `tailscale serve status --json`.
 
 ## Setup and doctor
@@ -264,7 +266,7 @@ missing.
 
 ## Compatibility
 
-- The public endpoint supports the modern stateless revision targeted by the pinned RMCP SDK.
+- The public address supports the modern stateless revision targeted by the pinned RMCP SDK.
 - Legacy stdio children are adapted internally.
 - The CLI may gain new options without breaking this contract.
 - Removing or renaming the listed options, JSON fields, config keys, gateway

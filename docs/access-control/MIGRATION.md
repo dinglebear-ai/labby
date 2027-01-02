@@ -1,11 +1,13 @@
 ---
 title: "Multi-user ownership migration and recovery"
 created: "2026-09-05"
-updated: "2026-12-25"
+updated: "2027-01-02"
 status: "implemented-runbook"
 ---
 
 # Multi-user ownership migration and recovery
+
+This page explains how Labby's access database moves to a newer version, and how to recover if that goes wrong. Make a backup first: [Back up Labby and restore it](../runtime/DISASTER_RECOVERY.md).
 
 ## Current schema v9
 
@@ -198,9 +200,9 @@ digests. File-byte equality is not expected after a valid SQLite migration;
 logical digests are canonical encodings ordered by primary key.
 
 `scripts/ci/validate-multi-user-migration-rehearsal.py` is an
-**operator-run** tool: it generates and verifies a provenance-bound rehearsal
-manifest for stores the operator supplies, and CI runs only its unit tests
-against synthetic databases. It does not itself execute a migration. The
+**admin-run** tool: it generates and verifies a provenance-bound rehearsal
+manifest for stores the admin supplies, and CI runs only its unit tests
+against synthetic databases. It does not itself run a migration. The
 executable migration evidence CI does run is the Rust
 `labby-access` `migrations` test module in full: production-shaped v4 and v5 fixtures
 are migrated, reopened twice, and restored from their checkpoints; every
@@ -269,7 +271,7 @@ does not skip ahead.
 
 ## Backup and restore
 
-The operator blocks writers and records a maintenance lease before backup.
+The admin blocks writers and records a maintenance lease before backup.
 SQLite backup uses its online backup API or `VACUUM INTO` from a validated
 connection after an explicit WAL checkpoint. Copying `access.db` alone while a
 WAL may contain committed state is invalid.
@@ -282,7 +284,7 @@ The restore set contains:
 - signing private/public keys;
 - bootstrap and enforcement generations.
 
-Restore occurs into a new owner-only directory. The operator verifies every
+Restore occurs into a new owner-only directory. The admin verifies every
 manifest digest before atomically selecting it, starts without traffic, opens
 and validates twice, verifies counts/digests/quarantine, and only then removes
 the maintenance lease. A partial or cross-generation restore enters

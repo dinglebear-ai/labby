@@ -1,11 +1,13 @@
 ---
 title: "Team authority architecture"
 created: "2026-09-05"
-updated: "2026-12-23"
+updated: "2027-01-02"
 status: "design"
 ---
 
 # Team authority architecture
+
+This page shows which parts of the code enforce the rules for Teams.
 
 The normative domain and protocol rules are in
 [`../access-control/MULTI_USER_AUTHORITY.md`](../access-control/MULTI_USER_AUTHORITY.md).
@@ -45,15 +47,14 @@ Schema and capability releases use compatibility-ordered changes:
 2. producers populate it without relying on it;
 3. migration/backfill completes and is verified;
 4. enforcement switches to the new required semantics; and
-5. obsolete fields and endpoints are removed in a later release.
+5. obsolete fields and addresses are removed in a later release.
 
 A mismatch is a typed incompatible/blocked state, never permissive fallback.
 
 ## Runtime objects
 
 `AuthoritySnapshot` is immutable evidence for discovery and response shaping.
-`AuthorityLease` is the short-lived execution guard. A snapshot is not an
-execution credential. Retained runtime objects store identifiers and epochs,
+`AuthorityLease` is the short-lived execution guard. A snapshot is not a run credential. Retained runtime objects store identifiers and epochs,
 not cloned membership rows.
 
 Caches are keyed by typed owner context, Principal, relevant epoch vector, and
@@ -72,7 +73,7 @@ Each family additionally defines its own lifecycle.
 
 ## Operations
 
-Health exposes schema generation and break-glass expiry without exposing
+Health shows schema generation and break-glass expiry without revealing
 principals or resource names. Backup/restore treats policy stores, keys, and
 bootstrap generation as one restore set.
 

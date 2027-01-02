@@ -1,11 +1,13 @@
 ---
 title: "Google Credential Broker"
 created: "2026-08-04"
-updated: "2026-09-16"
+updated: "2027-01-02"
 status: "implemented"
 ---
 
 # Google Credential Broker
+
+You sign in to Google once, and Labby uses that one sign-in for itself and for Google's MCP servers such as Drive, Gmail and Calendar. This page describes how that works and how the sign-in is kept safe.
 
 This document is the canonical specification, security contract, data model,
 configuration contract, API contract, and implementation guide for Labby's
@@ -91,7 +93,7 @@ The broker MUST:
 10. serialize refreshes targeting the same shared credential;
 11. invalidate rejected credentials generation-safely;
 12. preserve dedicated OAuth as the default;
-13. expose redacted status for scope, client, and account diagnosis;
+13. show redacted status for scope, client, and account diagnosis;
 14. require an explicit destructive operation for shared revocation.
 
 ## Non-Goals
@@ -100,7 +102,7 @@ The broker does not:
 
 - make one token valid for a different OAuth client ID;
 - bypass consent, administrator policy, or API authorization;
-- expose provider refresh tokens to MCP servers;
+- reveal provider refresh tokens to MCP servers;
 - merge unrelated Google accounts;
 - implement service accounts or domain-wide delegation;
 - convert Google tokens into generic non-Google credentials;
@@ -154,7 +156,7 @@ Key constraints:
 
 ## Supported Google Workspace MCP Profiles
 
-| Service | MCP endpoint | Application scopes |
+| Service | MCP address | Application scopes |
 | --- | --- | --- |
 | Drive | `https://drivemcp.googleapis.com/mcp/v1` | `drive.readonly`, `drive.file` |
 | Gmail | `https://gmailmcp.googleapis.com/mcp/v1` | `gmail.readonly`, `gmail.compose` |
@@ -224,7 +226,7 @@ not weaken existing action confirmation or authorization requirements.
 ## Identity Contract
 
 `subject` stores the verified Google ID-token `sub` and is the primary key.
-Email is normalized to lowercase, optional, and only an operator-friendly
+Email is normalized to lowercase, optional, and only an admin-friendly
 selector.
 
 Selection with `credential.account`:
@@ -622,7 +624,7 @@ pub struct GoogleCredentialBrokerStatus {
 }
 ```
 
-Serialized operator/status models contain no tokens, codes, client secrets, raw
+Serialized admin/status models contain no tokens, codes, client secrets, raw
 `sub`, or raw selected email. Internal storage interfaces such as
 `GoogleProviderCredentialRow` and `GoogleProviderCredentialUpdate` are public
 Rust types containing credential material for trusted in-process consumers;
@@ -777,7 +779,7 @@ The upstream OAuth card MUST understand `scope_upgrade_required` and SHOULD:
 | `oauth_account_ambiguous` | 409 | Multiple accounts exist without a selector. | Configure `credential.account`. |
 | `oauth_client_mismatch` | 409 | Configured client does not own the token. | Use the original client or reauthorize. |
 | `oauth_shared_credential_protected` | 409 | Ordinary clear targeted shared state. | Use explicit shared revoke. |
-| `oauth_issuer_mismatch` | 502 | Metadata issuer is not Google. | Correct endpoint or metadata. |
+| `oauth_issuer_mismatch` | 502 | Metadata issuer is not Google. | Correct address or metadata. |
 | `oauth_needs_reauth` | 401 | Credential is absent or terminally invalid. | Reauthorize Google. |
 | `confirmation_required` | 422 | Shared revoke was not confirmed. | Retry with confirmation. |
 
@@ -850,11 +852,11 @@ future remote-revoke feature must be separate and explicitly confirmed.
 - **Issuer mismatch:** do not send credentials.
 - **Missing scopes:** do not contact the MCP server.
 - **Multiple accounts:** do not guess.
-- **Transient endpoint failure:** preserve credentials and use refresh backoff.
+- **Transient address failure:** preserve credentials and use refresh backoff.
 - **Terminal invalid_grant:** generation-safe invalidation and dependent grant
   revocation.
 - **rmcp local clear:** no-op for shared state.
-- **Endpoint or metadata changes:** fail discovery or issuer validation.
+- **Address or metadata changes:** fail discovery or issuer validation.
 
 ## Rollout Plan
 
@@ -921,7 +923,7 @@ separate maintenance operation. Cutover does not delete them automatically.
 - parallel refreshes rotate one central generation;
 - terminal and stale invalidation behave safely;
 - dependent inbound grants are revoked;
-- status exposes scope upgrade safely;
+- status shows scope upgrade safely;
 - ordinary clear is rejected;
 - shared revoke requires confirmation and returns counts.
 

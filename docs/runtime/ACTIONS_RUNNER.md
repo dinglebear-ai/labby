@@ -1,12 +1,12 @@
 ---
 title: "GitHub Actions Hosted Runner Guide"
 created: "2026-07-30"
-updated: "2026-12-27"
+updated: "2027-01-02"
 ---
 
 # GitHub Actions Hosted Runner Guide
 
-Last updated: 2026-12-27
+This page says which GitHub machines run Labby's checks and releases, and how they cache builds.
 
 ## Runner selection
 
@@ -23,7 +23,7 @@ probe that runs on a single self-hosted Linux X64 runner named at dispatch. See
 `scripts/ci/check_workflow_policy.py` rejects the `self-hosted` label and `ci-pool-`
 labels in any other workflow.
 
-Fleet policy and the repository contract execute in local hosted jobs;
+The shared policy and the repository contract run in local hosted jobs;
 the latter checks out an immutable organization-owned checker implementation.
 
 ## Rust cache behavior

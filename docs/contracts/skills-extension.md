@@ -1,10 +1,12 @@
 ---
 title: Skills extension contract
 created: 2026-08-12
-updated: 2027-01-01
+updated: 2027-01-02
 ---
 
 # Skills Extension Contract (SEP-2640)
+
+Labby offers its skills to apps through the Skills extension of MCP. This page lists what the extension asks for and how Labby does it.
 
 > **Status: final.** Core Maintainers accepted SEP-2640 on 2026-09-03. The SEP is
 > now a historical record, and the specification lives in the official Skills
@@ -34,7 +36,7 @@ These were open when planning started. Each is answered from the accepted text.
 Hosts re-query `skills/list` to detect staleness. Per `rationale.md`, reusing
 Resources means skills inherit *resource* subscriptions (the
 `resourceSubscriptions` filter on `subscriptions/listen`), which is the change
-mechanism available — not a skills-specific one.
+mechanism available, not a skills-specific one.
 
 **Labby:** no upstream notification registration, no downstream fan-out.
 Freshness is TTL + stale-while-revalidate + gateway reload.
@@ -64,12 +66,12 @@ value round-trips rather than failing to deserialize. Labby shards its cache per
 OAuth subject unconditionally, regardless of the declared scope. That is
 deliberately stricter than `"public"` allows: the spec names a shared gateway as
 a permitted sharer and warns that a `"public"` result "may be shared between
-callers even if the Result is coming from an authenticated endpoint" — sharing
-we decline to do. Over-sharing is what the spec forbids; sharding more finely
+callers even if the Result is coming from an authenticated endpoint". Labby
+chooses not to share at all here. Over-sharing is what the spec forbids; sharding more finely
 than declared is always permitted and costs only upstream requests.
 
 `cacheScope` is not an access control. Per the same document, implementations
-"MUST NOT rely on `cacheScope` alone to prevent unauthorized access" — exposure
+"MUST NOT rely on `cacheScope` alone to prevent unauthorized access". Exposure
 policy governs independently.
 
 ### 3. Are digest-less resources allowed?
@@ -86,7 +88,7 @@ Hosts may decline to load a `"dynamic"` skill.
 
 **Labby declines them.** This is an explicitly spec-sanctioned host choice, not
 a deviation. A `SkillEntry` whose `resources` is `None` is one of them; ingest rejects them
-as `missing_manifest` with the reason surfaced to operators.
+as `missing_manifest` with the reason surfaced to admins.
 
 ### 4. Which JSON-RPC error codes are defined?
 
@@ -97,7 +99,7 @@ as `missing_manifest` with the reason surfaced to operators.
 > unknown resources.
 
 Pagination-cursor errors inherit from the base protocol. Verification failure
-has **no wire error code** — it is host-side logic.
+has **no wire error code**: it is host-side logic.
 
 ### 5. What are the frontmatter fields?
 
@@ -115,7 +117,7 @@ specification](https://agentskills.io/specification).
 
 For federation compatibility, Labby also accepts comma-delimited strings and YAML arrays of non-empty strings because deployed Agent Skills clients and validators emit those forms. Labby preserves the original frontmatter shape verbatim for SEP cross-verification and normalizes only the derived, non-authorizing tool hints.
 
-Unknown keys pass through unchanged — the listing carries frontmatter "verbatim
+Unknown keys pass through unchanged: the listing carries frontmatter "verbatim
 as a JSON object — every field the author wrote, not a curated subset". Keys
 under the reserved `io.modelcontextprotocol/` prefix inside `metadata` are
 ignored when unrecognized.
@@ -136,7 +138,7 @@ referenced skill and never gives effect to a nested skill's frontmatter.
 
 ### Manifest completeness and binding
 
-When present, `resources` MUST be complete — every file, **each exactly once**,
+When present, `resources` MUST be complete: every file, **each exactly once**,
 **including an entry matching the skill's own `uri`** carrying `SKILL.md`'s
 digest. Each URI MUST be the skill's `SKILL.md` or a file within the skill's
 directory.
@@ -152,7 +154,7 @@ both the enclosing and the nested skill's entries."
 > and MUST treat a read of an unlisted file within the skill as **a verification
 > failure equivalent to a digest mismatch**.
 
-The two failures are spec-equivalent, and both recover the same way: refresh via
+The two failures are spec-equivalent, and both recover the same way: refresh through
 `skills/get` (or `skills/list`) and proceed from the current `resources` set,
 "which, being different, revokes any content-bound approval."
 
@@ -172,7 +174,7 @@ otherwise well formed.
 > `frontmatter`. Any discrepancy MUST be treated as a verification failure
 > equivalent to a digest mismatch, and the skill MUST NOT be loaded.
 
-`compare_frontmatter` implements this as a total, exact comparison — a key on one
+`compare_frontmatter` implements this as a total, exact comparison: a key on one
 side and not the other is a discrepancy, which is what makes it catch a
 `SKILL.md` that quietly grants itself `allowed-tools` the approved entry never
 carried.
@@ -203,7 +205,7 @@ URI. A supporting-file URI is not an alias for its owning skill and receives
 > substituted for, a same-named skill from any other origin.
 
 Labby's origin-label prefix is this mechanism. Names are labels, not
-identifiers — two skills in one server may share a name (`acme/billing/refunds`
+identifiers: two skills in one server may share a name (`acme/billing/refunds`
 and `acme/support/refunds`), so deduplication keys on full URI, never on name.
 
 ### Identity does not come from the scheme
@@ -222,7 +224,7 @@ Identity comes from a `skills/list` entry or a `skills/get` confirmation.
 > as a security boundary.**
 
 Labby is exactly that intermediary. Verification catches inconsistency,
-corruption, and staleness. Describe it as a consistency check — never as tamper
+corruption, and staleness. Describe it as a consistency check, never as tamper
 detection, and never as a security boundary.
 
 ### T3 residual: `allowed-tools` through a gateway
@@ -235,7 +237,7 @@ origin.
 
 Each aggregated entry carries an `ai.dinglebear.labby/skillOrigin` block in
 `_meta` naming the origin, how its tools are reachable (`direct` or
-`code_mode_only`), and — when direct — the downstream tool names it accounts
+`code_mode_only`), and (when direct) the downstream tool names it accounts
 for. Under Code Mode those names do not exist, so the list is omitted rather
 than emitted empty.
 
@@ -256,12 +258,12 @@ explicit that the first segment, though it occupies the RFC 3986 authority
 component, **"carries no special semantics under this convention."**
 
 Read that carefully before touching this code. Treating the first segment as a
-routing authority — rather than as part of `<skill-path>` — is the exact
+routing authority (rather than as part of `<skill-path>`) is the exact
 divergence the SEP's Motivation cites as the reason it exists: implementations
 "invented their own `skill://` URI structure, with diverging semantics for
 authority, path, and sub-resource addressing." Labby made that mistake, and its
-cost was concrete: `skill://git-workflow/SKILL.md` — the SEP's own first
-example — was rejected at ingest, so every one-segment skill from a conforming
+cost was concrete: `skill://git-workflow/SKILL.md` (the SEP's own first
+example) was rejected at ingest, so every one-segment skill from a conforming
 upstream was silently dropped.
 
 Labby therefore **prepends** its host-assigned label as an additional prefix
@@ -274,8 +276,8 @@ segment rather than claiming the authority slot:
 
 Prepending preserves the name-is-the-final-segment invariant at any depth and is
 **lossless**: stripping the label recovers the upstream's URI exactly, which is
-what lets a proxied read be routed back. Replacing the first segment was lossy —
-it discarded `acme` above — and is what `SkillUri::with_origin` used to do.
+what lets a proxied read be routed back. Replacing the first segment was lossy
+(it discarded `acme` above) and is what `SkillUri::with_origin` used to do.
 
 Relabelling at all is required, not cosmetic: a skill is identified by its
 `uri`, so two upstreams serving `skill://git-workflow/SKILL.md` passed through
@@ -292,8 +294,8 @@ annotations via `_meta` under their own reverse-domain prefix — not the
 Configuration reserves `labby` for first-party Skills and rejects that upstream name when `proxy_skills` is enabled. Proxied URIs start with the configured upstream's origin label.
 
 **No scheme is privileged.** An upstream MAY serve skills under a scheme
-native to its own domain — the SEP's example is
-`github://owner/repo/skills/refunds/SKILL.md` — and "the structural constraints
+native to its own domain (the SEP's example is
+`github://owner/repo/skills/refunds/SKILL.md`) and "the structural constraints
 above ... apply regardless of scheme." Labby parses any RFC 3986 scheme and
 applies the same structure; requiring `skill://` silently excluded every skill
 from a conforming upstream that used its own.
@@ -311,7 +313,7 @@ preserved scheme segment. Cached manifests remain authoritative for digest and
 ownership checks, but an uncached `skills/get` can route without guessing. Note
 also that the scheme confers no identity: the SEP says a host
 "MUST NOT conclude that a resource is a skill merely because its URI carries a
-particular scheme" — identity comes from a `skills/list` entry or `skills/get`.
+particular scheme": identity comes from a `skills/list` entry or `skills/get`.
 
 **Inbound URIs are not held to Labby's minting grammar.** Labby mints labels as
 lowercase-alphanumeric-with-hyphens, but the SEP only says the first segment
@@ -324,7 +326,7 @@ upstream URIs rejected conforming servers; the grammar is enforced in
 be `pdf-processing` or `pdf-processing/references`; both are well-formed. The
 one exception is the canonical `.../SKILL.md` form, which the SEP makes explicit
 so "the skill name is always recoverable from the URI alone, without reading
-frontmatter" — exposed as `SkillUri::skill_md_parts`.
+frontmatter": offered as `SkillUri::skill_md_parts`.
 
 ## Wire shapes
 
@@ -336,7 +338,7 @@ Capability declaration (empty object = supported, no optional features):
 
 Clients MUST NOT call `resources/directory/read` against a server that has not
 declared `directoryRead: true`. Labby declares it, to modern and legacy clients
-alike, when the route exposes both Skills and Resources. Passing on a connected
+alike, when the route offers both Skills and Resources. Passing on a connected
 server's Skills does not turn it off. Every directory request rechecks the
 route.
 
@@ -354,7 +356,7 @@ is malformed or no longer matches fails with JSON-RPC `-32602` and
 children use the same descriptor as `resources/list`, including the authored
 name, description, and metadata.
 
-`skills/get` returns its entry **nested under a `skill` key** — not flat.
+`skills/get` returns its entry **nested under a `skill` key**, not flat.
 The [published Skills specification](https://modelcontextprotocol.io/extensions/skills/overview)
 also requires `resultType: "complete"`, `ttlMs`, and `cacheScope` on list and get
 results. Labby's get responses use `ttlMs: 0` and `cacheScope: "private"` so
@@ -440,11 +442,11 @@ the public JSON-RPC message is fixed/redacted.
 
 `rediscover` rather than `do_not_retry` because the SEP's own prescribed recovery
 is to refresh the entry and proceed from the current `resources` set, and it
-names benign staleness — the skill was updated after the listing was fetched — as
+names benign staleness (the skill was updated after the listing was fetched) as
 a normal cause alongside corruption. `never` still forbids replaying the
 identical read: an unchanged retry cannot succeed until the entry is refreshed.
 The generic `rediscover` guidance is overridden, since it points at actions,
-tools, prompts, and resources — none of which is the method a caller needs.
+tools, prompts, and resources, none of which is the method a caller needs.
 
 ## Budgets
 

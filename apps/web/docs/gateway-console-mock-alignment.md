@@ -1,4 +1,6 @@
-# Gateway Console — Implementation Alignment Reference
+# Gateway Console: Implementation Alignment Reference
+
+This page lists the exact sizes, spacing and colors of the server list in the web console, measured from the approved design. Use it when you change that page.
 
 This is the implementation reference for the measured Gateway Console layout used by `apps/web`. The original approved mock is `Gateway Console.dc.html` (project `d80fe050-1bc9-44b0-aa68-6e873344c619`).
 
@@ -7,7 +9,7 @@ This is the implementation reference for the measured Gateway Console layout use
 Two traps that cost real time:
 
 - The mock's labels are `text-transform: uppercase` in CSS. Its DOM text is
-  `"Gateway Control Plane"`, not `"GATEWAY CONTROL PLANE"` — case-sensitive
+  `"Gateway Control Plane"`, not `"GATEWAY CONTROL PLANE"`: case-sensitive
   matching silently finds nothing.
 - The preview URL expires in ~1h. Re-run `render_preview` for a fresh one.
 
@@ -23,7 +25,7 @@ $AB --session mock click '[data-navitem][data-tip^="Overview"]'
 ```
 
 The mise shim for `agent-browser` does not resolve; call the binary at the path
-above. Do **not** run `mise use -g node@…` to fix it — that overwrites the
+above. Do **not** run `mise use -g node@…` to fix it: that overwrites the
 deliberate `node = "lts"` pin documented in the global CLAUDE.md.
 
 ## Done
@@ -42,7 +44,7 @@ Currently `Server · Transport · Tools · Resources · Prompts · Actions`, fla
 The mock is `Server · Clients · Endpoint · Exposed · Uptime`, grouped by status.
 
 `Clients` and `Uptime` have no field on the `Gateway` type. **Render the
-columns and show `—`** — the mock does exactly this for `mcp.sh`, which has no
+columns and show `—`**: the mock does exactly this for `mcp.sh`, which has no
 client data. Do not invent values; do not omit the columns.
 
 ### Card
@@ -59,7 +61,7 @@ Inner scroller `overflow-x: auto`; grid parent `min-width: 1010px`.
 Above 1100px the mock forces `[data-gwtablewrap] { overflow-x: visible }`.
 
 NOTE: the gateway-table-specific rules (`[data-gwrow]:hover`, the 1101px
-override, the <=700px row reflow) were NOT ported into `globals.css` — only the
+override, the <=700px row reflow) were NOT ported into `globals.css`: only the
 shell/nav/panel rules were. Implement them on the elements, or port them.
 
 ### Header row
@@ -75,7 +77,7 @@ border-bottom: 1px solid var(--aurora-border-strong);
 background: var(--gw0-0_48);
 ```
 
-Sort buttons — `justify-self: start` on the first column, `center` on the rest:
+Sort buttons: `justify-self: start` on the first column, `center` on the rest:
 
 ```
 display: inline-flex; align-items: center; gap: 5px; padding: 0;
@@ -117,21 +119,21 @@ Hover (already in `globals.css`):
 
 Cells, in order:
 
-1. **Status stripe** — `position: absolute; top: 0; bottom: 0; left: 0; width: 3px;`
+1. **Status stripe**: `position: absolute; top: 0; bottom: 0; left: 0; width: 3px;`
    background is the status colour (error / warn / success).
-2. **Server** — `min-width: 0; padding-left: 20px`. Contains a 14px checkbox
+2. **Server**: `min-width: 0; padding-left: 20px`. Contains a 14px checkbox
    (`border-radius: 4px; border: 1px solid color-mix(in srgb, var(--aurora-border-strong) 85%, transparent); background: var(--gw0-0_48)`),
-   the name, status badges (e.g. `AUTH`), and hover-revealed action icons.
-3. **Clients** — `justify-self: center; min-width: 0`. Icon + count, or `—`.
-4. **Endpoint** — `justify-self: center; min-width: 0; max-width: 100%; padding: 0 10px`. Mono.
-5. **Exposed** — `justify-self: center; min-width: 0`. Inner:
+   the name, status badges (for example `AUTH`), and hover-revealed action icons.
+3. **Clients**: `justify-self: center; min-width: 0`. Icon + count, or `—`.
+4. **Address**: `justify-self: center; min-width: 0; max-width: 100%; padding: 0 10px`. Mono.
+5. **Exposed**: `justify-self: center; min-width: 0`. Inner:
    `display: grid; grid-template-columns: 40px 40px 40px; column-gap: 6px; align-items: center`.
    Each count: `inline-flex; gap: 4px; font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums`.
    Tone is conditional, NOT "tools are always pink":
    `discovered === 0` -> dimmed em-dash; `exposed < discovered` -> `var(--aurora-accent-pink)`;
    `exposed === discovered` -> `var(--aurora-text-primary)`. Applies to all three counts.
    Title attribute: `Exposed — tools 0/7 · resources 0/0 · prompts 0/0`.
-6. **Uptime** — `justify-self: center; min-width: 0`. Sparkline
+6. **Uptime**: `justify-self: center; min-width: 0`. Sparkline
    (`display: flex; gap: 1.5px; align-items: center`) followed by a percentage.
    Title: `Uptime · last 24h — 79.2% (per-hour reconciliation probes)`.
 
@@ -139,7 +141,7 @@ Below 700px the mock collapses the head and reflows rows to wrapped flex.
 Moot for us: our desktop grid is `hidden md:block` and a card list takes over
 below 768px.
 
-`bg-aurora-neutral` resolves to nothing — there is no `--aurora-neutral` token.
+`bg-aurora-neutral` resolves to nothing: there is no `--aurora-neutral` token.
 
 Tailwind gotcha: the `--gw*` token names contain underscores, which Tailwind
 rewrites to spaces inside arbitrary values. Alias them to underscore-free
@@ -152,7 +154,7 @@ Ours renders `GatewayFilters` as a separate card between hero and table.
 
 ## Settings (measured, implemented)
 
-The mock's Settings screen has **no hero card** — just a plain title block. Do
+The mock's Settings screen has **no hero card**: just a plain title block. Do
 not reach for `ConsoleHero` here.
 
 ```
@@ -184,21 +186,21 @@ own segmented control in a strip above the column.
 ## Then
 
 - Gateway detail (tabbed), Skills, Usage, Settings, command palette,
-  Add Server dialog — none yet driven side by side.
+  Add Server dialog: none yet driven side by side.
 - Snippets **body** still diverges: the mock has a snippet table with
   runs / fails / avg / history sparklines and an inline execution panel.
   Only the hero is aligned.
 - Overview and Gateway build their stat strips inline; `ConsoleHero` should
   absorb them once there is room to re-verify both.
-- Mock screens with no route or API — Loadouts, Registry, Sessions, Tasks,
+- Mock screens with no route or API: Loadouts, Registry, Sessions, Tasks,
   Files, Logs, Terminal. A build, not a restyle.
 
 ## Deliberate deviations
 
-- **Brand mark** — mock uses the Aurora `BrandMark` glyph; we keep `LabbyIcon`.
-- **⌘ vs Ctrl** — mock hardcodes `⌘K`; ours is platform-aware.
-- **Nav** — mock's `defs` map is Control Plane / Catalog / Agents / Observe.
+- **Brand mark**: mock uses the Aurora `BrandMark` glyph; we keep `LabbyIcon`.
+- **⌘ vs Ctrl**: mock hardcodes `⌘K`; ours is platform-aware.
+- **Nav**: mock's `defs` map is Control Plane / Catalog / Agents / Observe.
   We ship only routes that exist, and `/docs` + `/design-system` live in the
   account popover because the mock has no nav entry for them.
 - Nav badge dots and the active item's context line ("16 servers · 127
-  calls/min") are unwired — both need data plumbed into the sidebar.
+  calls/min") are unwired: both need data plumbed into the sidebar.

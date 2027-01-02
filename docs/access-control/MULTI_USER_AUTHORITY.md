@@ -1,11 +1,13 @@
 ---
 title: "Multi-user authority contract"
 created: "2026-09-05"
-updated: "2026-12-23"
+updated: "2027-01-02"
 status: "implemented-contract"
 ---
 
 # Multi-user authority contract
+
+This page holds the rules for a Labby that several people share: what Teams, Projects and roles are, and what each role may do.
 
 This document freezes the v1 authority model of one Labby installation. The
 older documents in this directory describe the larger workspace vision; where
@@ -244,7 +246,7 @@ Upgrade is explicit and resumable:
    Principal's Personal scope; never infer Team sharing;
 5. run shadow evaluation and compare decisions;
 6. enable enforcement only when unclassified-resource count is zero; and
-7. contract obsolete columns/endpoints only in a later release.
+7. contract obsolete columns/addresses only in a later release.
 
 The restore set includes database, WAL-consistent state, signing keys, schema
 fingerprints, and bootstrap generation. Restoring only one member of the set

@@ -1,12 +1,13 @@
 ---
 title: "Serialization"
 created: "2026-07-30"
-updated: "2026-12-25"
+updated: "2027-01-02"
 ---
 
 # Serialization
 
-This document is the serialization contract for Labby-owned product actions.
+This page says how Labby's answers look as data, over MCP, over HTTP and on the command line.
+
 Native upstream MCP responses retain their upstream protocol shapes; they are
 not universally wrapped in the product dispatch envelope below.
 
@@ -109,7 +110,7 @@ HTTP handlers should mirror the MCP dispatch input model:
 
 MCP wraps successful action data in the MCP success envelope. HTTP action
 routes return the action data directly on success and use the shared structured
-error shape on failure. When HTTP and MCP both expose the same action surface,
+error shape on failure. When HTTP and MCP both offer the same action surface,
 they should not drift in input fields or error semantics.
 
 ## CLI Output Rules
@@ -162,7 +163,7 @@ For service-router MCP tools and HTTP action dispatch:
 - `params` is the action-specific object; absent and `null` mean no params, and
   any other type is refused with `invalid_param`
 
-Atomic MCP projections instead expose the selected action's parameter schema
+Atomic MCP projections instead offer the selected action's parameter schema
 directly. Both forms derive from shared action metadata and reach the same
 dispatcher; atomic callers do not send an extra `action`/`params` wrapper.
 
@@ -174,7 +175,7 @@ Serialization must respect the security rules:
 
 - do not serialize secrets into logs
 - do not serialize secret env values into prompts or doctor output
-- do not accidentally expose auth headers, cookies, or tokens in debug output
+- do not accidentally reveal auth headers, cookies, or tokens in debug output
 
 Observability-specific logging rules live in [OBSERVABILITY.md](../dev/OBSERVABILITY.md).
 

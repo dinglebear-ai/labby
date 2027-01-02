@@ -1,10 +1,12 @@
 ---
 title: "Remote Gateway Target Resolution"
 created: "2026-08-15"
-updated: "2026-10-21"
+updated: "2027-01-02"
 ---
 
 # Remote Gateway Target Resolution
+
+The `labby` command can work on this machine or on a Labby somewhere else. This page explains how it picks one, and why it never quietly falls back to the local one.
 
 ## Problem
 
@@ -19,14 +21,13 @@ probe failed, they could create a local gateway view and read another
 
 - Explicit CLI `--server URL` or `--context NAME` selection takes precedence over
   environment targets on supported daemon-backed commands. The selectors are
-  mutually exclusive. A saved default context is used only when neither an
-  invocation selector nor an environment target is present. Contexts are
+  mutually exclusive. A saved default context is used only when neither a call selector nor an environment target is present. Contexts are
   non-secret entries in the existing host config, not another credential store.
 - Treat a non-empty `CLAUDE_PLUGIN_OPTION_SERVER_URL` as an explicit remote
   Labby daemon target for plugin-launched processes.
 - Add `LABBY_SERVER_URL` as the product-owned equivalent for ordinary CLI and
   stdio clients. The plugin option has precedence when both are present because
-  it is the invocation-scoped user choice.
+  it is the call-scoped user choice.
 - Normalize explicit targets to a daemon base URL. Accept an origin/base URL or
   a URL ending in `/mcp`; strip only the terminal `/mcp` path. Reject userinfo,
   query strings, fragments, unsupported schemes, and non-loopback plaintext
@@ -41,7 +42,7 @@ probe failed, they could create a local gateway view and read another
   public-URL probes followed by standalone local fallback.
 - Bind credentials to the target authority: the plugin target uses only
   `CLAUDE_PLUGIN_OPTION_API_TOKEN`, while `LABBY_SERVER_URL` and opportunistic
-  discovery use `LABBY_MCP_HTTP_TOKEN`. When the explicit operator target has
+  discovery use `LABBY_MCP_HTTP_TOKEN`. When the explicit admin target has
   no token override, it may use the OAuth session created by `labby auth login` for
   that exact destination. Explicit CLI/context targets also use their saved
   destination-bound OAuth session and never borrow either environment token. For CLI
@@ -51,23 +52,23 @@ probe failed, they could create a local gateway view and read another
   discovered addresses, one with a usable session comes first. A token exported
   by the caller still wins. Saved sessions never add a target and are not
   available to plugin-selected targets or to stdio MCP that discovered its
-  daemon. Never let an invocation-scoped target
+  daemon. Never let a call-scoped target
   inherit the ambient product token, and never send either token to a
   different origin after a redirect.
   The shared remote client must use `reqwest::redirect::Policy::none()` for
   health, identity, dispatch, and MCP initialization requests.
-- Build health, action, dispatch, and MCP endpoints with `Url::join`; raw URL
+- Build health, action, dispatch, and MCP addresses with `Url::join`; raw URL
   string concatenation is prohibited.
 - Explicit authority survives successful detection: later authentication,
   response decoding, dispatch, MCP initialization, or Code Mode failures must
   be returned to the caller and must never trigger local execution.
 - Bound the complete opportunistic discovery attempt and MCP initialization so
-  stale or half-alive endpoints cannot stall one-shot commands or stdio startup
+  stale or half-alive addresses cannot stall one-shot commands or stdio startup
   indefinitely.
 - Classify probe failures by stage using existing stable error kinds. Emit one
   sanitized terminal probe event with source name, origin, elapsed time, and
   kind; never log the raw environment value.
-- Human and JSON errors must identify the configured endpoint without exposing
+- Human and JSON errors must identify the configured address without revealing
   credentials or tokens and must explain that local fallback was intentionally
   suppressed.
 - The same resolver must be used by gateway CLI commands and stdio thin-client
@@ -93,7 +94,7 @@ probe failed, they could create a local gateway view and read another
 ## Acceptance criteria
 
 1. A plugin-launched `labby server get tidewave` reaches the configured remote
-   daemon even if the invoking user's XDG config omits Tidewave.
+   daemon even if the calling user's XDG config omits Tidewave.
 2. An unreachable explicit target produces a structured error and does not
    instantiate or read the local gateway manager.
 3. With no explicit target, bootstrap/offline local fallback behaves exactly as
@@ -101,7 +102,7 @@ probe failed, they could create a local gateway view and read another
 4. `LABBY_SERVER_URL` and `CLAUDE_PLUGIN_OPTION_SERVER_URL` share validation,
    normalization, redaction, probing, and dispatch behavior.
 5. Targeted tests, all-features checks, lint, and generated-doc checks pass.
-6. Redirects are not followed, post-detection explicit failures never execute
+6. Redirects are not followed, post-detection explicit failures never run
    locally, overall discovery is bounded, and stalled MCP initialization fails
    within its configured startup timeout.
 

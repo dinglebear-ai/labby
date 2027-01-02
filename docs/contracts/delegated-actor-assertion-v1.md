@@ -1,7 +1,7 @@
 ---
 title: "Delegated actor assertion"
 created: "2026-09-04"
-updated: "2026-09-04"
+updated: "2027-01-02"
 status: implemented-unbundled
 version: 1
 ---

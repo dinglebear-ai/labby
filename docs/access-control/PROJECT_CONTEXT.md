@@ -1,15 +1,17 @@
 ---
 title: "Project Context and Session Binding Contract"
 created: "2026-08-22"
-updated: "2026-12-25"
+updated: "2027-01-02"
 status: "design"
 ---
 
 # Project Context and Session Binding Contract
 
+This page explains how Labby knows which Project a request is for, so that one tab or app can't change the Project of another.
+
 ## Purpose
 
-Project-scoped authorization is only safe if every operation knows which Project it belongs to. Labby MUST NOT maintain a process-global or principal-global mutable "active project" that can be changed by another tab, CLI invocation, MCP client, or agent session.
+Project-scoped authorization is only safe if every operation knows which Project it belongs to. Labby MUST NOT maintain a process-global or principal-global mutable "active project" that can be changed by another tab, CLI call, MCP client, or agent session.
 
 Project context is request-, route-, or session-scoped and becomes part of the authorization, cache, runtime-binding, and audit identity.
 
@@ -45,7 +47,7 @@ A surface may remember a user's last selected Project as a UX preference, but th
 
 If an operation requires Project context and none is supplied/bound, Labby fails with a safe project-context-required error. It does not guess.
 
-Operations that are genuinely Organization- or Personal-scoped may execute without a Project according to their own permission contract.
+Operations that are genuinely Organization- or Personal-scoped may run without a Project according to their own permission contract.
 
 ## HTTP/API
 
@@ -73,7 +75,7 @@ Concurrent CLI processes are independent.
 
 ## Web UI
 
-The UI exposes a visible Project/workspace selector when the user has multiple eligible contexts.
+The UI shows a visible Project/workspace selector when the user has multiple eligible contexts.
 
 Changing Project:
 
@@ -93,13 +95,13 @@ MCP Project context is stored in a server-created `BoundAccessContext`, not infe
 
 MCP catalogs and sessions are stateful enough that Project context should be bound no later than session establishment and remain immutable for that MCP session.
 
-Preferred v1 shape: expose a Project-bound protected/virtual gateway route whose resolved target includes the Project ID and its assigned Loadout/workspace policy. The exact route naming is an implementation/API decision, but the route binding itself is authoritative after authentication.
+Preferred v1 shape: offer a Project-bound protected/virtual gateway route whose resolved target includes the Project ID and its assigned Loadout/workspace policy. The exact route naming is an implementation/API decision, but the route binding itself is authoritative after authentication.
 
 Alternative future MCP initialization metadata MAY carry Project selection only if it is authenticated, standardized/explicitly versioned, and bound immutably to the resulting session. Arbitrary per-tool-call metadata MUST NOT be allowed to switch Project under an already established Project-bound session.
 
 Switching Project in an MCP client therefore requires a newly bound session/connection or another explicit protocol-level reinitialization that produces a new session identity and workspace cache key.
 
-This avoids a dangerous sequence where Client A lists Project Phoenix tools, Client B switches an ambient user preference to Project Soma, and Client A's next tool call accidentally executes with Soma credentials.
+This avoids a dangerous sequence where Client A lists Project Phoenix tools, Client B switches an ambient user preference to Project Soma, and Client A's next tool call accidentally runs with Soma credentials.
 
 ## Code Mode
 
@@ -167,7 +169,7 @@ Given the same upstream/tool name in Projects A and B, the dispatcher selects on
 
 ## Revocation and long-lived sessions
 
-Revocation committed before the final dispatch authorization check denies the next external side effect. Already-started one-step effects use explicit start-authorized semantics. Multi-step operations re-authorize before each new independently avoidable side effect. Logout, credential revocation, Principal suspension, and membership removal reject subsequent use of the binding.
+Revocation committed before the final dispatch authorization check denies the next external side effect. Already-started one-step effects use explicit start-authorized semantics. Multi-step operations re-authorize before each new independently avoidable side effect. Logout, credential revocation, Principal suspension, and membership removal reject later use of the binding.
 
 Tests cover revoke/check/dispatch races, reconnect/resume, context substitution, nested `_meta` forgery, task continuation, and two-session Project isolation.
 

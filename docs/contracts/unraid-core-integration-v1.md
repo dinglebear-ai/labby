@@ -1,12 +1,14 @@
 ---
 title: "Unraid Core integration contract"
 created: "2026-09-04"
-updated: "2026-09-04"
+updated: "2027-01-02"
 status: implemented-unbundled
 version: 1
 ---
 
 # Unraid Core integration contract, version 1
+
+This page describes how Unraid itself (Core) would work with a Labby that is installed beside it.
 
 This contract defines Core's integration with an independently installed,
 already-running Labby. It does not alter the existing standalone Labby Unraid
@@ -27,7 +29,7 @@ gate below applies to packaging and release, not to that source-level work.
 Labby remains the authority for MCP protocol handling, Streamable HTTP,
 upstream connection lifecycle, Code Mode, sandboxing, upstream credentials,
 and gateway-domain persistence. Core remains the authority for appliance
-feature lifecycle, public endpoint policy, Core-session authorization,
+feature lifecycle, public address policy, Core-session authorization,
 delegated-actor issuance, native navigation, and Core audit projection.
 
 The integration treats Labby as an independently owned process. Its trusted
