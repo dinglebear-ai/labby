@@ -200,7 +200,7 @@ Every file starts on, also an agent's artifact. Artifacts that were saved while 
 started off stay as they are.  This is a filter by surface, not by credential: a program
 that calls the HTTP API with the owner's credential reads what the owner can.
 
-A Loadout can hold agents on its route to [listed files](../guides/SKILLS_AND_LOADOUTS.md#loadouts-of-single-items).
+A Loadout can hold agents on its route to [listed files](../guides/SKILLS_AND_LOADOUTS.md#choose-single-things).
 Every other file then does not exist there, and saving, uploading and watching are
 refused. Listing a file does not turn its `agent_access` on.
 

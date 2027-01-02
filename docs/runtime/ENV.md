@@ -101,7 +101,7 @@ is not production configuration. OAuth proxy runs also use the live-daemon
 discovery/auth variables described below. There are no environment aliases for
 the non-secret `[proxy]` exposure, auth, path, port/range, scope, inheritance,
 or shutdown preferences. See the
-[stdio MCP proxy guide](../guides/STDIO_MCP_PROXY.md#configuration-and-precedence)
+[stdio MCP proxy guide](../guides/STDIO_MCP_PROXY.md#settings)
 and generated [proxy environment inventory](../generated/env-reference.md).
 
 ## HTTP Auth

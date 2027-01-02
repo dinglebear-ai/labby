@@ -1657,7 +1657,7 @@ the same host with another port or path is rejected. Local HTTP OAuth is not
 supported because resource leases accept HTTPS audiences; startup fails rather
 than downgrading to bearer or none.
 
-See the [stdio MCP proxy guide](../guides/STDIO_MCP_PROXY.md#oauth-resource-lifecycle)
+See the [stdio MCP proxy guide](../guides/STDIO_MCP_PROXY.md#how-the-oauth-sign-in-works)
 for daemon discovery, lease timing, fixed-port guidance, and troubleshooting.
 
 ## Troubleshooting ChatGPT MCP Connectors
