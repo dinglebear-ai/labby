@@ -1041,3 +1041,17 @@ sent. A blob that grew after it was opened is detected only when the extra bytes
 arrive in the same read as the last declared ones. Otherwise the download ends at
 the declared size as a `success`; the extra bytes are never sent. Downloads always
 return the whole file; `Range` headers are ignored.
+
+## For people who work on Stash's code
+
+These rules are the exact version of what the sections above explain. `scripts/check-retired-features.sh` checks that they stay.
+
+- **What it is for:** Stash keeps personal- or Team-scoped arbitrary files. It is not the old Agent Artifact Manager.
+- **What it must not become:** it has no components, revisions, workspaces, component kinds, providers, push or pull, or deployment targets. The versions of [agents' artifacts](#agents-artifacts) are the one exception: a short history that Labby writes and nobody edits, publishes or merges.
+- **Whose files they are:** an owner, and a person you share with, is always an AccessStore `PrincipalId`. Stash must never make its own kind of ID, or find a person by email or name.
+- **How an upload is kept safe,** since the database and the disk can't change in one step:
+  1. Labby must first commit `pending` metadata and reserve the space.
+  2. It writes the file to a temporary place, checks the length, makes sure it is on the disk, and moves it to its final place.
+  3. Only then may it commit metadata as `committed`. Files without that mark can't be read.
+  4. It releases the reserved space.
+- **What counts as destructive:** Delete is destructive. Upload and grant creation mutate state but are not destructive. The shared list of actions decides this, and no surface may say otherwise.
