@@ -95,10 +95,16 @@ fn only_exact_regular_owned_history_file() {
     let text = json!({"type":"user","sessionId":ID,"cwd":"/fixture","message":{"role":"user","content":"topic"}}).to_string();
     std::fs::write(&elsewhere, &text).unwrap();
     std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
-    assert!(transcript(&root, &record(ProviderKind::Claude)).is_empty());
+    assert_eq!(
+        transcript(&root, &record(ProviderKind::Claude)),
+        Vec::<String>::new()
+    );
     std::fs::remove_file(&file).unwrap();
     std::fs::hard_link(&elsewhere, &file).unwrap();
-    assert!(transcript(&root, &record(ProviderKind::Claude)).is_empty());
+    assert_eq!(
+        transcript(&root, &record(ProviderKind::Claude)),
+        Vec::<String>::new()
+    );
     std::fs::remove_file(&file).unwrap();
     std::fs::write(&file, &text).unwrap();
     assert_eq!(transcript(&root, &record(ProviderKind::Claude)), ["topic"]);
@@ -127,4 +133,16 @@ async fn tei_fixture_receives_only_submitted_text_and_returns_finite_vectors() {
         .await
         .unwrap();
     assert!(cosine(&vectors[0], &vectors[1]).unwrap() > 0.9);
+}
+
+#[test]
+fn local_search_prefers_phrases_and_ignores_unrelated_excerpts() {
+    let words = local_terms("Session startup");
+    assert!(
+        local_score(&words, "SESSION startup benchmark")
+            > local_score(&words, "startup time of a session")
+    );
+    assert!(local_score(&words, "session list") > 0.0);
+    assert_eq!(local_score(&words, "other chat"), 0.0);
+    assert_eq!(local_score(&local_terms("!!!"), "test"), 0.0);
 }

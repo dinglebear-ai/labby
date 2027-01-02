@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test]
-async fn search_is_disabled_by_default_and_scoped_to_owner_workspace() {
+async fn local_search_by_default_and_scoped_to_owner_workspace() {
     drop(rustls::crypto::ring::default_provider().install_default());
     let (host, store, _, _) = host(Limits::default());
     let now = jiff::Timestamp::now();
@@ -34,7 +34,10 @@ async fn search_is_disabled_by_default_and_scoped_to_owner_workspace() {
             json!({ "channel":"ahp-root://"}),
         )
         .await;
-    assert_eq!(info["result"]["available"], false);
+    assert_eq!(info["result"]["available"], true);
+    assert!(info["result"]["endpoint"].is_null());
+    let local = alice.call("_labby/historySearch", json!({"channel":"ahp-root://","workspace":"/fixture","query":"topic","localOnly":true})).await;
+    assert_eq!(local["result"]["eligible"], 1);
     // No actual network request can happen: test account resolver has no
     // searchable home. This tests the real RPC, not a UI simulation.
     host.set_history_search("http://127.0.0.1:9");

@@ -727,10 +727,10 @@ export class PhoenixAgentHost {
     return request.call(client, '_labby/historySearchInfo', { channel: ROOT })
   }
 
-  async historySearch(workspace: string, query: string, consentEndpoint: string, offset: number): Promise<HistorySearchResult> {
+  async historySearch(workspace: string, query: string, consentEndpoint: string | null, offset: number): Promise<HistorySearchResult> {
     const client = await this.connection()
     const request = client.request as unknown as (method: string, params: object) => Promise<HistorySearchResult>
-    return request.call(client, '_labby/historySearch', { channel: ROOT, workspace: folderUri(workspace), query, consentEndpoint, offset })
+    return request.call(client, '_labby/historySearch', { channel: ROOT, workspace: folderUri(workspace), query, ...(consentEndpoint === null ? { localOnly: true } : { consentEndpoint }), offset })
   }
 
   async list(): Promise<PhoenixSessionList> {
@@ -1103,7 +1103,7 @@ export class PhoenixAgentHost {
 }
 
 /** What Phoenix's panel needs from the agent host; tests pass a stand-in. */
-export type HistorySearchInfo = { available: boolean; endpoint?: string; limit: number }
+export type HistorySearchInfo = { available: boolean; localOnly?: boolean; endpoint?: string | null; limit: number }
 export type HistorySearchResult = { eligible: number; searched: number; nextOffset?: number | null; items: { session: string; score: number }[] }
 
 export type PhoenixHost = Pick<PhoenixAgentHost, 'status' | 'models' | 'list' | 'start' | 'read' | 'summaries' | 'watched' | 'send' | 'steer' | 'interrupt' | 'completions' | 'completionTriggers' | 'rename' | 'close' | 'release' | 'confirm' | 'answerInput' | 'agentOf' | 'titleOf' | 'settings' | 'offered' | 'configure' | 'onChange' | 'moves' | 'online' | 'fileChanges' | 'followChanges' | 'readContent' | 'discardChange'> & Partial<Pick<PhoenixAgentHost, 'historySearchInfo' | 'historySearch'>>

@@ -1650,7 +1650,7 @@ pub async fn installation_host(
                 host.set_sign_in(*provider, sign_in.clone());
             }
         }
-        if preferences.semantic_chat_search && let Some(url) = tei_url {
+        if let Some(url) = tei_url {
             host.set_history_search(url);
         }
         offer_settings(&host, &runtime, preferences.acp_v2);

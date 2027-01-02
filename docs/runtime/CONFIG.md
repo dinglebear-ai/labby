@@ -364,11 +364,10 @@ environment is an external override and stays authoritative until restart.
   `resource` is the resource a token is for, and `env` the environment variable
   the agent reads the token from. Optional are `name`, `authorization_servers`,
   `scopes` and `required` (`true` by default). It holds no secret.
-- `[agent_host]` `semantic_chat_search` (false by default): opt in to the
-  Phoenix Web thread picker's topic search. Reuses
-  `[code_mode.semantic_search]` `tei_url`. The browser must explicitly approve
-  the disclosed embedding endpoint for each search. Applies after restart.
-  See [Topic search](../services/AGENT_HOST.md#topic-search).
+- [Topic search](../services/AGENT_HOST.md#topic-search) works locally without
+  configuration on Unix hosts. Setting `[code_mode.semantic_search]` `tei_url`
+  also offers optional semantic ranking. The user must approve sending
+  excerpts to the displayed endpoint for each page.
 - `[agent_host]` `machine_login_owners` (empty by default): the owner ids that
   may run agents on the Claude and Codex logins of the user Labby runs as (see
   [This machine's own login](../services/AGENT_HOST.md#this-machines-own-login)).

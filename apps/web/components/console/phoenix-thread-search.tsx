@@ -79,14 +79,14 @@ export function PhoenixThreadSearch({ host, workspace, threads, empty, renderThr
   }
 
   async function search(offset = 0) {
-    if (!host.historySearch || !info?.endpoint || !consent || !scope || !query.trim() || busy) return
+    if (!host.historySearch || !info?.available || (!info.localOnly && !consent) || !scope || !query.trim() || busy) return
     const current = ++generation.current
     // Consume consent even if the endpoint responds with an error.
     setConsentKey('')
     setBusy(true)
     setError('')
     try {
-      const next = await host.historySearch(scope, query.trim(), info.endpoint, offset)
+      const next = await host.historySearch(scope, query.trim(), consent && info.endpoint ? info.endpoint : null, offset)
       if (generation.current === current) {
         setResult(next)
         setFormMode(null)
@@ -112,7 +112,7 @@ export function PhoenixThreadSearch({ host, workspace, threads, empty, renderThr
         <Search size={14} aria-hidden className="pointer-events-none absolute left-2.5 top-2.5 text-aurora-text-muted"/>
         <Input className="h-8 pl-8 pr-8 text-xs" value={query} maxLength={512}
           placeholder={topics ? 'e.g. session startup benchmark' : 'Find by title'} disabled={formMode === 'older' || busy}
-          onChange={event => { setQuery(event.target.value); resetResult() }}
+          onChange={event => { setQuery(event.target.value); setConsentKey(''); resetResult() }}
           onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); if (topics) void search(olderOffset ?? 0) } }}/>
         {query && formMode !== 'older' && !busy && <button type="button" onClick={() => { setQuery(''); resetResult() }}
           className="absolute right-1 top-1 grid size-6 place-items-center rounded-md text-aurora-text-muted hover:bg-aurora-hover-bg" aria-label="Clear search"><X size={13}/></button>}
@@ -131,21 +131,20 @@ export function PhoenixThreadSearch({ host, workspace, threads, empty, renderThr
           {result.nextOffset != null && <Button size="sm" variant="outline" type="button" onClick={() => { setConsentKey(''); setFormMode('older') }}>Search older chats</Button>}
         </div>
       </div>}
-      {topics && !compact && info?.endpoint && <div className="grid gap-2 rounded-md border border-aurora-border-default bg-aurora-control-surface p-2 text-xs">
+      {topics && !compact && info?.available && <div className="grid gap-2 rounded-md border border-aurora-border-default bg-aurora-control-surface p-2 text-xs">
         {olderOffset != null
-          ? <p className="text-aurora-text-muted">Search the next page of older chats. Review and approve the text transfer again.</p>
-          : <p className="text-aurora-text-muted">Find past conversations even when their titles aren’t useful.</p>}
+          ? <p className="text-aurora-text-muted">Search the next page of older chats.</p>
+          : <p className="text-aurora-text-muted">Find words or phrases in the first messages of past chats.</p>}
         <label className="grid gap-1"><span className="font-semibold">Workspace</span><select
           className="h-8 w-full min-w-0 rounded-md border border-aurora-control-outline bg-aurora-control-surface px-2 text-xs focus-visible:ring-2 focus-visible:ring-aurora-accent-primary"
           value={scope} disabled={busy || formMode === 'older'} onChange={event => { chooseWorkspace(event.target.value); setConsentKey(''); resetResult() }}>
           {workspaces.map(value => <option key={value} value={value}>{value.replace(/^file:\/\//, '')}</option>)}
         </select></label>
-        <p className="break-all"><span className="font-semibold">Embedding endpoint:</span> {info.endpoint}</p>
-        <p className="text-aurora-text-muted">Sends your query and up to three initial message excerpts per chat to this endpoint. It may log requests. Only your detached chats in this folder (up to {info.limit} per search). Labby stores no index.</p>
-        <label className="flex items-start gap-2"><input className="mt-0.5" type="checkbox" checked={consent}
-          onChange={event => setConsentKey(event.target.checked ? currentConsentKey : '')}/><span>Allow text to be sent to this endpoint for this search.</span></label>
+        {info.localOnly && !consent && <p className="text-aurora-text-muted">Searches up to {info.limit} past chats on this host. No excerpts sent to an embedding service.</p>}
+        {info.endpoint && <label className="flex items-start gap-2"><input className="mt-0.5" type="checkbox" checked={consent}
+          onChange={event => setConsentKey(event.target.checked ? currentConsentKey : '')}/><span className="min-w-0 break-words">Use semantic search for this page. Send the query and up to three early excerpts per chat to <span className="break-all">{info.endpoint}</span>. It may log requests.</span></label>}
         <div className="flex gap-1.5">
-          <Button className="flex-1" size="sm" type="button" disabled={!query.trim() || !consent || busy} onClick={() => void search(olderOffset ?? 0)}>{busy ? 'Searching…' : olderOffset != null ? 'Search this older page' : 'Search topics'}</Button>
+          <Button className="flex-1" size="sm" type="button" disabled={!query.trim() || (!info.localOnly && !consent) || busy} onClick={() => void search(olderOffset ?? 0)}>{busy ? 'Searching…' : olderOffset != null ? 'Search this older page' : 'Search topics'}</Button>
           {result && <Button size="sm" variant="outline" type="button" disabled={busy} onClick={() => { setConsentKey(''); setFormMode(null) }}>Cancel</Button>}
         </div>
         {error && <p role="alert" className="text-aurora-status-error">{error}</p>}

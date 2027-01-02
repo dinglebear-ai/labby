@@ -11,7 +11,6 @@ const MAX_INPUTS: usize = 3;
 pub(super) struct Search {
     endpoint: reqwest::Url,
     client: reqwest::Client,
-    slot: Semaphore,
 }
 
 impl Search {
@@ -36,11 +35,7 @@ impl Search {
             .timeout(Duration::from_secs(3))
             .build()
             .ok()?;
-        Some(Self {
-            endpoint,
-            client,
-            slot: Semaphore::new(1),
-        })
+        Some(Self { endpoint, client })
     }
     async fn embed(&self, texts: &[String]) -> Option<Vec<Vec<f32>>> {
         let mut response = self
@@ -88,20 +83,28 @@ where
 {
     let search = inner.history_search.get();
     if method == "_labby/historySearchInfo" {
-        return Ok(json!({"available": cfg!(unix) && search.is_some(),
+        return Ok(json!({"available": cfg!(unix), "localOnly":cfg!(unix),
             "endpoint": search.map(|s| s.endpoint.as_str()),
             "limit": MAX_SESSIONS}));
     }
     let denied = || {
         rpc_error(
             rpc_codes::INVALID_PARAMS,
-            "Topic search needs an enabled endpoint, explicit consent, and one workspace.",
+            "Select one workspace and use local search or approve the configured endpoint.",
         )
     };
-    let search = search.filter(|_| cfg!(unix)).ok_or_else(denied)?;
-    if raw["consentEndpoint"].as_str() != Some(search.endpoint.as_str()) {
+    if !cfg!(unix) {
         return Err(denied());
     }
+    let remote = match (&raw["localOnly"], raw["consentEndpoint"].as_str()) {
+        (Value::Bool(true), None) if raw["consentEndpoint"].is_null() => None,
+        (Value::Null | Value::Bool(false), Some(url)) => Some(
+            search
+                .filter(|s| s.endpoint.as_str() == url)
+                .ok_or_else(denied)?,
+        ),
+        _ => return Err(denied()),
+    };
     let query = raw["query"]
         .as_str()
         .map(str::trim)
@@ -112,7 +115,7 @@ where
         .and_then(dispatchable::uri_path)
         .ok_or_else(denied)?;
     let owner = inner.dispatcher.lock().owner_of(conn).ok_or_else(denied)?;
-    let _slot = search.slot.try_acquire().map_err(|_| {
+    let _slot = inner.search_slot.try_acquire().map_err(|_| {
         rpc_error(
             rpc_codes::INTERNAL_ERROR,
             "Topic search is busy; try again.",
@@ -173,59 +176,66 @@ where
         return Ok(json!({"items": [], "eligible": eligible, "searched": 0, "nextOffset": next}));
     }
     let mut scores = Vec::new();
-    // Small, bounded batches honor TEI deployments with modest request limits.
-    let Some(query_vector) = search.embed(&texts[..1]).await.and_then(|mut v| v.pop()) else {
-        return Err(rpc_error(
-            rpc_codes::INTERNAL_ERROR,
-            "Topic search endpoint unavailable.",
-        ));
-    };
-    let mut values = vec![0.0];
-    for chunk in texts[1..].chunks(8) {
-        for (_, record, _) in &entries {
-            let Some(account) = record.account.as_ref() else {
-                return Err(denied());
-            };
-            if inner
-                .accounts
-                .searchable_history_home(&owner, record.provider, account)
-                .await
-                .is_none()
+    let values = if let Some(search) = remote {
+        // Small, bounded batches honor TEI deployments with modest request limits.
+        let Some(query_vector) = search.embed(&texts[..1]).await.and_then(|mut v| v.pop()) else {
+            return Err(rpc_error(
+                rpc_codes::INTERNAL_ERROR,
+                "Topic search endpoint unavailable.",
+            ));
+        };
+        let mut values = vec![0.0];
+        for chunk in texts[1..].chunks(8) {
+            for (_, record, _) in &entries {
+                let Some(account) = record.account.as_ref() else {
+                    return Err(denied());
+                };
+                if inner
+                    .accounts
+                    .searchable_history_home(&owner, record.provider, account)
+                    .await
+                    .is_none()
+                {
+                    return Err(rpc_error(
+                        rpc_codes::INTERNAL_ERROR,
+                        "Chat access changed; search again.",
+                    ));
+                }
+            }
+            let current = inner
+                .dispatcher
+                .lock()
+                .searchable_sessions(conn, &workspace);
+            if entries
+                .iter()
+                .any(|(uri, record, _)| !current.iter().any(|(u, r)| u == uri && r == record))
             {
                 return Err(rpc_error(
                     rpc_codes::INTERNAL_ERROR,
-                    "Chat access changed; search again.",
+                    "Chat list changed; search again.",
                 ));
             }
-        }
-        let current = inner
-            .dispatcher
-            .lock()
-            .searchable_sessions(conn, &workspace);
-        if entries
-            .iter()
-            .any(|(uri, record, _)| !current.iter().any(|(u, r)| u == uri && r == record))
-        {
-            return Err(rpc_error(
-                rpc_codes::INTERNAL_ERROR,
-                "Chat list changed; search again.",
-            ));
-        }
-        let vectors = search.embed(chunk).await.ok_or_else(|| {
-            rpc_error(
-                rpc_codes::INTERNAL_ERROR,
-                "Topic search endpoint unavailable.",
-            )
-        })?;
-        for vector in vectors {
-            values.push(cosine(&query_vector, &vector).ok_or_else(|| {
+            let vectors = search.embed(chunk).await.ok_or_else(|| {
                 rpc_error(
                     rpc_codes::INTERNAL_ERROR,
-                    "Topic search returned incompatible vectors.",
+                    "Topic search endpoint unavailable.",
                 )
-            })?);
+            })?;
+            for vector in vectors {
+                values.push(cosine(&query_vector, &vector).ok_or_else(|| {
+                    rpc_error(
+                        rpc_codes::INTERNAL_ERROR,
+                        "Topic search returned incompatible vectors.",
+                    )
+                })?);
+            }
         }
-    }
+        values
+    } else {
+        let words = local_terms(query);
+        texts.iter().map(|text| local_score(&words, text)).collect()
+    };
+    let mut searched = 0;
     let current = inner
         .dispatcher
         .lock()
@@ -233,14 +243,38 @@ where
     for (uri, record, range) in entries {
         if current.iter().any(|(u, r)| *u == uri && *r == record) {
             let score = values[range].iter().copied().fold(-1.0f64, f64::max);
-            scores.push((uri, score));
+            searched += 1;
+            if remote.is_some() || score > 0.0 {
+                scores.push((uri, score));
+            }
         }
     }
     scores.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     Ok(
-        json!({"eligible": eligible, "searched": scores.len(), "nextOffset": next,
+        json!({"eligible": eligible, "searched": searched, "nextOffset": next,
         "items": scores.into_iter().map(|(uri, score)| json!({"session": uri, "score":score})).collect::<Vec<_>>()}),
     )
+}
+
+fn local_terms(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+fn local_score(words: &[String], text: &str) -> f64 {
+    if words.is_empty() {
+        return 0.0;
+    }
+    let tokens = local_terms(text);
+    if tokens.windows(words.len()).any(|window| window == words) {
+        return 1.0;
+    }
+    let unique: HashSet<_> = tokens.iter().collect();
+    let hits = words.iter().filter(|w| unique.contains(*w)).count();
+    0.9 * f64::from(u32::try_from(hits).unwrap_or_default())
+        / f64::from(u32::try_from(words.len()).unwrap_or(u32::MAX))
 }
 
 fn cosine(a: &[f32], b: &[f32]) -> Option<f64> {

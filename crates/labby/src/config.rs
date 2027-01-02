@@ -2079,9 +2079,6 @@ fn parse_web_ui_auth_disabled_bool(name: &str, value: &str) -> Result<bool> {
 /// other `[agent_host.<name>]` table adds an ACP agent under that name.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentHostPreferences {
-    /// Permit explicit topic search over owned, detached historical chats using the configured TEI endpoint. Off by default.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub semantic_chat_search: bool,
     /// What the owner's other machines call this Labby once they join it. The
     /// host's name when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]

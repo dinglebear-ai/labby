@@ -585,6 +585,7 @@ pub(super) struct Inner<S, P, A, M> {
     readers: Arc<Semaphore>,
     /// Held while an import adds chats.
     importing: tokio::sync::Mutex<()>,
+    search_slot: Semaphore,
     history_search: OnceLock<history_search::Search>,
     mcp_tokens: OnceLock<Arc<dyn McpTokens>>,
     library: OnceLock<Arc<dyn Library>>,
@@ -728,6 +729,7 @@ where
                 starting: AtomicUsize::new(0),
                 readers: Arc::new(Semaphore::new(MAX_READERS)),
                 importing: tokio::sync::Mutex::default(),
+                search_slot: Semaphore::new(1),
                 history_search: OnceLock::new(),
                 mcp_tokens: OnceLock::new(),
                 library: OnceLock::new(),
@@ -795,7 +797,6 @@ where
         self.inner.dispatcher.lock().settings_changed(change);
     }
 
-    /// Have clients sign in to the agent `provider` with AHP's `authenticate`.
     /// Enable explicit, ephemeral chat topic search against the configured TEI endpoint.
     pub fn set_history_search(&self, endpoint: &str) {
         if let Some(search) = history_search::Search::new(endpoint) {
@@ -803,6 +804,7 @@ where
         }
     }
 
+    /// Have clients sign in to the agent `provider` with AHP's `authenticate`.
     pub fn set_sign_in(&self, provider: ProviderKind, spec: crate::SignInSpec) {
         self.inner.dispatcher.lock().set_sign_in(provider, spec);
     }

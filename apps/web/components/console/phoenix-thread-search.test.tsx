@@ -15,7 +15,7 @@ test('title search is local, topic search is explicit, results use existing thre
   const calls: unknown[][] = []
   const endpoint = 'https://embed.example.invalid/embed'
   const host = {
-    historySearchInfo: async () => ({ available: true, limit: 16, endpoint }),
+    historySearchInfo: async () => ({ available: true, localOnly: true, limit: 16, endpoint }),
     historySearch: async (...args: unknown[]) => {
       calls.push(args)
       return { searched: 1, eligible: 18, nextOffset: 16, items: [{ session: 'ahp-session:/2', score: 0.98 }] }
@@ -39,7 +39,7 @@ test('title search is local, topic search is explicit, results use existing thre
   await act(async () => button('Find conversations by topic').click())
   await type('GPUI loadout')
   assert.match(div.textContent!, /embed\.example\.invalid/)
-  assert.equal(button('Search topics').disabled, true)
+  assert.equal(button('Search topics').disabled, false)
   await act(async () => div.querySelector<HTMLInputElement>('input[type=checkbox]')!.click())
   await act(async () => button('Search topics').click())
   assert.deepEqual(calls, [['/fixture/repo', 'GPUI loadout', endpoint, 0]])
@@ -51,16 +51,25 @@ test('title search is local, topic search is explicit, results use existing thre
   assert.equal(div.querySelector('input[type=checkbox]'), null)
   await act(async () => button('Search older chats').click())
   assert.match(div.textContent!, /embed\.example\.invalid/)
-  assert.equal(button('Search this older page').disabled, true)
+  assert.equal(button('Search this older page').disabled, false)
   assert.equal(calls.length, 1)
   await act(async () => div.querySelector<HTMLInputElement>('input[type=checkbox]')!.click())
   await act(async () => button('Search this older page').click())
   assert.deepEqual(calls[1], ['/fixture/repo', 'GPUI loadout', endpoint, 16])
   assert.doesNotMatch(div.textContent!, /Embedding endpoint/)
   await act(async () => button('Edit search').click())
-  assert.equal(button('Search topics').disabled, true)
+  assert.equal(button('Search topics').disabled, false)
   assert.match(div.textContent!, /embed\.example\.invalid/)
 
+  await act(async () => button('Search topics').click())
+  assert.deepEqual(calls[2], ['/fixture/repo', 'GPUI loadout', null, 0])
+  const offline = { ...host, historySearchInfo: async () => ({ available: true, localOnly: true, limit: 16, endpoint: null }) } as PhoenixHost
+  await act(async () => root.render(<PhoenixThreadSearch host={offline} workspace="/fixture/repo" threads={threads} empty="No chats" renderThread={t => <p key={t.session_id}>{t.title}</p>}/>))
+  await act(async () => button('Find conversations by topic').click())
+  await type('startup')
+  assert.equal(div.querySelector('input[type=checkbox]'), null)
+  await act(async () => button('Search topics').click())
+  assert.deepEqual(calls[3], ['/fixture/repo', 'startup', null, 0])
   await act(async () => root.unmount())
   div.remove()
 })

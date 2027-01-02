@@ -1709,6 +1709,7 @@ async fn run_http(
         // A chat over the relay never comes to the door, so it waits here.
         let door = Arc::clone(&door);
         let config = state.config.agent_host.clone();
+        let tei_url = state.config.code_mode.semantic_search.tei_url.clone();
         let agent_tokens = agent_tokens.clone();
         let gate = crate::dispatch::agent_host::automations::AdministratorGate::new(
             Arc::clone(&state.access_runtime),
@@ -1722,6 +1723,7 @@ async fn run_http(
             door.released().await;
             crate::dispatch::agent_host::relay::start(
                 config,
+                tei_url,
                 agent_tokens,
                 gate,
                 installation,
