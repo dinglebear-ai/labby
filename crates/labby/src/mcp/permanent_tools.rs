@@ -1370,6 +1370,23 @@ mod tests {
     #[test]
     fn admin_app_tools_advertise_their_own_schemas() {
         let registry = PermanentToolRegistry::new();
+        let synthetic = [
+            registry.add_server_tool(),
+            registry.gateway_status_tool(),
+            registry.settings_tool(),
+            registry.mcp_app_tool(true, true),
+            registry.mcp_app_tool(false, false),
+            registry.session_messages_tool(),
+            registry.code_mode_descriptor(&[]),
+            registry.code_mode_read_descriptor(&[]),
+            registry.code_mode_ui_tool(&[]),
+        ];
+        for tool in synthetic.into_iter().chain(registry.openai_tools()) {
+            let schema = tool.output_schema.expect("native synthetic outputSchema");
+            let schema = serde_json::to_value(schema).unwrap();
+            jsonschema::validator_for(&schema)
+                .unwrap_or_else(|error| panic!("{}: {error}", tool.name));
+        }
         assert!(registry.add_server_tool().output_schema.is_some());
         assert!(registry.gateway_status_tool().output_schema.is_some());
         // mcp_app returns `{"kind": "mcp_app_control", …}`, not the dispatch
