@@ -138,7 +138,14 @@ fn ok(reply: &Value) -> &Value {
         "{reply}"
     );
     assert!(reply["result"]["structuredContent"].is_object(), "{reply}");
-    &reply["result"]["structuredContent"]
+    let schema = crate::mcp::permanent_tools::PermanentToolRegistry::new()
+        .session_messages_tool()
+        .output_schema
+        .unwrap();
+    let validator = jsonschema::validator_for(&serde_json::to_value(schema).unwrap()).unwrap();
+    let result = &reply["result"]["structuredContent"];
+    assert!(validator.is_valid(result), "{result}");
+    result
 }
 
 #[tokio::test]
@@ -179,6 +186,8 @@ async fn message_tool_requires_exact_session_proof() {
     let first_id = &ok(&first)["session_id"];
     let second_id = &ok(&second)["session_id"];
     assert_ne!(first_id, second_id);
+    let sessions = call(&router, token, &[FIRST_KEY], "sessions", json!({})).await;
+    assert_eq!(ok(&sessions)["sessions"].as_array().unwrap().len(), 2);
     let forged = call(
         &router, token, &[FIRST_KEY], "send",
         json!({"to":{"kind":"session","session_id":second_id},"body":"forgery","idempotency_key":"forgery","sender_session_id":second_id}),
@@ -189,6 +198,11 @@ async fn message_tool_requires_exact_session_proof() {
     let send = call(&router, token, &[FIRST_KEY], "send",
         json!({"to":{"kind":"session","session_id":second_id},"body":body,"idempotency_key":"proof"})).await;
     let id = &ok(&send)["message_id"];
+    let duplicate = call(&router, token, &[FIRST_KEY], "send",
+        json!({"to":{"kind":"session","session_id":second_id},"body":body,"idempotency_key":"proof"})).await;
+    assert_eq!(ok(&duplicate)["duplicate"], true);
+    let unread = call(&router, token, &[SECOND_KEY], "unread", json!({})).await;
+    assert_eq!(ok(&unread)["messages"][0]["message_id"], *id);
     let sibling = call(
         &router,
         token,
@@ -208,6 +222,15 @@ async fn message_tool_requires_exact_session_proof() {
     )
     .await;
     assert_eq!(ok(&read)["body"], body);
+    let ack = call(
+        &router,
+        token,
+        &[SECOND_KEY],
+        "ack",
+        json!({"message_ids":[id]}),
+    )
+    .await;
+    assert_eq!(ok(&ack)["acknowledged"], json!([id]));
     assert!(serde_json::to_vec(&read["result"]).unwrap().len() <= 128 * 1024);
 }
 

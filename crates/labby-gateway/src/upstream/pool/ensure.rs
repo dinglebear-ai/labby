@@ -22,10 +22,11 @@ use super::bounded_connect::BoundedConnectError;
 use super::catalog_freshness::{PageFreshness, UpstreamListing};
 use super::catalog_pagination;
 use super::entries::{lazy_upstream_entry, resolve_upstream_exposure_policies};
+use super::helpers::upstream_tool_limit;
 use super::helpers::{cached_upstream_tool, upstream_discovery_timeout, upstream_name_is_uri_safe};
 use super::resources_list::catalog_listing_timeout;
 use super::skills_list::peer_declares_skills;
-use super::tools::{MAX_UPSTREAM_TOOLS, tool_has_mcp_app_ui_resource};
+use super::tools::tool_has_mcp_app_ui_resource;
 use super::validate::validate_upstream_config;
 
 /// How a lazy connect names itself in its timeout error.
@@ -639,7 +640,7 @@ impl UpstreamPool {
         let tools = catalog_pagination::list_tools_noting(
             &peer,
             upstream_discovery_timeout(config, self.request_timeout),
-            MAX_UPSTREAM_TOOLS,
+            upstream_tool_limit(),
             &freshness,
         )
         .await;

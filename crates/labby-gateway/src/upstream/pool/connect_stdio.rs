@@ -25,6 +25,7 @@ use super::connect::{
     OrderedRelayNotificationTransport, RelayNotificationInterceptor, runtime_origin_label,
 };
 use super::helpers::STDIO_DISCOVERY_TIMEOUT;
+use super::helpers::upstream_tool_limit;
 use super::legacy_client::VersionedClientHandler;
 use super::lifecycle_compat::{
     LifecycleAttempt, LifecycleTransport, compatibility_retry, explain_failed_fallback,
@@ -33,7 +34,6 @@ use super::lifecycle_compat::{
 use super::stdio_stderr::{
     StdioConnectError, StdioDiagnostics, forward_upstream_stderr, upstream_stderr_log_level,
 };
-use super::tools::MAX_UPSTREAM_TOOLS;
 use super::{UpstreamClientService, UpstreamConnection};
 
 static LEGACY_STDIO_LIFECYCLE: OnceLock<RwLock<HashSet<String>>> = OnceLock::new();
@@ -954,7 +954,7 @@ async fn connect_stdio_upstream_once<H: ClientHandler>(
     let tools = match catalog_pagination::list_tools_noting(
         &peer,
         STDIO_DISCOVERY_TIMEOUT,
-        MAX_UPSTREAM_TOOLS,
+        upstream_tool_limit(),
         &freshness,
     )
     .await

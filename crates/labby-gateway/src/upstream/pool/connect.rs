@@ -39,6 +39,7 @@ use super::super::types::{UpstreamRuntimeMetadata, UpstreamRuntimeOwner};
 use super::catalog_freshness::PageFreshness;
 use super::catalog_pagination;
 use super::connect_stdio::connect_stdio_upstream;
+use super::helpers::upstream_tool_limit;
 use super::helpers::{
     DEFAULT_REQUEST_TIMEOUT, DISCOVERY_TIMEOUT, max_transport_response_bytes,
     upstream_target_redacted, upstream_transport,
@@ -49,7 +50,6 @@ use super::lifecycle_compat::{
     legacy_protocol_version, log_fallback,
 };
 use super::sign_in_required::oauth_required;
-use super::tools::MAX_UPSTREAM_TOOLS;
 use super::transport_config::HttpTransportBudgets;
 use super::{UpstreamClientService, UpstreamConnection};
 
@@ -547,7 +547,7 @@ async fn connect_websocket_upstream_once<H: ClientHandler>(
     let tools = catalog_pagination::list_tools_noting(
         &peer,
         DISCOVERY_TIMEOUT,
-        MAX_UPSTREAM_TOOLS,
+        upstream_tool_limit(),
         &freshness,
     )
     .await
@@ -820,7 +820,7 @@ async fn connect_http_upstream_once<H: ClientHandler>(
         let tools = catalog_pagination::list_tools_noting(
             &peer,
             DISCOVERY_TIMEOUT,
-            MAX_UPSTREAM_TOOLS,
+            upstream_tool_limit(),
             &freshness,
         )
         .await
@@ -875,7 +875,7 @@ async fn connect_http_upstream_once<H: ClientHandler>(
     let tools = catalog_pagination::list_tools_noting(
         &peer,
         DISCOVERY_TIMEOUT,
-        MAX_UPSTREAM_TOOLS,
+        upstream_tool_limit(),
         &freshness,
     )
     .await

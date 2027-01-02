@@ -1758,6 +1758,15 @@ async fn mcp_app_status_reports_runtime_state() {
 
     assert!(!result.is_error.unwrap_or(false));
     let structured = result.structured_content.expect("structured status");
+    let schema = crate::mcp::permanent_tools::PermanentToolRegistry::new()
+        .mcp_app_tool(true, true)
+        .output_schema
+        .unwrap();
+    assert!(
+        jsonschema::validator_for(&serde_json::to_value(schema).unwrap())
+            .unwrap()
+            .is_valid(&structured)
+    );
     assert_eq!(structured["kind"], "mcp_app_control");
     assert_eq!(
         structured["enabled"],
@@ -1812,6 +1821,15 @@ async fn mcp_app_event_accepts_runtime_telemetry_for_read_scope() {
 
     assert!(!result.is_error.unwrap_or(false));
     let structured = result.structured_content.expect("structured event result");
+    let schema = crate::mcp::permanent_tools::PermanentToolRegistry::new()
+        .mcp_app_tool(true, true)
+        .output_schema
+        .unwrap();
+    assert!(
+        jsonschema::validator_for(&serde_json::to_value(schema).unwrap())
+            .unwrap()
+            .is_valid(&structured)
+    );
     assert_eq!(structured["kind"], "mcp_app_event");
     assert_eq!(structured["accepted"], true);
     assert_eq!(structured["app"], "LabbySettings");
@@ -7348,8 +7366,7 @@ async fn raw_mode_builtin_descriptors_match_across_builders() {
     );
 
     // AC-1: every registry service advertises the success-envelope schema.
-    // Scoped to registry services: synthetic tools may legitimately carry no
-    // schema (`mcp_app` returns `{"kind":"mcp_app_control", …}`).
+    // Scoped to registry services: synthetic tools carry bespoke schemas.
     let service_names: Vec<&str> = completion_test_registry()
         .services()
         .iter()
