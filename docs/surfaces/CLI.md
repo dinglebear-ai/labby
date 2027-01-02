@@ -67,7 +67,7 @@ labby host update --dry-run
 
 Four commands show how things are, and each tells you something else:
 
-- **`server list`**: the servers you set up. One that nothing has tried yet reads `not contacted yet`, and a failed one shows its error. If no Labby answered, the list comes from the settings on this computer and says so (on standard error with `--json`).
+- **`server list`**: the servers you set up. One that nothing has tried yet reads `not checked`, and a failed one shows its error. If no Labby answered, the list comes from the settings on this computer and says so (on standard error with `--json`).
 - **`server status`**: the details of each connection.
 - **`gateway status`**: asks the running Labby. When Labby answers, that doesn't mean that all your servers are well.
 - **`host service status`**: the service on this computer. It ends with 0 only when the service is installed and ready. Scripts can read [its JSON fields](../runtime/HOST_GATEWAY.md#system-service).

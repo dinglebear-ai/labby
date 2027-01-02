@@ -254,7 +254,7 @@ Setup doesn't manage Claude Code plugins anymore. The Claude plugin only connect
 
 `readiness.state` tells the signed-in owner whether Labby really works. There are 5 checks: `gateway_authenticated`, `agent_provider`, `agent_run`, `selected_clients` and `mcp_tool_call`. Each counts for the settings it was done with, so a change that matters asks for a new check. You can leave `selected_clients` for later when you chose no app.
 
-To pass `mcp_tool_call`, open a server in Gateway, go to its **Catalog** tab and use **Verify a tool call**. It uses 2 HTTP actions, for admins only:
+To pass `mcp_tool_call`, open a server in Gateway, go to its **Catalog** tab and use **Try a tool**. It uses 2 HTTP actions, for admins only:
 
 1. `mcp.verification.tools` lists the tools of one server that say they only read and change nothing, and that take simple input. You send the server's name and the address you looked at. Each tool comes with a fingerprint of its description, input, labels and version.
 2. `mcp.verification.call` runs the one tool you approved, with that fingerprint. Labby first checks again that the address, the tool, your rights and the list are the same, and stops if something changes during the call.

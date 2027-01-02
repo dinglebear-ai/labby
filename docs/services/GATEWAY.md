@@ -336,13 +336,13 @@ The Servers page (`/gateways/`) shows all your servers, also those that are off.
 | Button | Servers |
 | --- | --- |
 | All | All of them, on or off |
-| Connected | Connected, and nothing is wrong |
-| Degraded | Connected, but something needs your attention |
+| Connected | Connected, and nothing is wrong. A server that Labby is still reading counts here too |
+| Needs attention | Connected, but something needs your attention |
 | Offline | On, and not connected |
 
-A server that is still starting, resting or off counts only under All. You can filter by name, address, command and how it connects, and `/` jumps to that field. **Reload all** restarts the ones you see that are on.
+A server that is off, or that nobody has checked yet, counts only under All. You can filter by name, address, command and how it connects, and `/` jumps to that field. **Reload all** restarts the ones you see that are on.
 
-A server's own page says what to check when something failed: the key, the rights of the account, whether the server runs, or the address. **Technical diagnostics** has the whole message. "Could not connect to" means that Labby didn't reach it at all.
+A server's own page says what to check when something failed: the key, the rights of the account, whether the server runs, or the address. **Technical details** has the whole message. "Could not connect to" means that Labby didn't reach it at all.
 
 If you see one of these, the server's tools still work, but something else is missing:
 

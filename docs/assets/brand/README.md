@@ -1,6 +1,6 @@
 # Brand Assets
 
-Rendered brand assets for `labby`, plus the source needed to regenerate them.
+Here are Labby's logo files, and what you need to draw them again.
 
 | File | What | Consumed by |
 |---|---|---|
@@ -71,7 +71,7 @@ its `@font-face` block is the substitution point and must survive edits.
 The font is pinned to a `google/fonts` **commit SHA** and its SHA-256 is
 verified before use; a mismatch aborts without writing anything. This is not
 ceremony. `curl -fL` only rejects 4xx/5xx, so any 200 response that is not a
-font — an LFS pointer, a captive portal, a redirect to HTML — would otherwise
+font (an LFS pointer, a captive portal, a redirect to HTML) would otherwise
 be embedded and rendered in a fallback sans, producing a card that looks
 plausible, passes every check in the script, and gets committed and uploaded
 unnoticed. That is precisely the failure this whole PNG-not-SVG approach exists
@@ -85,15 +85,15 @@ identical bytes across environments. The recorded render used Chrome 151,
 not a currently enforced browser version. Review the image as well as its
 hash after browser, platform, or Pillow changes.
 
-## Uploading the social preview — this part is manual
+## Uploading the social preview: this part is manual
 
 **Committing `.github/social-preview.png` does not change what GitHub serves.**
 Nothing in CI reads that file. GitHub serves the social preview from an image
 uploaded through the web UI, and there is no API or workflow that can set it.
 
-After regenerating, upload it at **Settings → General → Social preview**, which
+After regenerating, upload it at **Settings**, **General**, **Social preview**, which
 requires repository admin. Until then, link unfurls keep showing whatever was
-uploaded last — potentially an image with long-outdated branding.
+uploaded last, possibly an image with long-outdated branding.
 
 The file is kept in the repository anyway so the current card is versioned,
 reviewable, and regenerable, rather than existing only inside GitHub's settings.

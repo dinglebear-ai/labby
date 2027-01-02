@@ -26,14 +26,14 @@ Related documents:
 
 ## Theme Modes
 
-Aurora is designed dark-first. A light remap of the same token system is also supported so users can switch via the theme toggle in the sidebar footer (`next-themes` system/light/dark).
+Aurora is designed dark-first. A light remap of the same token system is also supported so users can switch through the theme toggle in the sidebar footer (`next-themes` system/light/dark).
 
 Rules:
 
 - the canonical visual reference is dark; design and review work happens against dark first
 - color values come from `docs/design/colors.json`; change them there and run `python3 scripts/colors.py`, which writes every copy, and never edit a copy
 - the light remap lives in `app/globals.css` under `.light` and overrides only the raw Aurora variables; semantic tokens in `:root` already resolve correctly
-- both modes must stay on the same semantic-token surface — do not branch on `dark:` selectors with one-off colors when the Aurora system already provides a token
+- both modes must stay on the same semantic-token surface: do not branch on `dark:` selectors with one-off colors when the Aurora system already provides a token
 - any new Aurora token added to dark mode must be paired with a light-mode value in the same commit
 - light mode must be verified in `/design-system` before a shared surface, status color, chart, or form primitive is considered complete; dark-first does not mean dark-only
 - light hover treatments must preserve visible delta from adjacent surfaces. The current light `--aurora-hover-bg` value must be checked against `--aurora-control-surface` whenever either token changes.
@@ -79,7 +79,7 @@ Use `IBM Plex Sans` for:
 
 ### Typography Ramp
 
-When a call site uses an `AURORA_DISPLAY_*` token, the token is the **complete** specification. Do not override its size (`text-2xl`, `text-3xl`), weight (`font-semibold`, `font-bold`), or tracking (`tracking-tight`) via additional classes — Tailwind's merge order will silently win and your "token-based" typography will render as something else entirely. Color is the only permitted companion class (e.g. `text-aurora-text-primary`, `text-aurora-warn`). If you need a size the ramp doesn't cover, add a new ramp slot in this document and in `components/aurora/tokens.ts`; do not patch it per call site.
+When a call site uses an `AURORA_DISPLAY_*` token, the token is the **complete** specification. Do not override its size (`text-2xl`, `text-3xl`), weight (`font-semibold`, `font-bold`), or tracking (`tracking-tight`) through additional classes: Tailwind's merge order will silently win and your "token-based" typography will render as something else entirely. Color is the only permitted companion class (for example `text-aurora-text-primary`, `text-aurora-warn`). If you need a size the ramp doesn't cover, add a new ramp slot in this document and in `components/aurora/tokens.ts`; do not patch it per call site.
 
 Line-height is also tokenized. Typography constants and Tailwind utilities should reference these values rather than hardcoding local line-height numbers:
 
@@ -181,7 +181,7 @@ Allowed exceptions are metric numerals and badge/eyebrow labels where the line b
 - tracking: `0.14em` to `0.18em`
 - use uppercase
 
-The single sanctioned Eyebrow implementation is `AURORA_MUTED_LABEL`. Do **not** hand-roll eyebrow styling with `text-xs uppercase tracking-*` — the 1px size delta, the 500-vs-600 weight gap, and the arbitrary tracking value all compound into visible inconsistency. A `text-xs uppercase tracking-[...]` combination in product code is a drift signal and must be migrated.
+The single sanctioned Eyebrow implementation is `AURORA_MUTED_LABEL`. Do **not** hand-roll eyebrow styling with `text-xs uppercase tracking-*`: the 1px size delta, the 500-vs-600 weight gap, and the arbitrary tracking value all compound into visible inconsistency. A `text-xs uppercase tracking-[...]` combination in product code is a drift signal and must be migrated.
 
 #### Badge Label
 
@@ -216,9 +216,9 @@ All new page and component styling should use semantic Aurora tokens rather than
 - `--aurora-border-default: #2c4a69`
 - `--aurora-border-strong: #3a5f85`
 - `--aurora-border-subtle`: 70% of `--aurora-border-default`, for a line inside a panel that is quieter than the panel's own border
-- `--aurora-control-outline: #85a7c9` (light `#415466`): the outline of an unticked checkbox or radio. It keeps at least 3:1 on every page, panel, control and hover surface, on an accent-tinted row, and in a row faded to 70% such as a tool that is not exposed. Use it for any control known only by its box; `--aurora-border-default` and `--aurora-border-strong` stay below 3:1 and only separate surfaces.
+- `--aurora-control-outline: #85a7c9` (light `#415466`): the outline of an unticked checkbox or radio. It keeps at least 3:1 on every page, panel, control and hover surface, on an accent-tinted row, and in a row faded to 70% such as a tool that is not offered. Use it for any control known only by its box; `--aurora-border-default` and `--aurora-border-strong` stay below 3:1 and only separate surfaces.
 - `--aurora-text-primary: #edf5fc`
-- `--aurora-text-muted: #bbcde0` — Labby's current consumer value, lifted from the original `#90a9b9` to clear WCAG AA (≥4.5:1) on `--aurora-panel-medium`. If the canonical Aurora registry carries a different shared value, reconcile that drift upstream-first rather than treating this local snapshot as a second authority.
+- `--aurora-text-muted: #bbcde0`: Labby's current consumer value, lifted from the original `#90a9b9` to clear WCAG AA (≥4.5:1) on `--aurora-panel-medium`. If the canonical Aurora registry carries a different shared value, reconcile that drift upstream-first rather than treating this local snapshot as a second authority.
 
 ### Accent Family
 
@@ -248,7 +248,7 @@ Use these through `color-mix()` against the semantic color token, for example `c
 
 - `--aurora-warn: #e8c66b`
 - `--aurora-error: #ff8f7a`
-- `--aurora-success: #7dd3c7` — muted teal in the accent family; used for success/connected/authorized states. Reads calm, not neon.
+- `--aurora-success: #7dd3c7`: muted teal in the accent family; used for success/connected/authorized states. Reads calm, not neon.
 - `--aurora-focus-ring: rgba(41, 182, 246, 0.34)`
 - `--aurora-focus-ring-strong`: 52% of `--aurora-accent-primary`, the ring colour of a field that is being edited. It is a colour, so write it inside a shadow: `shadow-[0_0_0_2px_var(--aurora-focus-ring-strong)]`
 - `--aurora-active-glow: 0 0 0 1px rgba(41, 182, 246, 0.18), 0 0 16px rgba(41, 182, 246, 0.08)`
@@ -257,10 +257,10 @@ Use these through `color-mix()` against the semantic color token, for example `c
 
 Charts must use chart-specific tokens, not badge/status tokens by habit.
 
-- `--aurora-chart-positive` — positive deltas and up-trends; distinct from `--aurora-success`
-- `--aurora-chart-negative` — negative deltas and down-trends; distinct from `--aurora-error`
-- `--aurora-chart-grid` — grid lines; `--aurora-border-subtle`, quieter than `--aurora-border-default`
-- `--aurora-chart-axis-label` — axis and tick labels; quieter than `--aurora-text-muted` where needed
+- `--aurora-chart-positive`: positive deltas and up-trends; distinct from `--aurora-success`
+- `--aurora-chart-negative`: negative deltas and down-trends; distinct from `--aurora-error`
+- `--aurora-chart-grid`: grid lines; `--aurora-border-subtle`, quieter than `--aurora-border-default`
+- `--aurora-chart-axis-label`: axis and tick labels; quieter than `--aurora-text-muted` where needed
 
 Sequential chart ramps should use a five-step Aurora ramp from control surface to accent strong:
 
@@ -278,8 +278,8 @@ Do not use `--aurora-success` / `--aurora-error` for chart fills unless the char
 
 ### Interaction Helper Tokens
 
-- `--aurora-hover-bg: #1f3b5d` — single source for hover backgrounds on outline/ghost controls. Use the `bg-aurora-hover-bg` utility, never the raw hex.
-- `--aurora-selected-bg`: 13% of `--aurora-selected-tint` in dark mode, 10% in light mode, a neutral tint, over whatever is behind it — the chosen row, tab, option or view (`bg-aurora-selected-bg`). Accent-strong, primary and muted text read at 4.5:1 on it.
+- `--aurora-hover-bg: #1f3b5d`: single source for hover backgrounds on outline/ghost controls. Use the `bg-aurora-hover-bg` utility, never the raw hex.
+- `--aurora-selected-bg`: 13% of `--aurora-selected-tint` in dark mode, 10% in light mode, a neutral tint, over whatever is behind it: the chosen row, tab, option or view (`bg-aurora-selected-bg`). Accent-strong, primary and muted text read at 4.5:1 on it.
 
 ### Names By Role
 
@@ -336,7 +336,7 @@ Use for:
 
 Supporting tokens:
 
-- `--aurora-shadow-subtle: 0 8px 16px rgba(0, 0, 0, 0.16)` — subtle lift for cards or stats nested inside a panel
+- `--aurora-shadow-subtle: 0 8px 16px rgba(0, 0, 0, 0.16)`: subtle lift for cards or stats nested inside a panel
 - `--aurora-shadow-medium: 0 12px 24px rgba(0, 0, 0, 0.18)`
 - `--aurora-highlight-medium: inset 0 1px 0 rgba(255, 255, 255, 0.035)`
 
@@ -360,7 +360,7 @@ Do not flatten major surfaces into a single visual plane. Toolbar/header layers 
 
 ## Radius Contract
 
-Aurora uses a token-backed radius scale exposed as both CSS variables and Tailwind utilities.
+Aurora uses a token-backed radius scale offered as both CSS variables and Tailwind utilities.
 
 | Token | Value | Tailwind utility | Use |
 |-------|-------|------------------|-----|
@@ -373,7 +373,7 @@ Rules:
 
 - new code must reach for the tokens (`rounded-aurora-1/2/3`) before any arbitrary value
 - one remaining arbitrary radius is tolerated as a **legacy tuned variant**: `rounded-[1rem]` (16px) is larger than every step of the scale and may be migrated to `rounded-aurora-2` incrementally
-- `Button` defaults to `rounded-md` (~8px) for compact dense controls — this is below Radius 1 by design and stays as-is
+- `Button` defaults to `rounded-md` (~8px) for compact dense controls: this is below Radius 1 by design and stays as-is
 - do not introduce new arbitrary radii outside the table above without updating this contract
 
 ## Spacing Contract
@@ -500,9 +500,9 @@ Rules:
 - use Aurora control surfaces
 - keep borders and focus states consistent with the shared token system
 - validation states must layer on top of the control contract rather than replace it with unrelated styling
-- validation must be exposed through composable variants: `status="error" | "warn" | "success"`; call sites should not assemble bespoke status borders, icons, or helper text styles
+- validation must be offered through composable variants: `status="error" | "warn" | "success"`; call sites should not assemble bespoke status borders, icons, or helper text styles
 - input sizes must match button density: `size="sm" | "default" | "lg"`
-- placeholders are supportive copy only; search and filter controls still require a real accessible name via label, `aria-label`, or both, and product forms should provide a stable `name` attribute so browser tooling and audits do not flag them as anonymous
+- placeholders are supportive copy only; search and filter controls still require a real accessible name through label, `aria-label`, or both, and product forms should provide a stable `name` attribute so browser tooling and audits do not flag them as anonymous
 - on narrow screens, search-driven list pages should prefer a single full-width search field with embedded secondary actions (for example filter or sort access) instead of parallel search/select/stat rows that compress the primary input
 - mobile filter state should collapse into an attached sheet, popover, or inline panel launched from the search field action rather than consuming permanent horizontal space beside the field
 
@@ -533,7 +533,7 @@ Rules:
 - allow wrapping only when the interaction clearly calls for expansion
 - use mono only where value alignment or log readability benefits from it
 - if alternating row tones are used in dense operational tables, keep them restrained, keep them inside the Aurora blue surface family, and derive them from Aurora tokens only; do not ship hardcoded RGB or hex striping in product code
-- tables, lists, and inspectors should expose `data-density="compact | default | comfortable"` when density can vary by page, viewport, or user preference
+- tables, lists, and inspectors should offer `data-density="compact | default | comfortable"` when density can vary by page, viewport, or user preference
 - a header that rows scroll under sits on a solid colour such as `--aurora-page-bg`: inside the dark sheet the panel and control tokens are translucent, so a tint goes on top of that colour; its scroll container reserves the header's height with `scroll-padding-top`, so a focused row is never behind it
 - density tiers define row height, vertical padding, and font ramp together; do not tune compactness by guessing independent pixel values per call site
 
@@ -555,9 +555,9 @@ Rules:
 
 ### Cards (`components/ui/card.tsx`)
 
-`CardTitle` defaults to `font-display tracking-[-0.02em]` so card headers automatically pick up the display family and the Aurora display tracking. Sizing stays the caller's responsibility — compose `AURORA_DISPLAY_2` (or another ramp entry) when an explicit ramp slot is required.
+`CardTitle` defaults to `font-display tracking-[-0.02em]` so card headers automatically pick up the display family and the Aurora display tracking. Sizing stays the caller's responsibility: compose `AURORA_DISPLAY_2` (or another ramp entry) when an explicit ramp slot is required.
 
-`Card` exposes `variant="medium" | "strong"` mapped to Tier 1 / Tier 2. Use `variant="strong"` for the primary surface on a page; everything else stays on the medium default.
+`Card` offers `variant="medium" | "strong"` mapped to Tier 1 / Tier 2. Use `variant="strong"` for the primary surface on a page; everything else stays on the medium default.
 
 ### Empty, Loading, Success, Warning, Error States
 
@@ -641,15 +641,15 @@ The Gateways page should align with the same Aurora principles while preserving 
 - Aurora filters and pills
 - Tiered panel hierarchy
 - calmer status accents
-- the mobile `GatewayFilters` search-with-embedded-filter-action pattern is the reference implementation for search-driven operator lists and should be reused by similar catalog pages before introducing new mobile filter shells
+- the mobile `GatewayFilters` search-with-embedded-filter-action pattern is the reference implementation for search-driven lists and should be reused by similar catalog pages before introducing new mobile filter shells
 - toggle-heavy mutable controls do not belong in the route header status cluster; they should live in a dedicated settings surface or tab so headers remain status-first
 
 ### Authentication Surfaces
 
 Login, re-auth, and auth-error screens are product surfaces, not a separate marketing shell. They must:
 
-- use `AURORA_PAGE_SHELL` for the backdrop — no bespoke gradients, no `bg-gradient-to-*` with shadcn tokens
-- use `AURORA_STRONG_PANEL` for the centered card (Tier 2 lift — same language as inspectors)
+- use `AURORA_PAGE_SHELL` for the backdrop: no bespoke gradients, no `bg-gradient-to-*` with shadcn tokens
+- use `AURORA_STRONG_PANEL` for the centered card (Tier 2 lift: same language as inspectors)
 - follow the Typography ramp: Display 1 for the title, Body for intro copy, `AURORA_MUTED_LABEL` for the category eyebrow
 - route the primary action through the `Button` primitive with `size="lg"`
 
@@ -752,8 +752,8 @@ When implementing or refactoring UI:
 - update the `/design-system` anti-pattern gallery when a recurring drift pattern is found during review
 - treat the standalone Aurora `DESIGN.md`/registry as the shared stable contract, this document as Labby's consumer contract, and dated exploration docs as supporting material
 - product code should be linted or reviewed for banned drift signals: `text-xs uppercase tracking-*`, arbitrary alpha suffixes where tint tokens exist, page-local `z-[...]`, icon-only buttons without tooltips, emoji used as UI icons, and raw color values
-- all `overflow-auto`, `overflow-scroll`, `overflow-y-auto`, and `overflow-x-auto` containers must include the `aurora-scrollbar` utility class — this applies the token-backed thin scrollbar style (defined in `app/globals.css`) consistently across all scroll surfaces
-- **shadcn-generic tokens are reserved for `components/ui/` primitives.** Product code — anything under `app/**`, `components/**` except `components/ui/**` — must use the Aurora semantic equivalents:
+- all `overflow-auto`, `overflow-scroll`, `overflow-y-auto`, and `overflow-x-auto` containers must include the `aurora-scrollbar` utility class: this applies the token-backed thin scrollbar style (defined in `app/globals.css`) consistently across all scroll surfaces
+- **shadcn-generic tokens are reserved for `components/ui/` primitives.** Product code (anything under `app/**`, `components/**` except `components/ui/**`) must use the Aurora semantic equivalents:
 
   | Banned in product code | Use instead |
   |---|---|
@@ -764,7 +764,7 @@ When implementing or refactoring UI:
   | `bg-muted` | `bg-aurora-control-surface` |
   | `border-border`, `border-border/NN` | `border-aurora-border-strong` |
 
-  The shadcn tokens exist so the forked primitives stay syncable with upstream; product code must not inherit them. The light-mode remap in `.light` pairs Aurora variables only — shadcn tokens drift in light mode even when they look right in dark.
+  The shadcn tokens exist so the forked primitives stay syncable with upstream; product code must not inherit them. The light-mode remap in `.light` pairs Aurora variables only: shadcn tokens drift in light mode even when they look right in dark.
 
 - **primitive imports must use the `@/` alias.** Relative imports into `components/ui/**` from product code are banned so the import path doesn't encode directory structure. The one exception is auth surfaces under `components/auth/**` or `app/**/auth/**` when imported by `node:test` harnesses; see the Authentication Surfaces section for the exact escape hatch, Aurora-token-only requirement, and required inline comment.
 
