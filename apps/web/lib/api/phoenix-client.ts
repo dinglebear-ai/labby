@@ -64,6 +64,8 @@ export interface PhoenixSessionSummary {
   project?: string
   /** Exact single working directory URI for scoped topic search. */
   workspace?: string
+  /** Last recorded change, from the authorized session summary. */
+  modifiedAt?: string
 }
 
 export interface PhoenixSessionList {

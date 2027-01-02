@@ -110,7 +110,7 @@ const plainly = (reason: unknown): unknown => isUnanswered(reason) ? new Error('
 
 /** A chat as the list shows it. */
 function listed(summary: SessionSummary): PhoenixSessionSummary {
-  const { resource, title, provider, status, activity, changes, project, workingDirectories } = summary
+  const { resource, title, provider, status, activity, changes, project, workingDirectories, modifiedAt } = summary
   const running = Boolean(Number(status) & IN_PROGRESS)
   return {
     session_id: resource,
@@ -123,6 +123,7 @@ function listed(summary: SessionSummary): PhoenixSessionSummary {
     ...(changes?.files ? { changes: { files: changes.files, added: changes.additions ?? 0, removed: changes.deletions ?? 0 } } : {}),
     ...(project?.displayName ? { project: project.displayName } : {}),
     ...(workingDirectories?.length === 1 ? { workspace: String(workingDirectories[0]) } : {}),
+    ...(modifiedAt ? { modifiedAt } : {}),
   }
 }
 

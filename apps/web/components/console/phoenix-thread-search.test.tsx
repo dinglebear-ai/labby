@@ -23,9 +23,9 @@ test('title search is local, topic search is explicit, results use existing thre
   } as unknown as PhoenixHost
   const threads = [
     { session_id: 'ahp-session:/1', title: 'Test the app' },
-    { session_id: 'ahp-session:/2', title: 'Chat 2' },
+    { session_id: 'ahp-session:/2', title: 'Chat 2', model: 'codex', modifiedAt: '2027-01-01T12:00:00Z' },
   ] as PhoenixSessionSummary[]
-  await act(async () => root.render(<PhoenixThreadSearch host={host} workspace="/fixture/repo" threads={threads} empty="No chats" renderThread={thread => <p key={thread.session_id}>{thread.title}</p>}/>))
+  await act(async () => root.render(<PhoenixThreadSearch host={host} workspace="/fixture/repo" threads={threads} empty="No chats" renderThread={(thread, detail) => <p key={thread.session_id}>{thread.title} {detail}</p>}/>))
   const button = (text: string) => [...div.querySelectorAll('button')].find(b => b.textContent === text)!
   const type = (value: string) => act(async () => {
     const input = div.querySelector<HTMLInputElement>('input:not([type=checkbox])')!
@@ -45,7 +45,22 @@ test('title search is local, topic search is explicit, results use existing thre
   assert.deepEqual(calls, [['/fixture/repo', 'GPUI loadout', endpoint, 0]])
   assert.match(div.textContent!, /Chat 2/)
   assert.match(div.textContent!, /Ranked 1 of 18/)
-  assert.equal(button('Search older chats').disabled, true)
+  assert.match(div.textContent!, /Codex/)
+  assert.match(div.textContent!, /2027/)
+  assert.doesNotMatch(div.textContent!, /Embedding endpoint/)
+  assert.equal(div.querySelector('input[type=checkbox]'), null)
+  await act(async () => button('Search older chats').click())
+  assert.match(div.textContent!, /embed\.example\.invalid/)
+  assert.equal(button('Search this older page').disabled, true)
+  assert.equal(calls.length, 1)
+  await act(async () => div.querySelector<HTMLInputElement>('input[type=checkbox]')!.click())
+  await act(async () => button('Search this older page').click())
+  assert.deepEqual(calls[1], ['/fixture/repo', 'GPUI loadout', endpoint, 16])
+  assert.doesNotMatch(div.textContent!, /Embedding endpoint/)
+  await act(async () => button('Edit search').click())
+  assert.equal(button('Search topics').disabled, true)
+  assert.match(div.textContent!, /embed\.example\.invalid/)
+
   await act(async () => root.unmount())
   div.remove()
 })
