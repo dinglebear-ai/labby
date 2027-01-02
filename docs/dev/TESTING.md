@@ -181,7 +181,7 @@ targets `snippet_fixture_runtime`, `snippet_harness`,
 CI-safe process-boundary checks, not proof of live schema compatibility or
 upstream health. See [Snippet development and testing](SNIPPET_TESTING.md).
 
-### Tests that need an operator's setup
+### Tests that need your own setup
 
 A test that CI cannot run says so: it carries `#[ignore = "reason"]`, shows as
 ignored in every report, and fails, not passes, when it is run without what it
