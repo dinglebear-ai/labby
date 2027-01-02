@@ -2749,7 +2749,7 @@ with `flowControl`.
   start a session and is sent to the adapter in that session's `session/new`
   request (`_meta.claudeCode.options.env`). A Claude account's `token` may be
   an `op://vault/item/field` reference instead of the token; Labby reads it
-  once with the [1Password CLI](../runtime/ENV.md#1password-references) and
+  once with the [1Password CLI](../runtime/ENV.md#keys-from-1password) and
   seals the value. Codex keeps its own `auth.json` in each account's
   `CODEX_HOME`, so Labby holds no Codex token. Tokens never appear in configuration, the action log or errors, and
   Labby redacts known secret shapes in adapter output (stderr, other
