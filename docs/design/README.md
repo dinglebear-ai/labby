@@ -6,7 +6,7 @@ These documents describe design contracts that are implemented by, or intentiona
 
 - [design-system-contract.md](./design-system-contract.md) — Aurora web UI tokens, component patterns, accessibility, and layout rules.
 - [component-development.md](./component-development.md) — workflow for building and reviewing Labby UI components.
-- [CLI_DESIGN_SYSTEM.md](./CLI_DESIGN_SYSTEM.md) — current human-readable CLI design contract. The implementation lives in `crates/labby/src/output/` and `crates/labby/src/cli/style.rs`.
+- [CLI_DESIGN_SYSTEM.md](./CLI_DESIGN_SYSTEM.md) — current human-readable CLI design contract. The implementation lives in `crates/labby-output/src/` and `crates/labby/src/cli/style.rs`.
 - [CLAUDE_CODE_AURORA_THEME.md](./CLAUDE_CODE_AURORA_THEME.md) — Aurora theme mapping for Claude Code.
 - [SERIALIZATION.md](./SERIALIZATION.md) — serialization and output-boundary contract across product surfaces.
 - [GOOGLE_CREDENTIAL_BROKER.md](./GOOGLE_CREDENTIAL_BROKER.md) — current Google credential ownership and broker design.

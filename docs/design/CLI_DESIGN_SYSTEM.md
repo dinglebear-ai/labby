@@ -22,7 +22,7 @@ Related documents:
 
 - [CLI](../surfaces/CLI.md)
 - [SERIALIZATION](./SERIALIZATION.md)
-- Implementation: `crates/labby/src/output/` and `crates/labby/src/cli/style.rs`
+- Implementation: `crates/labby-output/src/` and `crates/labby/src/cli/style.rs`
 - [Labby Design System Contract](./design-system-contract.md)
 
 ## Product Direction

@@ -70,7 +70,7 @@ pub mod oauth;
 pub mod observability;
 #[cfg(feature = "gateway")]
 pub(crate) mod openapi_registration;
-pub mod output;
+pub use labby_output as output;
 #[cfg(feature = "skills")]
 pub(crate) mod plugin_layout;
 #[cfg(feature = "skills")]

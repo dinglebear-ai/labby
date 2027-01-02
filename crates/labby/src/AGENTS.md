@@ -24,7 +24,7 @@ Gateway semantics belong in `labby-gateway`; Code Mode runtime in `labby-codemod
 - `cli/`: clap parsing and human/JSON presentation adapters
 - `mcp/`: MCP transport/protocol adaptation, resources, apps, elicitation
 - `api/`: axum routing/middleware and HTTP mapping
-- `output/`: shared human CLI rendering
+- `output` (the `labby-output` crate, re-exported): shared human CLI rendering
 - `config.rs`: product config/env loading
 - `registry.rs` / `catalog.rs`: shared product discovery
 

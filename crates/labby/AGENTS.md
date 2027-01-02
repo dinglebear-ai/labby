@@ -19,7 +19,7 @@ Retired ACP/Marketplace/Agent Artifact Manager/Fleet/Deploy surfaces are deleted
 - `src/cli/` — clap adapters
 - `src/mcp/` — MCP protocol adapters/resources/apps
 - `src/api/` — axum HTTP adapters and middleware
-- `src/output/` + `src/cli/style.rs` — Aurora human CLI renderer and clap styling
+- `../labby-output/src/` + `src/cli/style.rs` — Aurora human CLI renderer and clap styling
 - `src/config.rs` — product configuration loading
 - `src/registry.rs` — product service registration
 
@@ -43,7 +43,7 @@ See nested instructions in `src/AGENTS.md`, `src/cli/AGENTS.md`, `src/mcp/AGENTS
 
 ## Output
 
-Human CLI output is implemented by the Aurora renderer under `src/output/`; JSON output is compact, unstyled machine data. Do not add command-local color palettes or ad hoc table systems.
+Human CLI output is implemented by the Aurora renderer in the `labby-output` crate; JSON output is compact, unstyled machine data. Do not add command-local color palettes or ad hoc table systems.
 
 ## Verification
 
