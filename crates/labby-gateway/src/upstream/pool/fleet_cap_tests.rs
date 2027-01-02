@@ -140,6 +140,45 @@ async fn configured_tool_limit_applies_to_each_upstream_independently() {
 }
 
 #[tokio::test]
+async fn a_small_external_limit_preserves_built_in_peers_and_fleet_routes() {
+    if crate::upstream::test_isolation::run(
+        "upstream::pool::fleet_cap_tests::a_small_external_limit_preserves_built_in_peers_and_fleet_routes",
+        &[],
+    ).await {
+        return;
+    }
+    super::helpers::install_upstream_tool_limit_default(Some(1));
+    let pool = UpstreamPool::new();
+    let builtin = super::helpers::in_process_upstream_name("fixture");
+    for (name, names) in [
+        (builtin.as_str(), vec!["router", "atomic_a", "atomic_b"]),
+        ("external", vec!["read"]),
+    ] {
+        let upstream: Arc<str> = Arc::from(name);
+        let tools = test_upstream_tools(&upstream, &names);
+        pool.catalog_write()
+            .await
+            .insert(name.to_string(), healthy_in_process_entry(upstream, tools));
+    }
+    let tools = pool.healthy_tools().await;
+    assert_eq!(
+        count_of(
+            tools.iter().map(|tool| tool.upstream_name.to_string()),
+            &builtin
+        ),
+        3
+    );
+    assert_eq!(
+        pool.healthy_tool_names_for_upstream(&builtin).await.len(),
+        3
+    );
+    assert_eq!(
+        pool.published_tool_catalog().await.unwrap().routes().len(),
+        4
+    );
+}
+
+#[tokio::test]
 async fn a_full_server_leaves_the_resources_of_others_listed() {
     let pool = big_and_small(MAX_UPSTREAM_RESOURCES).await;
 

@@ -15,7 +15,7 @@ use super::super::types::UpstreamCapability;
 use super::UpstreamPool;
 use super::catalog_freshness::{PageFreshness, UpstreamListing};
 use super::catalog_pagination;
-use super::helpers::upstream_tool_limit;
+use super::helpers::tool_limit_for_upstream;
 use super::helpers::{DISCOVERY_TIMEOUT, bare_upstream_resource_uri};
 
 const NOTIFICATION_EVENT_CAPACITY: usize = 1024;
@@ -175,7 +175,7 @@ impl UpstreamPool {
         let tools = match catalog_pagination::list_tools_noting(
             &observed.peer,
             DISCOVERY_TIMEOUT,
-            upstream_tool_limit(),
+            tool_limit_for_upstream(upstream),
             &freshness,
         )
         .await

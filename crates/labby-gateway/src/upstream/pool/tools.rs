@@ -22,7 +22,8 @@ use super::entries::{
     resolve_request_exposure_policy, resolve_request_resource_exposure_policy, resource_exposed,
 };
 use super::helpers::{
-    SUBJECT_CONN_IDLE_TTL, UpstreamCachedSummary, max_response_bytes, upstream_tool_limit,
+    SUBJECT_CONN_IDLE_TTL, UpstreamCachedSummary, max_response_bytes, tool_limit_for_upstream,
+    upstream_tool_limit,
 };
 use super::{a2ui, native_ui};
 
@@ -226,8 +227,8 @@ impl UpstreamPool {
     ) -> Vec<T> {
         let catalog = self.catalog.read().await;
         let mut candidates = Vec::new();
-        let limit = upstream_tool_limit();
         for (name, entry) in catalog.iter() {
+            let limit = tool_limit_for_upstream(name);
             if !upstream_allowed(allowed, name) || !entry.tool_health.is_routable() {
                 continue;
             }
@@ -1495,7 +1496,7 @@ impl UpstreamPool {
             return Vec::new();
         };
         let mut names = Vec::new();
-        let limit = upstream_tool_limit();
+        let limit = tool_limit_for_upstream(upstream);
         for name in entry.tools.values().filter_map(|tool| {
             entry
                 .exposure_policy

@@ -345,6 +345,16 @@ pub fn upstream_tool_limit() -> usize {
         .unwrap_or(labby_runtime::gateway_config::DEFAULT_UPSTREAM_TOOL_LIMIT)
 }
 
+/// The operator limit applies only to configured external upstreams. The
+/// reserved built-in peers retain the previous default cap.
+pub(super) fn tool_limit_for_upstream(name: &str) -> usize {
+    if name.starts_with(labby_runtime::gateway_config::IN_PROCESS_UPSTREAM_PREFIX) {
+        labby_runtime::gateway_config::DEFAULT_UPSTREAM_TOOL_LIMIT
+    } else {
+        upstream_tool_limit()
+    }
+}
+
 /// Return the max upstream response size.
 ///
 /// Priority: `LABBY_UPSTREAM_MAX_RESPONSE_BYTES` env var > `config.toml`

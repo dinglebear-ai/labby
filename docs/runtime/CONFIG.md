@@ -239,7 +239,8 @@ saved `.env` still reloads. Deleting the file while Labby runs applies nothing, 
 ### Large upstream tool catalogs
 
 `[gateway].upstream_max_tools` defaults to 2048 tools per upstream,
-with accepted values from 1 to 4096. Set it in `config.toml`:
+with accepted values from 1 to 4096 for configured external upstreams.
+Labby’s compiled-in service peers retain their default limit of 2048. Set it in `config.toml`:
 
 ```toml
 [gateway]
