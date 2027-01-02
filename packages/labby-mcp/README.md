@@ -385,7 +385,7 @@ An agent runs it in Code Mode with:
 { "code": "async () => codemode.run(\"hello-snippet\", {})" }
 ```
 
-Each person has their own snippets, kept in `$LABBY_HOME` on the Labby you saved them to. The [snippet guide](docs/snippets/README.md) shows how to write and test them.
+Everyone who uses the same Labby shares its snippets. They are kept in `$LABBY_HOME` there. The [snippet guide](docs/snippets/README.md) shows how to write and test them.
 
 ### See what is wrong
 

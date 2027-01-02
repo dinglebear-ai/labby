@@ -1,293 +1,117 @@
 ---
-title: "Snippets Service"
+title: "How snippets work"
 created: "2026-08-18"
-updated: "2026-12-20"
+updated: "2027-01-02"
 ---
 
-# Snippets Service
+# How snippets work
 
-The `snippets` service is Labby's surface for reusable Code Mode workflows. The execution engine lives in `labby-codemode`; this service owns product registration, storage/discovery adapters, validation, execution, testing, promotion, and removal semantics.
+Snippets are small saved scripts that use your MCP tools. To write your first one, read [Write snippets](../snippets/README.md). This page has the rules: who may do what, how two people edit without getting in each other's way, what Labby remembers about a run, and how tests work.
 
-The generated [action catalog](../generated/action-catalog.md) is authoritative for exact parameters, scopes, and destructive classification.
+They are kept by the `snippets` service, and run in Code Mode. The [action list](../generated/action-catalog.md) has the exact fields.
 
-## Read-Only Discovery
+## Who may do what
 
-`snippets.list`, `help`, and `schema` are discovery operations. Built-in snippets are loaded from the checked-in snippet directory and user snippets are resolved from the Labby home. `snippets.list` returns `snippets` and bounded per-file `diagnostics`, both with `agent_access` (agents get neither for a snippet that is turned off); invalid user files continue to block the corresponding built-in because execution never silently falls back. The UI shows only effective entries with override provenance. Listing caches validation and metadata by content digest, and detects edits by reading the current bytes. The LRU cache retains at most 128 entries and 8 MiB of charged metadata; entries above 2 MiB are not cached. Charges include keys, strings, collections, JSON and errors. A file that Labby lacks permission to read is left out until its mode or owner changes. When reading or checking a file fails for another reason, the Code Mode catalog is not cached, so the next search tries again, and a warning names the file and the reason. See [performance measurements](../dev/SNIPPET_PERFORMANCE.md) for the reproducible listing and batch benchmark.
+| You want to | You need |
+| --- | --- |
+| Check a snippet's code (`snippets.validate`) | Nothing special |
+| Run, test or make one (`snippets.exec`, `.test`, `.create`) | To be allowed to use Code Mode: the `lab` scope, or the computer Labby runs on. Read-only access isn't enough |
+| Replace a snippet (`force: true`), or use the name of a built-in one (`shadow_builtin: true`) | `lab:admin`, because all people of a Labby share the same snippets |
+| Remove one, keep a script that ran, or turn one off (`.remove`, `.promote`, `.set_agent_access`) | `lab:admin` |
+| Read code and records (`.get`, `.preview`, `.replay`, `.receipt`, `.history`, `.artifact`, `.fixture`), or run with `expected_preview_fingerprint` | `lab:admin` |
+| See in `snippets.list` what people wrote | `lab:admin`. Others see only the built-in ones |
 
-## Tool Declaration Scope
+These rules are the same on the web API (`/v1/snippets`, `/v1/palette/execute`), over MCP and in Code Mode. Commands that work on this computer's own snippets, and MCP over stdio, count as its owner. Commands for another Labby count as the sign-in they send.
 
-Markdown frontmatter may include `tools` as a JSON string array or an indented
-list of exact `<upstream>::<tool>` identifiers. Storage and Code Mode discovery
-preserve omission separately from an explicit empty array. Declarations are
-bounded to 128 unique identifiers of at most 1,024 bytes each; reserved local
-capabilities, malformed identifiers, and duplicate declaration keys are rejected.
+**A snippet can't do more than you.** Every call in it runs as you, with your rights and the limits of the address you use. Its `tools` can only make that smaller.
 
-For native live saved-snippet execution (`snippets.exec` / `snippets.test` with
-`live: true`), Labby intersects a declaration with the caller's existing Code Mode policy before
-building the catalog. The declaration can narrow authority but never grant it:
-omission keeps the legacy caller scope, `[]` denies all upstream tools, and a
-nonempty list exposes only those exact dependencies. This also keeps one-shot
-snippet runs from cold-probing unrelated gateway upstreams.
+Making, keeping and removing a snippet count as actions that can destroy something, because others may run the code later by its name.
 
-Offline fixture tests have no live authority. When a snippet declares tools,
-every fixture rule must also name a tool in that declaration.
+Over MCP, the tool is `snippets`, or `labby::snippets` in Code Mode where that offers [Labby's own tools](../dev/CODE_MODE.md). Ask it for `help` and `schema`. So an agent can do what the commands do, without a terminal.
 
-Nested `codemode.run()` inherits the already-established execution scope. Trusted
-local saved snippets may compose inside that declared scope; route-scoped callers
-still cannot use nested snippet resolution to widen their authority.
+## Built-in snippets and yours
 
-## Turning A Snippet Off
+Labby carries a few snippets and their tests inside. You can't change those. Yours are in `$LABBY_HOME/snippets`. To use the name of a built-in one, you have to say so with `shadow_builtin: true`, or `labby snippet add --shadow-builtin`. Otherwise you get `confirmation_required`.
 
-`snippets.set_agent_access` (`name`, `allowed`; `lab:admin`) turns one snippet on
-or off for agents, and `labby snippet enable|disable NAME` does the same from the
-CLI. Every snippet starts on. `snippets.list` gives the state as `agent_access`.
+If your file with a built-in's name is broken, the name doesn't work. Labby never runs the built-in one in its place. `snippets.list` shows such problems in `diagnostics`, and the web page shows which of the two counts.
 
-While a snippet is off, it does not exist for MCP callers: `snippets.list` leaves
-it out, and every action that takes its name answers `not_found`. Code Mode does
-not find it, and `codemode.run()` cannot run it, whoever started the run. The HTTP
-API and the CLI are the owner's surfaces, so they still show it, run it and switch
-it. An MCP caller can turn off a snippet that is on, but cannot find one that is
-off to turn it on. This is a filter by surface, not by credential.
+If Labby isn't allowed to read a file, the snippet is left out until that changes. If reading or checking fails for another reason, the log names the file and why, and Labby tries again at the next search. Until you fix or remove the file, `codemode.search` is slower.
 
-The switch belongs to the name. It covers a built-in and the user snippet that
-replaces it, and an edit keeps it. Removing a user snippet forgets the switch,
-unless a built-in or a second file of that name is left. The names that are off are kept in
-`$LABBY_HOME/snippets/.switched-off.json`. If that file is damaged, every snippet
-is off for agents until it is repaired or deleted. A Labby version from before
-this switch ignores the file and serves every snippet.
+## Say which tools a snippet uses
 
-## Who May Run And Create Snippets
+`tools` in the header is a list of exact names, `<upstream>::<tool>`:
 
-Any caller that may run Code Mode (the `lab` scope, or the local CLI/stdio
-owner) may run, create, and test snippets. Any caller may validate snippet
-source, because validation has no side effects. The JavaScript is parsed in a
-separate runner process, so a snippet that crashes the engine fails its own check
-and nothing else. Four checks run at once. One that cannot start within 10
-seconds fails, with `rate_limited` when others are in its way. A snippet that
-then takes longer than 10 seconds to check is reported as invalid. A listing
-waits once for all its snippets and leaves out any it could not read or check in
-time; the next listing or search tries those again, but one whose check took too
-long only after 5 minutes. While one of them cannot be read or checked,
-`codemode.search` rebuilds its catalog each time, which is slower: fix or remove
-the file.
-These actions (`snippets.exec`, `snippets.create`, `snippets.validate`, and
-`snippets.test`) do not need `lab:admin`. A read-only caller cannot create a snippet.
-These rules also apply through `/v1/snippets`, `/v1/palette/execute`, the MCP
-`snippets` router and Code Mode. The CLI on the server's own store and stdio
-MCP act as the local owner. A remote CLI uses the authority of the credential
-it sends.
+- **Without it**, the snippet can use all that you can. Labby then has to look at all your servers.
+- **With `[]`**, it can use no tools of your servers.
+- **With names**, it can use exactly those, if you may use them too. Your other servers aren't woken.
 
-A snippet grants nothing the caller does not already have. Every `callTool()`
-call in a snippet runs with the caller's own identity, capabilities, and route
-scope. A snippet's `tools` declaration can only narrow that scope. A tool that
-the caller cannot call directly fails inside the snippet in the same way.
+It can have up to 128 different names of up to 1,024 bytes each. Names of Labby's own parts, broken names and a second `tools` are refused.
 
-These actions still require `lab:admin`:
+A snippet that runs another one with `codemode.run()` passes on its own limits. At an address with limits, that can't get around them.
 
-- Replacing an existing user snippet (`force: true`) or shadowing a built-in
-  (`shadow_builtin: true`) through `snippets.create`. A non-admin can create
-  only new names. User snippets share one store, so this rule keeps one person
-  from replacing another person's snippet.
-- `snippets.remove`, `snippets.promote` and `snippets.set_agent_access`.
-- Reading snippet bodies and owner records: `snippets.get`, `snippets.preview`,
-  `snippets.replay`, `snippets.receipt`, `snippets.history`,
-  `snippets.artifact`, and `snippets.fixture`. A guarded
-  `snippets.exec` with `expected_preview_fingerprint` also requires admin,
-  because its fingerprint comes from a preview.
-- `snippets.list` shows user snippets only to admins. Other callers see the
-  built-in snippets.
+## Turn one off
 
-Built-in snippets are read-only. Creation, promotion, and removal are
-destructive actions: a create installs code that later runs by name, and with
-`force` it overwrites a user snippet. The generated catalog lists the scope
-each action requires.
+`labby snippet disable NAME` turns a snippet off for agents, and `labby snippet enable NAME` turns it on again. Over the web API it is `snippets.set_agent_access` with `name` and `allowed`. All start on, and `snippets.list` shows it as `agent_access`.
 
-Where Code Mode serves the `labby` namespace (see
-[Code Mode](../dev/CODE_MODE.md)), the native `snippets` router is the Code Mode
-`labby::snippets` tool; elsewhere the router stays on `tools/list`, and direct
-calls keep working everywhere. Use its `help` and `schema` actions
-to discover the shared operation catalog, then call the selected action with
-`action` and `params`. This exposes the CLI's snippet operations without a
-local shell or SSH connection. Calls preserve the original caller and route
-authority on both paths.
+- For agents, a snippet that is off doesn't exist. They don't find it, every action with its name gives `not_found`, and no script can run it.
+- You still see it and run it with the commands and the web page. An agent can turn one off, but not on again.
+- This depends on how you get in, and not on who you are.
+- It goes by the name. It holds for a built-in one and for yours with the same name, and stays when you edit it. Removing your snippet forgets it, unless there is another with that name.
 
-The binary includes the shipped snippets and their JSON fixtures. User snippets continue to load from the configured Labby home. Built-in snippets are read-only through the user-snippet mutation surface. Explicit shadowing is required before a created or promoted user snippet may replace a built-in name: `snippets.create` and `snippets.promote` refuse a built-in name with `confirmation_required` unless `shadow_builtin: true` is passed (`labby snippet add --shadow-builtin` on the CLI).
+The names are in `$LABBY_HOME/snippets/.switched-off.json`. **If that file is damaged, all snippets are off for agents** until you repair or delete it. An older Labby doesn't know the file and offers them all.
 
-## Selected-Daemon CLI Execution
+## Inputs, and two people editing
 
-A configured Labby server (`--server`, `--context`, a selected context, or
-`LABBY_SERVER_URL`) owns the snippet store. Every `labby snippet` command then
-works on that server: `list`, `get`, `add`, `validate`, `remove`, `run`, `test`
-and `fixture`. The commands neither read nor change this machine's snippets, and
-the confirmation question, the dry-run preview and the result name the server
-(`server` in JSON output).
+If a snippet declares its inputs, unknown names and wrong kinds are refused. `null` works only with `nullable: true`. Something you have to give has to be there, or have a default. What you leave out and has no default is `null` in the script.
 
-With no configured server the commands use the local store. If a Labby daemon
-runs on this machine, `labby snippet run` (and `test --live`) then executes there
-but keeps selecting source from the CLI's local snippet store. It sends that source to native `snippets.exec` with
-an optional `body`, rather than using generic `codemode`. `source_format` is
-`markdown` by default or `javascript` for legacy bare `.js` files; frontmatter
-declarations remain authoritative in either format. The daemon validates
-source and inputs, intersects its declaration with the authenticated route's
-scope, and runs the ordinary execution/receipt lifecycle. The source is ephemeral:
-it never creates or replaces a daemon-side snippet. An explicit empty tool list
-remains deny-all. A saved-source `expected_preview_fingerprint` cannot accompany
-an inline body because that preview describes the daemon's saved bytes.
-Before execution, the CLI checks the authenticated daemon's action schema for
-inline source support; older daemons fail closed instead of running their own
-same-named snippet after ignoring unfamiliar source fields.
+When you open a snippet you get its `content_digest`, a SHA-256 of the exact file. Send it back as `expected_digest` with `force: true`. If someone changed the file meanwhile, you get `conflict`, and have to load it again. The web page does this for you.
 
-These receipts record the receiving MCP surface. History and receipt lookup use
-that route and authenticated caller. Receipts retain digests rather than source;
-server-side replay still requires the current named snippet to exist on the
-daemon. A local-only source must be supplied again by an explicit CLI run.
-Selecting `--team-id` does not silently retarget a root MCP endpoint; the existing
-Team-bound endpoint requirement still applies.
+Only one change is written at a time. If another takes longer than 1.5 seconds, you get `conflict` with `existing_id: snippet-write-lock` and `side_effects: none_expected`, and can try again. A file is always written completely or not at all.
 
-## Inputs And Concurrent Edits
+## On which Labby do the commands work?
 
-Declared inputs reject unknown keys and enforce their types. Explicit `null`
-requires `nullable: true`, including on required inputs. Omitted optional inputs
-without defaults retain the existing null sentinel. Required nullable inputs
-still must be supplied or have a default.
+If you chose a Labby, with `--server`, `--context`, a saved context or `LABBY_SERVER_URL`, all `labby snippet` commands work there: `list`, `get`, `add`, `validate`, `remove`, `run`, `test` and `fixture`. They don't read or change the snippets on your computer. Questions, previews and results name the server (`server` in JSON).
 
-Resolved source and list metadata include `content_digest`, the SHA-256 hex digest
-of exact source bytes. An edit through `snippets.create` may supply
-`expected_digest` alongside `force: true`; the write fails with `conflict` when
-that digest no longer matches the current user file. The UI captures the digest
-when opening the editor. Cross-process file locks serialize cooperating writers;
-non-overwriting creates also use filesystem no-clobber publication. Atomic writes
-use unique temporary files and preserve the effective legacy `.js` path.
-Lock acquisition waits at most 1.5 seconds. Contention returns `conflict` with
-`existing_id: snippet-write-lock`, `side_effects: none_expected`, and conditional
-retry guidance. A later attempt still rechecks `expected_digest` under the lock;
-stale edits remain a separate conflict requiring reload. The asynchronous dispatch
-surfaces perform publication, removal and promotion on blocking workers so lock
-contention does not monopolize the async executor.
+If you chose none, they use this computer's snippets. If a Labby runs here, `labby snippet run` and `test --live` take the code from your files and run it there. It isn't saved there, and its `tools` count as usual. An older Labby that can't do that refuses, so that it doesn't run another snippet with the same name.
 
-## Execution Receipts
+A few details for programs: the code goes along as `body`, with `source_format` `markdown` or `javascript`. An `expected_preview_fingerprint` can't be used with it, because that belongs to a saved snippet. The record of the run belongs to the address and sign-in it was sent to, and holds a digest of the code, and not the code. `--team-id` alone doesn't switch to a Team's address.
 
-Saved live execution returns an `execution_id` and `receipt_status`:
-`persisted`, `disabled`, or `unavailable`. A telemetry failure does not change the
-execution result and must never cause a mutation to be replayed.
-`snippets.receipt` accepts `execution_id` and requires admin authority plus the
-original owner, route and caller-capability fingerprint. There is no admin
-cross-owner bypass. The verified initiating principal is retained separately from
-a team OAuth credential subject, including when telemetry actor keys are
-unavailable. Native legacy team routes revalidate current credential bindings
-before contextual snippet actions. Receipt reads use the existing Code Mode journal database;
-when journaling is disabled or unavailable, lookup reports `journal_unavailable`.
+## What Labby remembers about a run
 
-Upgrade note: historical team-route receipts keyed to a shared team OAuth
-credential subject may no longer match the initiating principal's receipt owner.
-Those ambiguous records are not automatically reassigned, and lookup has no
-cross-owner fallback. This does not delete the stored records. A fresh explicitly
-requested run creates a new execution; it does not recover the old receipt.
+Each run has an `execution_id` and a `receipt_status`: `persisted` (there is a record), `disabled` or `unavailable`. If the record fails, the run still counts. **Never repeat a run that changes things just because its record is missing.**
 
-Receipts retain exact snippet and merged-input digests, the effective tool scope,
-Labby runtime version/engine, surface, timestamps, status, wall time, final-result
-digest/byte count, and bounded tool-call identities, parameter digests and
-artifact references. New receipts omit tool argument digests when parameter tracing is disabled.
-When enabled, the `trace-sha256:` digest covers the redacted, size-limited trace
-arguments. Historical `sha256:` argument digests remain readable and use a
-different input representation. They contain no raw source, parameters, logs or results.
-The first 32 calls are retained with explicit total and omitted counts; artifact
-references are bounded to 16. Receipts identify output rather than providing a
-full-result replay store. Artifact bytes retain their existing authorization and
-retention lifecycle.
+`snippets.history` lists your runs, and `snippets.receipt` shows one. Only the person who ran it can see it, as an admin and at the same address with the same rights. Another admin can't.
 
-The journal retains at most 1,000 receipts globally and 100 per owner/route,
-with a seven-day lookup window and 64 KiB per receipt. Expired, evicted and
-out-of-scope identities return the same `unknown_execution` error. A `started`
-receipt means completion was not recorded (for example cancellation or an
-interrupted process); it is not evidence that execution is still running.
-Completion persistence and step flushing are independently bounded and
-fail-open. Existing step-journal databases gain an additive, validated receipt
-table without altering existing step rows.
+- **A record has** the digests of the code and inputs, the tools it could use, Labby's version, where it came from, times, how it ended, size and digest of the result, and its first 32 calls and 16 files, with a count of those left out.
+- **It doesn't have** the code, the inputs, the log or the results. Digests of the calls' inputs are kept only if tracing of parameters is on. Those that start with `trace-sha256:` are made after secrets are removed, and older ones with `sha256:` were made differently.
+- **Labby keeps** up to 1,000 records, and 100 for one person and address, for seven days and up to 64 KiB each. What is gone, or not yours, gives `unknown_execution`.
+- **`started`** means that the end wasn't noted, for example because Labby was stopped. It doesn't mean that it still runs.
+- If the journal is off or broken, you get `journal_unavailable`.
+- Some old records of runs at a Team's address belong to the Team's shared sign-in, and can't be shown to one person anymore. They aren't deleted.
 
-`snippets.history` lists receipts in exactly the same authority, with an optional
-snippet `name` filter, `limit` of 1–50 (default 20), and an opaque `cursor`.
-Ordering is descending creation time and execution ID. Cursors are bound to the
-owner, route, capability fingerprint and name filter; they cannot be reused in
-another scope. Disabled recording returns an explicit empty `disabled` state.
-The UI shows persisted history, call failures and timings, supports pagination,
-and refreshes after execution. Authority changes abort and discard prior reads.
+`snippets.history` can filter by `name`, and gives 1 to 50 at a time (20 by default), newest first. Its `cursor` works only for the same question.
 
-`snippets.artifact` reads an exact reference using `execution_id` and `path` after
-authorizing its receipt. It returns bounded base64 bytes and verified metadata;
-downloads are capped at 8 MiB with a five-second read deadline. The kernel rejects
-traversal and symlinks, requires a regular file, and checks its size and SHA-256
-before returning any bytes. Unix reads walk components through directory handles
-with `NOFOLLOW`; other platforms repeat ancestor checks around opening and still
-require exact digest equality. Pruned, changed or inaccessible artifacts return
-`artifact_unavailable`. Older receipts without the broker storage identity remain
-readable as metadata but cannot download files. UI links fetch through this action
-and download blobs rather than exposing filesystem paths or rendering HTML.
+`snippets.artifact` gets a file of a run, by `execution_id` and `path`. It gives up to 8 MiB, within five seconds, and only if size and SHA-256 are still right. If the file is gone or changed, you get `artifact_unavailable`. Very old records can't give files. The web page downloads them, and never shows a path or opens HTML.
 
-The builder uses the visible tool's bounded input schema from the authenticated
-describe endpoint to render typed fields, required controls, enum choices and
-snippet-input selectors. Unsupported or oversized schemas retain the advanced
-JSON editor. All mappings still pass backend tool validation at execution. See
-[snippet UI](../dev/SNIPPET_UI.md) for interaction and verification details.
+## Look before you run, and run again
 
-## Dependency-Aware Builder
+`snippets.preview` shows what a snippet would use without running it: which tools are there, what they say about safety, where each input comes from, and what it can't know. It doesn't try out the code, so it can't tell which way the script will go or what it passes on.
 
-The builder models named steps with separate parameter mappings and optional
-explicit dependencies. A mapping can contain JSON constants, a declared input
-reference (`$input.query`), or another step's output
-(`$steps.lookup.items.0.id`, or `$steps.lookup` for the complete output). Output
-references infer dependencies automatically.
-Independent steps execute in deterministic waves using deferred `codemode.batch`
-jobs. Each step retains its `succeeded`, `failed`, or `skipped` status; a failed
-prerequisite skips its descendants while unrelated branches continue. The
-generated result includes ordered step evidence plus `ok` and `all_ok` flags.
+It gives you a fingerprint. Send that as `expected_preview_fingerprint` with `snippets.exec`, and the run is refused if the code, the inputs, the settings, the tools or your rights have changed since. One of your servers can still change a tool right after that.
 
-Schema suggestions use compatible, unambiguous input/output fields. They remain
-editable and do not invent output fields when a tool lacks an output schema.
-Advanced JSON and JavaScript authoring remain available. Missing references,
-unsafe property paths, duplicate step IDs and dependency cycles are rejected
-before code generation. Runtime output selectors use own-property checks, and
-missing output data fails that step rather than passing an undefined parameter.
+`snippets.replay` runs today's version of a snippet once more. You send the old `execution_id`, the inputs, the fingerprint of a new preview and, in `acknowledged_drift`, everything that has changed or can't be compared. It doesn't go on where an old run stopped, and never runs by itself.
 
-## Execution Preview And Explicit Replay
+## Steps in the web page
 
-`snippets.preview` accepts a snippet `name` or an owner-scoped historical
-`execution_id`, plus fresh caller-supplied `params`. It merges declared input
-defaults and reads bounded, caller-visible tool metadata without evaluating the
-snippet or invoking its tools. It returns tool availability, safety annotations,
-input-key provenance, fingerprints and explicit coverage limits. Arbitrary
-JavaScript branches, dynamic calls and runtime parameter values are unresolved;
-a metadata preview is not a simulation. The builder can additionally show its
-known static mappings, masking sensitive values and marking output references
-that resolve only during execution.
+The editor makes snippets from named steps. Each value can be fixed, an input (`$input.query`), or something from another step (`$steps.lookup.items.0.id`, or all of it with `$steps.lookup`). From that Labby knows which step has to wait. You can also say it yourself.
 
-The preview fingerprint binds source, merged input, effective scope, runtime
-configuration, metadata and caller authority. `snippets.exec` accepts an optional
-`expected_preview_fingerprint`; a stale preview fails before execution. The
-guard and runner use the same prepared source/input snapshot. Tool invocation
-still revalidates current authority and metadata: upstream contracts can change
-after preparation, so the preview does not freeze an external server.
+Steps that don't wait for each other run together. Each ends as `succeeded`, `failed` or `skipped`. If one fails, those that need it are skipped and the others go on. The result has all of them, with `ok` and `all_ok`.
 
-`snippets.replay` starts a new execution of the current snippet. It requires the
-historical `execution_id`, fresh `params`, the current preview fingerprint and
-`acknowledged_drift` matching every changed or unverifiable field. It compares
-snippet, input, effective scope, runtime and tool-schema evidence. Older receipts
-without schema evidence remain readable when their owner, route and capability
-binding still match, and report that comparison as unverifiable. Receipts retain optional bounded schema digests, never raw input
-or tool parameters. Replay neither resumes a journal nor reconstructs historical
-input; it never runs automatically to recover an incomplete receipt.
+The fields come from what the tool says it takes. If that is too large or unknown, there is a JSON field. Labby suggests connections only where they are clear, and refuses steps that are missing, doubled or wait for each other in a circle. If a value isn't there when it runs, that step fails. See [how the snippet editor works](../dev/SNIPPET_UI.md).
 
-## Execution
+## Tests
 
-Snippet code must evaluate to an async arrow function and executes inside the same bounded QuickJS Code Mode runtime used by gateway Code Mode. Live execution resolves tool calls through the gateway catalog. Offline testing uses exact fixture rules without gateway discovery.
-
-## Fixture-First Testing
-
-Testing is offline by default. A named test loads the sibling
-`<name>.test.json` file, or a fixture supplied explicitly. It never falls back to
-live execution when the fixture is missing, invalid, or incomplete. Existing
-scripts that intentionally tested real upstreams must add `--live` (or
-`live: true` through the shared action).
+A test runs the snippet with made-up answers from `<name>.test.json` beside it, or from a file you name. If the file is missing or wrong, the test fails. **It never uses your real servers unless you add `--live`** (`live: true`).
 
 ```bash
 labby snippet validate example --file ./example.md
@@ -297,39 +121,9 @@ labby snippet test --all
 labby snippet test homelab-readonly-pulse --live
 ```
 
-The CLI reports a failing test with a nonzero exit status. With `--json`, its
-stdout remains the structured test report. Bulk tests retain diagnostics and
-metrics without multiplying full result payloads. A bulk run containing a snippet
-that has no fixture or does not load fails rather than silently skipping it. Bulk
-tests run sequentially and are capped at 100 unique snippet names; an empty run
-fails.
+A failed test ends with an exit code other than 0, and `--json` still gives the whole report. `--all` tests up to 100 snippets, one after another. It fails if one has no test or can't be read, or if there are none. Programs use `snippets.test` with `name` or `all: true`, inputs in `params`, and `fixture` or `live: true` for a single one.
 
-The equivalent shared `snippets.test` parameters are a `name` (or `all: true`),
-an optional input object in `params`, and optionally a `fixture` object or
-`live: true`. Omit both to load the selected snippet's adjacent fixture. Inline
-fixtures cannot be combined with `all` or `live`.
-Authorization still comes from the shared action catalog.
-
-### Fixture Contract
-
-`labby snippet fixture <name>` generates an editable fixture draft from the
-selected gateway's visible tool schemas over its authenticated MCP connection without executing tools. The CLI resolves the snippet and generates the fixture locally. `--tool` supplies exact dependencies for legacy snippets; `--check` compares saved contracts with current metadata and exits nonzero on drift. `--schemas`
-uses a saved contract map offline; `--results` supplies synthetic response
-overrides, and `--variant minimal` omits optional fields and extra array items.
-`--output` writes only a complete draft to a new file. The shared
-`snippets.fixture` action returns the draft without saving it. Generated rules
-cover one call per selected tool; authors must edit repetition, branches and
-assertions. See [fixture generation](../dev/SNIPPET_TESTING.md#generating-schema-backed-fixtures).
-
-Generated contracts store SHA-256 fingerprints; offline execution checks saved contract integrity. Optional fixture `schemas` validate successful response rules and actual tool
-arguments against saved contracts. Tests remain offline; unsupported schema
-assertions fail explicitly instead of reporting partial validation as complete.
-
-Fixtures are JSON documents containing ordered exact-tool response rules,
-JSON Pointer equality assertions, optional normalized snapshots, and resource
-budgets. Rule `match` objects compare a subset of top-level parameters; nested
-values compare exactly. Each rule is consumed once unless `times` specifies
-another count. Unknown fixture properties are rejected.
+### The file with made-up answers
 
 ```json
 {
@@ -349,48 +143,52 @@ another count. Unknown fixture properties are rejected.
 }
 ```
 
-A rule can provide `error: {"kind":"network_error","message":"synthetic failure"}`
-instead of a result. Tests fail on unexpected calls, unconsumed rules,
-exceptions, assertion or snapshot mismatches, and budget violations. Catching an
-unexpected tool rejection inside the snippet does not make the test pass. To test
-an intentional failure result, explicitly assert `"/ok": false`.
+- `calls` has one rule for each call. `match` compares some of the inputs: those you name have to be equal. A rule counts once, unless `times` says more.
+- In place of `result`, a rule can have `error: {"kind":"network_error","message":"synthetic failure"}`.
+- `expect` names places in the result (JSON Pointer) and what has to be there.
+- You can also compare the whole result with a stored one. `ignore_paths`, such as `["/summary/elapsedMs"]`, leaves out what changes each time.
+- If the snippet declares `tools`, each rule has to use one of them. Anything unknown in the file is refused.
 
-Snapshots compare the complete result. `ignore_paths` lists JSON Pointers whose
-values are replaced with null on both sides, for example
-`["/summary/elapsedMs"]`. Missing properties remain distinguishable from null.
-Fixtures must be synthetic or separately scrubbed of credentials and personal
-data; there is no automatic live-response recorder in this implementation.
+A test fails on a call without a rule, a rule that wasn't used, an error, a wrong result, or a limit that was broken. Catching the error in the script doesn't help. To test for a failure, expect `"/ok": false`.
 
-### Execution Boundary And Budgets
+**Put nothing real in these files:** no passwords and nothing personal. Labby doesn't record real answers for you.
 
-Mock tests use the production snippet parser, input merger, and isolated
-QuickJS subprocess. They have no gateway host, live tool credentials, local
-providers, or resource access. The supported mock surface is `callTool()`, `codemode.batch()`, explicitly
-fixture-backed `codemode.run()` results and synthetic `writeArtifact()` receipts.
-Fixture `params` supply baseline inputs overridden by caller params. Nested
-response rules test composition, not a child's implementation; child workflows
-need their own fixtures. Artifact rules check exact paths, content types and
-content fragments without writing files. Discovery and generated tool helpers
-remain unavailable. Mock fixtures are not a substitute for checking
-parameters against the current live catalog.
+`labby snippet fixture <name>` writes a first version, from what your tools say they take, and runs none of them. It makes one call for each tool. The branches and the results to expect are up to you.
 
-Defaults are 20,000 milliseconds, 40 calls, and 16,000 raw UTF-8 output bytes.
-Maximum supported values are 30,000 milliseconds, 512 calls, and 16,000 output
-bytes. Fixture documents are capped at 512 KiB. The report records elapsed time,
-call count, raw output bytes, a bytes/4 token estimate, and peak synthetic
-concurrency. Synthetic call timings do not measure real upstream performance.
-The synthetic trace is bounded and explicitly indicates omitted entries.
+| Option | What it does |
+| --- | --- |
+| `--tool` | Names the tools, for a snippet without `tools` |
+| `--check` | Compares a saved file with your tools of today, and fails if they differ |
+| `--schemas` | Uses saved descriptions of the tools, offline |
+| `--results` | Takes your made-up answers |
+| `--variant minimal` | Leaves out what isn't needed |
+| `--output` | Writes to a new file, and only if it is complete |
 
-Live tests require explicit opt-in and retain normal caller and tool-declaration
-scope. Their report records wall time, calls grouped by tool, failed calls,
-raw output bytes, the token estimate, and output shaping/truncation. An execution
-with failed tool calls or a changed/truncated result is not a passing live test.
-Neither mode changes gateway configuration or repairs upstream failures.
+`snippets.fixture` gives the same without saving. With `schemas` in the file, the test also checks inputs and answers against the saved descriptions, which carry a SHA-256. [Testing snippets](../dev/SNIPPET_TESTING.md#generating-schema-backed-fixtures) has more.
 
-## Related Docs
+### What a test can do
 
-- [Snippet development and testing](../dev/SNIPPET_TESTING.md)
+Tests use the real parser and sandbox, without any server, key or file. `callTool()` and `codemode.batch()` work, and `codemode.run()` and `writeArtifact()` with made-up answers. Searching and the short form of calling tools don't. A snippet that another one runs needs its own test.
+
+| Limit | Default | Most |
+| --- | --- | --- |
+| Time | 20,000 ms | 30,000 ms |
+| Calls | 40 | 512 |
+| Size of the result | 16,000 bytes | 16,000 bytes |
+| Size of the file | | 512 KiB |
+
+The report has time, calls, size, a guess at the tokens (bytes divided by 4) and how many calls ran at once. The times say nothing about your real servers.
+
+With `--live`, all your usual limits hold. It fails if a call failed, or if the result had to be changed or cut. It never changes your settings or repairs a server.
+
+### Limits of checking
+
+Four snippets are checked at once, each in a process of its own, so one that crashes harms nothing else. One that can't start within 10 seconds fails, with `rate_limited` if others are in the way. One that takes longer than 10 seconds counts as broken, and is tried again after 5 minutes. Results are remembered by the content of the file, for up to 128 snippets and 8 MiB, and not for files over 2 MiB. See [how fast it is](../dev/SNIPPET_PERFORMANCE.md).
+
+## Read more
+
+- [Test snippets](../dev/SNIPPET_TESTING.md)
 - [Code Mode](../dev/CODE_MODE.md)
-- [Snippet authoring](../snippets/README.md)
+- [Write snippets](../snippets/README.md)
 - [Gateway](./GATEWAY.md)
-- [Service model](../dev/SERVICES.md)
+- [How services work](../dev/SERVICES.md)

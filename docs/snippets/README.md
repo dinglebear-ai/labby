@@ -9,7 +9,7 @@ A snippet is a Markdown or JavaScript file with one async function in it:
 3. Say which calls run at the same time, and which wait for another.
 4. Return the useful parts as JSON.
 
-**To run snippets you need admin access** (`lab:admin`), or to be on the computer that Labby runs on. `codemode_read` isn't enough.
+Whoever may use Code Mode (the `lab` scope) can run, test and write snippets. The read-only tool `codemode_read` can't run them. A snippet can do only what you could do yourself.
 
 ## Try one
 
@@ -164,7 +164,7 @@ async () => {
 
 An agent sees only the snippet's name, what goes in and what comes out. The code stays out of its context, which saves tokens, unless you ask it to read or change the code.
 
-The result has to be something JSON can hold. `snippets.list`, `help` and `schema` only tell you what there is. Everything that shows a snippet's code, runs it or changes it needs `lab:admin`.
+The result has to be something JSON can hold. You need admin access (`lab:admin`) to read a snippet's code, to replace or remove one, and to see in `snippets.list` the ones that people wrote.
 
 ## Check and test it
 
@@ -188,7 +188,7 @@ The built-in snippets have such tests, and our CI runs them (`builtin_snippet_fi
 
 ## Save a script that worked
 
-After a script ran well in Code Mode, you can keep it. Each run you make as an admin has an `execution_id`:
+After a script ran well in Code Mode, you can keep it. You need admin access for that. Each run has an `execution_id`:
 
 ```json
 {
