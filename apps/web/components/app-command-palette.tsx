@@ -496,7 +496,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
     void (async () => {
       try {
         const gateway = await createGateway(input)
-        toast.success(`${gateway.name} added`, { description: 'Probing the upstream…' })
+        toast.success(`${gateway.name} added`, { description: 'Checking the server…' })
         // A closed palette only gets the notice; it no longer owns the page.
         if (pendingAddRef.current !== pendingAdd) return
         closePalette(false)
@@ -687,7 +687,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
           group: 'Go to',
           label: item.label,
           meta: paletteSpaceMeta(space),
-          keywords: [item.tooltip],
+          keywords: [item.id, item.tooltip],
           icon: item.icon,
           run: () => go(item.href),
         })
@@ -700,7 +700,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
           group: 'Go to',
           label: page.label,
           meta: 'Settings',
-          keywords: [page.sub],
+          keywords: [page.sub, ...(page.keywords ?? [])],
           icon: page.icon ?? Settings,
           run: () => go(page.href),
         })
@@ -910,7 +910,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
                   {/* Issue 4: surface catalog fetch error instead of silently showing empty list */}
                   {catalogError && !catalogLoading && actionsInScope ? (
                     <div className="pal-empty" style={{ color: 'var(--aurora-error)' }}>
-                      Failed to load actions — check server connection
+                      The actions could not be loaded. Check the connection to Labby
                     </div>
                   ) : null}
 
@@ -934,7 +934,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
               <div className="pal-foot pal-keys" data-palette-foot>
                 <span><kbd>↑↓</kbd>Move</span>
                 <span><kbd>↵</kbd>Open</span>
-                <span><kbd>⌘↵</kbd>Inspect</span>
+                <span><kbd>⌘↵</kbd>View details</span>
                 <span><kbd>&gt;</kbd>Actions</span>
                 {catalogSummary ? <span className="pal-keys-count">{catalogSummary}</span> : null}
               </div>
@@ -954,7 +954,7 @@ export function AppCommandPalette({ initialOpen = false }: AppCommandPaletteProp
       description={
         confirmation?.action.action === 'gateway.remove'
           ? removeGatewayDescription(confirmation.phrase, confirmGateway?.config.imported_from?.client)
-          : `${confirmation?.action.description ?? ''}. Labby marks this action destructive.`
+          : `${confirmation?.action.description ?? ''}. This can delete or overwrite things.`
       }
       confirmLabel={confirmation?.action.action === 'gateway.remove' ? REMOVE_GATEWAY_CONFIRM_LABEL : 'Run action'}
       confirmPhrase={confirmation?.phrase}
@@ -1053,7 +1053,7 @@ function PaletteListRow({
           <span className="pal-chip" data-tone="muted"><Icon size={12} /></span>
         ) : null}
         <span className={row.mono ? 'pal-label pal-mono' : 'pal-label'}>{row.label}</span>
-        {row.danger ? <span className="pal-danger-badge">Destructive</span> : null}
+        {row.danger ? <span className="pal-danger-badge">Can delete or overwrite</span> : null}
         <span className="pal-grow" />
         {gateway ? (
           <span className="inline-flex flex-shrink-0 items-center gap-[3px]">
@@ -1072,8 +1072,8 @@ function PaletteListRow({
               type="button"
               className="pal-rowbtn"
               data-hoverreveal="1"
-              aria-label={enabled ? `Disable ${gateway.name}` : `Enable ${gateway.name}`}
-              title={enabled ? 'Disable server' : 'Enable server'}
+              aria-label={enabled ? `Turn off ${gateway.name}` : `Turn on ${gateway.name}`}
+              title={enabled ? 'Turn off server' : 'Turn on server'}
               disabled={pending}
               onClick={(event) => { stop(event); onTogglePower() }}
             >
@@ -1155,7 +1155,7 @@ function ParamPromptForm({
         </button>
         <span className="pal-chip"><Zap size={12} /></span>
         <span className="pal-act-name">{action.action}</span>
-        {action.destructive ? <span className="pal-danger-badge">Destructive</span> : null}
+        {action.destructive ? <span className="pal-danger-badge">Can delete or overwrite</span> : null}
         <span className="pal-meta">{service} service</span>
       </div>
 
@@ -1185,13 +1185,13 @@ function ParamPromptForm({
               >
                 {showAdvanced
                   ? 'Hide advanced options'
-                  : `Show ${optionalParams.length} optional parameter${optionalParams.length > 1 ? 's' : ''}`}
+                  : `Show ${optionalParams.length} optional input${optionalParams.length > 1 ? 's' : ''}`}
               </button>
             )}
           </>
         )}
 
-        {totalParams === 0 ? <span className="pal-meta">No parameters.</span> : null}
+        {totalParams === 0 ? <span className="pal-meta">It needs nothing.</span> : null}
         {error ? <p role="alert" className="text-[12px] text-aurora-error">{error}</p> : null}
       </div>
 

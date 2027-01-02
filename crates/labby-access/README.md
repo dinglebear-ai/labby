@@ -25,7 +25,7 @@ The behavior is described in [Access](../../docs/services/ACCESS.md) and
 
 ## Tests
 
-The `testkit` feature exposes fixtures to the tests of other crates. Only
+The `testkit` feature offers fixtures to the tests of other crates. Only
 dev-dependencies may turn it on.
 
 ```bash

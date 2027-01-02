@@ -21,12 +21,12 @@ for (const success of [true, false]) test(`first-tool ${success ? 'success' : 'f
   const view = await renderClient(<FirstToolCheck server="server" endpoint="https://example.org/mcp" />)
   try {
     await settle(() => assert.ok(view.container.querySelector('select')))
-    const button = [...view.container.querySelectorAll('button')].find(button => button.textContent?.includes('Run selected tool check'))!
+    const button = [...view.container.querySelectorAll('button')].find(button => button.textContent?.includes('Try this tool'))!
     assert.equal(button.disabled, true); assert.equal(calls, 0)
     await act(async () => (view.container.querySelector('input[type=checkbox]') as HTMLInputElement).click())
     await act(async () => button.click())
     assert.equal(calls, 1)
-    assert.match(view.container.textContent ?? '', success ? /Tool call verified: version/ : /Tool check failed/)
+    assert.match(view.container.textContent ?? '', success ? /It works: version answered/ : /Tool check failed/)
     assert.equal(button.disabled, true)
     if (!success) assert.doesNotMatch(view.container.textContent ?? '', /Tool call verified/)
   } finally { await view.unmount() }
@@ -46,7 +46,7 @@ test('required enum inputs are populated and invalid inputs cannot authorize a c
     await settle(() => assert.ok(view.container.querySelector('[aria-label=timezone]')))
     const select = view.container.querySelector('[aria-label=timezone]') as HTMLSelectElement
     assert.deepEqual([...select.options].map(option => option.value), ['', 'UTC', 'America/New_York'])
-    const button = [...view.container.querySelectorAll('button')].find(button => button.textContent?.includes('Run selected tool check'))!
+    const button = [...view.container.querySelectorAll('button')].find(button => button.textContent?.includes('Try this tool'))!
     await act(async () => (view.container.querySelector('input[type=checkbox]') as HTMLInputElement).click())
     assert.equal(button.disabled, true); assert.equal(calls, 0)
     await act(async () => { select.value = 'UTC'; select.dispatchEvent(new Event('change', { bubbles: true })) })

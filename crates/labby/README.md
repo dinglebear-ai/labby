@@ -1,5 +1,7 @@
 # labby
 
+This crate is the `labby` program itself. It joins all the others together.
+
 `labby` composes the Labby product: the operator CLI, MCP server, HTTP API,
 static web serving, configuration, installation lifecycle, and shared product
 operations. This crate builds the `labby` binary and a library used by that
@@ -7,14 +9,14 @@ binary, integration tests, and product composition code.
 
 Start here when changing how a caller reaches a Labby operation. For upstream transport
 and gateway state, use [labby-gateway](../labby-gateway/README.md). The library's
-public modules expose product wiring rather than a separate host-neutral SDK.
+public modules offer product wiring rather than a separate host-neutral SDK.
 
 Read the [crate instructions](AGENTS.md), nearest nested instructions, and
 [workspace architecture](../../docs/ARCH.md) before changing ownership.
 
 ## Architecture and ownership
 
-CLI, MCP, and HTTP adapters invoke shared dispatch or the owning extracted
+CLI, MCP, and HTTP adapters call shared dispatch or the owning extracted
 runtime. Validation, authorization, destructive classification, retry policy,
 and typed errors belong below the adapters. A surface can have its own
 transport behavior, such as HTTP byte streaming or MCP elicitation.
@@ -109,8 +111,8 @@ installed executable or running service.
 
 ## Configuration and durable state
 
-`LabConfig` in [config.rs](src/config.rs) owns the typed TOML model.
-[InstallationPaths](src/installation.rs) selects one root from an absolute
+`LabConfig` in [config.rs](../labby-core/src/config.rs) owns the typed TOML model.
+[InstallationPaths](../labby-core/src/installation.rs) selects one root from an absolute
 `LABBY_HOME`, otherwise `$HOME/.labby` with `USERPROFILE` as the fallback.
 An invalid explicit root fails rather than selecting another installation.
 
@@ -170,7 +172,7 @@ UI when its assets are available. There is no production Node server.
 daemon; otherwise it can compose a standalone runtime. Explicit `--server`,
 `--context`, or configured remote targets must preserve destination-bound
 credentials and return an error when that authority fails. They do not silently
-execute against local state. See [remote gateway authority](../../docs/design/REMOTE_GATEWAY_TARGET.md)
+run against local state. See [remote gateway authority](../../docs/design/REMOTE_GATEWAY_TARGET.md)
 and [routing regressions](tests/remote_gateway_routing.rs).
 
 Normal service routers accept `action` plus `params`, represented on HTTP by
@@ -179,7 +181,7 @@ metadata. Input semantics are shared; each transport owns its response
 envelope. Use the [generated CLI help](../../docs/generated/cli-help.md),
 [generated catalog index](../../docs/generated/README.md),
 [MCP contract](../../docs/surfaces/MCP.md), and
-[HTTP API contract](../../docs/surfaces/HTTP_API.md) for exact exposed operations.
+[HTTP API contract](../../docs/surfaces/HTTP_API.md) for exact offered operations.
 
 ## Errors, security, and shutdown
 

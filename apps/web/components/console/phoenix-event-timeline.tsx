@@ -203,7 +203,7 @@ function summarize(event: PhoenixEvent): EventView | undefined {
   if (method.includes('error') || itemType.includes('error')) return { kind: 'error', key: 'error', label: 'Error', detail: text }
   if (method.includes('warning') || method.includes('safety')) return { kind: 'warning', key: 'warning', label: method.includes('safety') ? 'Safety check' : 'Warning', detail: text }
   if (method.includes('model/rerouted')) return { kind: 'status', key: 'model:rerouted', label: 'Model rerouted', detail: text }
-  if (method.includes('model/verification')) return { kind: 'status', key: 'model:verification', label: 'Model verification', detail: text }
+  if (method.includes('model/verification')) return { kind: 'status', key: 'model:verification', label: 'Model check', detail: text }
   if (itemType === 'contextcompaction') return { kind: 'status', key: 'context:compaction', label: 'Context compacted', detail: text }
   if (method === 'turn/completed') {
     const turn = record(params.turn)

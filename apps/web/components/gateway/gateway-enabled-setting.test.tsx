@@ -19,10 +19,10 @@ test('detail disable does not mutate until the user confirms', async () => {
   await click(container.querySelector('[role="switch"]'))
   assert.equal(disableCalls, 0)
   assert.equal(enableCalls, 0)
-  assert.match(document.body.textContent ?? '', /Disable server\?/)
+  assert.match(document.body.textContent ?? '', /Turn off server\?/)
 
   const confirm = [...document.querySelectorAll('button')]
-    .find((button) => button.textContent?.trim() === 'Disable server')
+    .find((button) => button.textContent?.trim() === 'Turn off server')
   await click(confirm ?? null)
   assert.equal(disableCalls, 1)
   assert.equal(enableCalls, 0)

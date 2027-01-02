@@ -1,7 +1,7 @@
 ---
 title: "Restart for Settings"
 created: "2027-01-01"
-updated: "2027-01-01"
+updated: "2027-01-02"
 ---
 
 # Restart for changed settings

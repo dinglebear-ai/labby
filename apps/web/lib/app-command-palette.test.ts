@@ -86,23 +86,23 @@ test('a destructive action confirms against its first required parameter', () =>
 test('describeGatewayConnection maps live status to the mock vocabulary', () => {
   assert.deepEqual(
     describeGatewayConnection({ status: { healthy: true, connected: true } }),
-    { label: 'healthy', tone: 'success' },
+    { label: 'connected', tone: 'success' },
   )
   assert.deepEqual(
     describeGatewayConnection({ enabled: false, status: { healthy: true, connected: true } }),
-    { label: 'disabled', tone: 'muted' },
+    { label: 'off', tone: 'muted' },
   )
   assert.deepEqual(
     describeGatewayConnection({
       status: { healthy: false, connected: false, last_error: 'Connection refused' },
     }),
-    { label: 'disconnected', tone: 'error' },
+    { label: 'offline', tone: 'error' },
   )
   assert.deepEqual(
     describeGatewayConnection({
       status: { healthy: false, connected: false, last_error: 'HTTP 401 Unauthorized' },
     }),
-    { label: 'needs auth', tone: 'warn' },
+    { label: 'needs sign-in', tone: 'warn' },
   )
   assert.deepEqual(
     describeGatewayConnection({
@@ -115,7 +115,7 @@ test('describeGatewayConnection maps live status to the mock vocabulary', () => 
     describeGatewayConnection({
       status: { healthy: false, connected: true, catalog_warming: true },
     }),
-    { label: 'discovering', tone: 'info' },
+    { label: 'connected', tone: 'success' },
   )
   assert.deepEqual(
     describeGatewayConnection({

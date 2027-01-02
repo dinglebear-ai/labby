@@ -7,5 +7,5 @@ import McpServerSettingsPage from './page'
 test('MCP settings send users to supported connection flows without legacy editors', () => {
   const markup = renderToStaticMarkup(<McpServerSettingsPage />)
   assert.deepEqual(Array.from(markup.matchAll(/href="([^"]+)"/g), match => match[1]), ['/gateways'])
-  assert.match(markup, /A saved connection does not prove a tool works/)
+  assert.match(markup, /To be sure that a server works, run one of its tools/)
 })

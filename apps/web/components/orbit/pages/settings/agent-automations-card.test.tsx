@@ -29,7 +29,7 @@ test('create a paused schedule and filtered webhook, then retain settings outsid
   }
   const choices = [...document.querySelectorAll('form select option')].map(item => item.textContent)
   assert.ok(choices.includes('happier') && choices.includes('happier-codex'))
-  assert.ok(choices.includes('Host default (claude)'))
+  assert.ok(choices.includes('Standard (claude)'))
   assert.ok(choices.includes('Home') && !choices.includes('Other') && !choices.includes('codex'))
   await click('Add schedule')
   await click('Add webhook')

@@ -167,7 +167,7 @@ pub fn print_dry_run_on(
     }
     let theme = CliTheme::from_context(format.render_context());
     write_line(format_args!("{} {}", theme.warn("[dry-run]"),
-        theme.muted(format!("would dispatch {service} action `{action}`{}; no operation was executed. Redacted parameters: {}", on_server(server), preview["params"]))))?;
+        theme.muted(format!("would run {service} action `{action}`{}; nothing was done. Values, with secrets hidden: {}", on_server(server), preview["params"]))))?;
     Ok(())
 }
 
@@ -283,7 +283,7 @@ where
             );
             return Err(ToolError::Sdk {
                 sdk_kind: "confirmation_required".to_string(),
-                message: format!("Action `{action}`{} was not executed because interactive confirmation is disabled. Review its effects and pass --yes to confirm.", on_server(server)),
+                message: format!("Action `{action}`{} was not run, because there is no terminal to ask you in. Check what it does, then add --yes.", on_server(server)),
             }.into());
         }
         let confirmed = Confirm::new()

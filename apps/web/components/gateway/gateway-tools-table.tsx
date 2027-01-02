@@ -29,7 +29,7 @@ export function GatewayToolsTable({ rows }: { rows: ToolInventoryRow[] }) {
     <>
       {rows.length > renderedRows.length ? (
         <div className={cn(AURORA_MEDIUM_PANEL, 'mb-3 p-3 text-sm text-aurora-text-muted')}>
-          Showing the first {renderedRows.length} of {rows.length} tools. Search or filter to narrow the inventory.
+          Showing the first {renderedRows.length} of {rows.length} tools. Search or filter to see fewer.
         </div>
       ) : null}
       <div className="space-y-3 md:hidden">
@@ -42,7 +42,7 @@ export function GatewayToolsTable({ rows }: { rows: ToolInventoryRow[] }) {
                   variant="outline"
                   className="rounded-full border-aurora-border-strong bg-aurora-control-surface text-[10px] uppercase tracking-[0.16em] text-aurora-text-muted"
                 >
-                  {row.exposed ? 'Exposed' : 'Hidden'}
+                  {row.exposed ? 'Shared' : 'Hidden'}
                 </Badge>
               </div>
               {row.description ? (
@@ -55,7 +55,7 @@ export function GatewayToolsTable({ rows }: { rows: ToolInventoryRow[] }) {
                 <span className="text-sm font-medium text-aurora-text-primary" title={row.gatewayName}>{gatewayDisplayName(row.gatewayName)}</span>
               </div>
               <div className="flex items-center justify-between gap-3">
-                <span className={AURORA_MUTED_LABEL}>Transport</span>
+                <span className={AURORA_MUTED_LABEL}>Connection type</span>
                 <span className="text-sm text-aurora-text-primary">{row.transport.toUpperCase()}</span>
               </div>
             </div>
@@ -90,7 +90,7 @@ export function GatewayToolsTable({ rows }: { rows: ToolInventoryRow[] }) {
                   <span title={row.gatewayName}>{gatewayDisplayName(row.gatewayName)}</span>
                 </TableCell>
                 <TableCell className="px-4 py-4 align-top text-sm text-aurora-text-primary">
-                  {row.exposed ? 'Exposed' : 'Hidden'}
+                  {row.exposed ? 'Shared' : 'Hidden'}
                 </TableCell>
               </TableRow>
             ))}

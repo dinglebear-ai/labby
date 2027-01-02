@@ -49,7 +49,7 @@ export function AgentDetailDrawer({
       onClose={onClose}
       icon={<Icon className="size-5" />}
       title={detail?.label ?? target?.label ?? ''}
-      subtitle={`${kind === 'device' ? 'Device' : kind === 'agent' ? 'Agent' : kind === 'client' ? 'Client' : kind === 'unknown' ? 'Unknown identity' : 'Subject'} activity · ${WINDOW_LABELS[window]}`}
+      subtitle={`${kind === 'device' ? 'Device' : kind === 'agent' ? 'Agent' : kind === 'client' ? 'App' : kind === 'unknown' ? 'Not known who' : 'Signed-in account'} activity · ${WINDOW_LABELS[window]}`}
     >
       {error && !detail ? (
         <ErrorNotice message={getErrorMessage(error, "Couldn't load activity details.")} onRetry={() => mutate()} />
@@ -63,10 +63,10 @@ export function AgentDetailDrawer({
         <>
           <p className="break-all text-xs text-aurora-text-muted">
             {target?.kind === 'client'
-              ? `Self-reported MCP metadata: ${target.filter.client_name} ${target.filter.client_version} · actor ${target.filter.actor}`
+              ? `What the app says about itself: ${target.filter.client_name} ${target.filter.client_version} · actor ${target.filter.actor}`
               : target?.kind === 'agent'
                 ? `Exact Agent ID: ${target.filter.agent_id} · actor ${target.filter.actor}`
-                : `Recorded identity: ${detail.id}`}
+                : `Seen as: ${detail.id}`}
           </p>
           <DrawerStatGrid
             items={[
@@ -90,7 +90,7 @@ export function AgentDetailDrawer({
 
           <DrawerSection title="Targets used">
             {detail.tools_used.length === 0 ? (
-              <p className="text-sm text-aurora-text-muted">No upstream targets in this window.</p>
+              <p className="text-sm text-aurora-text-muted">No servers were called in this time.</p>
             ) : (
               <div className="flex flex-col">
                 {detail.tools_used.slice(0, 8).map((tool) => (

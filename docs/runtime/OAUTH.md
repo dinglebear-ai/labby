@@ -1,191 +1,120 @@
 ---
-title: "HTTP Auth Modes"
+title: "How people and apps sign in to Labby"
 created: "2026-07-30"
-updated: "2026-12-29"
+updated: "2027-01-02"
 ---
 
-# HTTP Auth Modes
+# How people and apps sign in to Labby
 
-Labby supports two HTTP auth modes:
+Labby needs to know who is asking before it lets anyone use your tools over the network. You have two choices, and you can have both:
 
-- `LABBY_AUTH_MODE=bearer`
-  Preserve the existing static bearer-token flow with `LABBY_MCP_HTTP_TOKEN`.
-- `LABBY_AUTH_MODE=oauth`
-  Run Labby's authorization server with exactly one inbound human identity
-  provider: Google (stable), Authelia OpenID Connect (open beta), Linear (explicit configuration),
-  [Verified team MCP](#verified-team-mcp-login) (explicit configuration), or any other
-  [OpenID Connect login](#openid-connect-login) (explicit configuration). Labby
-  issues its own JWT access tokens and exposes JWKS plus RFC 9728 metadata.
+- **One token** (`LABBY_AUTH_MODE=bearer`). Everyone who has `LABBY_MCP_HTTP_TOKEN` gets in as an admin. Some actions, such as managing Teams, also check who the token stands for, so it doesn't open everything. This is the easiest way if only you use Labby.
+- **Real sign-ins** (`LABBY_AUTH_MODE=oauth`). People sign in with an account they already have, and apps such as Claude and ChatGPT open a sign-in page. Each person can have different rights.
 
-The first-run setup layer exposes three operator-facing topologies on top of those two runtime modes:
+For sign-ins you pick **one** service:
 
-| Setup topology | CLI | Runtime representation |
+| Service | Good if | |
 |---|---|---|
-| Bearer only | `--auth bearer --oauth none` | `LABBY_AUTH_MODE=bearer` with a generated `LABBY_MCP_HTTP_TOKEN` |
-| OAuth only | `--auth oauth --oauth google|authelia` | `LABBY_AUTH_MODE=oauth` with no static bearer |
-| OAuth + bearer | `--auth both --oauth google|authelia` | `LABBY_AUTH_MODE=oauth` plus a generated static bearer break-glass credential |
+| Google | you and your people have Google accounts | the most tried |
+| [Authelia](#authelia-open-beta) | you run your own Authelia | open beta |
+| [Any other OpenID Connect service](#openid-connect-login) | you have another sign-in service of your own | set it up by hand |
+| [Linear](#linear) | your team uses Linear | set it up by hand |
+| [Your team's MCP server](#verified-team-mcp-login) | that server can vouch for who people are | set it up by hand |
 
-Existing setup calls that specify `--oauth google|authelia` but omit `--auth` resolve to OAuth + bearer for backwards compatibility. OAuth selects exactly one inbound provider; no two providers can be active together on one instance.
+`labby setup` asks you for one of these:
 
-This document covers mode selection, startup behavior, registration and token flow, JWT validation, and operator-facing constraints.
-For the complete generated route/auth matrix, see
-[generated/api-routes.md](../generated/api-routes.md).
+| You want | CLI | What Labby saves |
+|---|---|---|
+| Only a token | `--auth bearer --oauth none` | `LABBY_AUTH_MODE=bearer` and a new `LABBY_MCP_HTTP_TOKEN` |
+| Only sign-ins | `--auth oauth --oauth google\|authelia` | `LABBY_AUTH_MODE=oauth` and no token |
+| Both | `--auth both --oauth google\|authelia` | `LABBY_AUTH_MODE=oauth` and a new token, as your way in if the service is down |
 
-## Configuration
+If you give `--oauth google|authelia` without `--auth`, you get both, as in older versions.
 
-OAuth mode is configured through env vars and/or `config.toml`. Env vars take precedence over config file values.
+Labby then issues its own tokens (JWTs) to apps, and publishes its keys and how to sign in. The first part of this page is about setting this up, the middle about connecting apps and fixing problems, and the rest is the contract for people who build on it. The list of every address and what it needs is [generated](../generated/api-routes.md).
 
-### Environment Variables
+## Settings
 
-| Variable | Required | Description |
+Put these in `.env` or the environment. What isn't secret can also go under `[auth]` in `config.toml`. The environment wins.
+
+### Environment variables
+
+| Variable | Needed for | What it does |
 |----------|----------|-------------|
-| `LABBY_AUTH_MODE` | no | `bearer` or `oauth`. Defaults to `bearer`. |
-| `LABBY_MCP_HTTP_TOKEN` | bearer mode or OAuth + bearer | Static bearer token for protected HTTP routes. Leave unset/empty for an OAuth-only deployment. |
-| `LABBY_TOKEN_ENCRYPTION_KEY` | oauth mode | 32-byte key encoded as 64 hex digits or 43 base64url characters; encrypts reusable Google provider credentials and local refresh replay responses in `auth.db`. |
-| `LABBY_PUBLIC_URL` | oauth mode | Public base URL for metadata and JWT issuer/audience. It also supplies the Google callback base unless `LABBY_GOOGLE_CALLBACK_URL` is set. Path-prefixed deployments are supported. |
-| `LABBY_GOOGLE_CLIENT_ID` | Google provider | Google OAuth client ID. |
-| `LABBY_GOOGLE_CLIENT_SECRET` | Google provider | Google OAuth client secret. |
-| `LABBY_AUTH_PROVIDER` | no | Select exactly one inbound provider: `google`, `authelia`, `linear`, `oidc`, or `mcp_team`. Legacy Google-only configuration remains valid. |
-| `LABBY_LINEAR_CLIENT_ID` | Linear, unless `LABBY_LINEAR_MCP_UPSTREAM` is set | Client ID of the Linear OAuth app configured for PKCE. `labby doctor` does not ask for it when sign-in goes through an MCP upstream. |
-| `LABBY_LINEAR_WORKSPACE_ID` | Linear | Exact UUID of the Linear workspace allowed to sign in. |
-| `LABBY_LINEAR_MCP_UPSTREAM` | Linear | Name of a gateway upstream to sign in through instead of a Linear OAuth app. |
-| `LABBY_MCP_TEAM_UPSTREAM` | Verified team MCP | Name of a configured HTTP OAuth upstream implementing the verified team identity contract. The MCP URL comes only from the named upstream. |
-| `LABBY_MCP_TEAM_ISSUER_URL` | Verified team MCP | Exact trusted HTTPS worker OAuth issuer URL. |
-| `LABBY_OIDC_ISSUER_URL` | `oidc` | Exact HTTPS issuer URL of an [OpenID Connect login](#openid-connect-login), as its discovery document states it. |
-| `LABBY_OIDC_CLIENT_ID` | `oidc` | Public client ID at that login. There is no client secret. |
-| `LABBY_AUTHELIA_ISSUER_URL` | Authelia | Exact OIDC issuer URL. Discovery, token, and JWKS endpoints must remain on this origin. |
-| `LABBY_AUTHELIA_CLIENT_ID` | Authelia | Confidential OIDC client ID. |
-| `LABBY_AUTHELIA_CLIENT_SECRET` | Authelia | Confidential OIDC client secret; Labby uses `client_secret_basic`. |
-| `LABBY_AUTHELIA_TRUSTED_PRIVATE_ORIGIN` | no | Explicitly trusts one exact HTTPS private issuer origin. It does not disable SSRF protection for any other origin. |
-| `LABBY_AUTHELIA_CA_CERT_PATH` | no | Optional PEM CA certificate for the exact Authelia origin. Mount it read-only; this does not extend trust to other outbound requests. |
-| `LABBY_AUTH_SQLITE_PATH` | no | Override path for the SQLite auth database. |
-| `LABBY_AUTH_KEY_PATH` | no | Override path for the persisted JWT signing key. |
-| `LABBY_AUTH_ENABLE_DYNAMIC_REGISTRATION` | no | Enable public RFC 7591 registration. Defaults to `true`; set `false` (or `auth.enable_dynamic_registration = false`) to require CIMD or preregistered clients. Registration grants no user authority; redirect checks, rate limits, PKCE, and access policy still apply. Labby keeps every client somebody signed in with, and the newest 4096 that nobody has; the redirect URIs of one registration may take 8 KiB together. |
-| `LABBY_AUTH_ALLOWED_REDIRECT_URIS` | no | Comma-separated redirect URI patterns allowed for dynamic client registration. When unset, Labby seeds common ChatGPT/Claude callback patterns. Set it explicitly to replace those defaults; use `https://*` only when the operator intentionally trusts any HTTPS DCR callback. Loopback/native-app callbacks are accepted by the auth layer. |
-| `LABBY_AUTH_ADMIN_EMAIL` | oauth mode | Verified email address of an administrator, or a comma-separated list of them. Entries are trimmed, lowercased, and deduplicated at startup; startup fails closed if the list is empty or an entry is not a single address. Only these identities' browser sessions receive the configured static-token scopes (default `lab:read lab:admin`). Additional users come from the SQLite-backed allowlist and are admitted without admin scope; see [Browser session scopes](#browser-session-scopes-and-domain-admission). |
-| `LABBY_AUTH_ALLOWED_EMAIL_DOMAINS` | no | Comma-separated domains admitted in addition to `LABBY_AUTH_ADMIN_EMAIL` and the SQLite-backed allowlist. Entries are trimmed, stripped of a leading `@`, and lowercased. `email_verified` is enforced first. At the login callback, Google matches the provider-asserted `hd` claim; Authelia and `oidc` match the exact domain of the verified email claim. With `oidc`, each entry must be one exact domain or startup fails. Later checks differ by provider and surface; see [Domain allowlist behavior](#domain-allowlist-behavior-by-provider-and-surface). Empty (the default) disables domain-based access. |
-| `LABBY_AUTH_VIEWER_EMAIL_DOMAINS` | no | Separate, default-off browser Viewer admission policy. Matches the exact domain of a provider-verified email address, not a hosted-domain claim. Overrides `auth.viewer_email_domains`; requires an explicit host-configured `auth.viewer_project_id`. Does not grant admin or execution scope. See [automatic Viewer membership](../services/ACCESS.md#automatic-viewer-membership). |
-| `LABBY_GOOGLE_CALLBACK_URL` | no | Absolute Google OAuth callback URL. Use this when the browser webapp host differs from the OAuth issuer; when unset, Labby derives the callback from `LABBY_PUBLIC_URL` and `LABBY_GOOGLE_CALLBACK_PATH`. |
-| `LABBY_GOOGLE_CALLBACK_PATH` | no | Callback path appended to `LABBY_PUBLIC_URL`. Defaults to `/auth/google/callback`. |
-| `LABBY_GOOGLE_SCOPES` | no | Comma-separated Google scopes. Defaults to `openid,email,profile`. |
-| `LABBY_AUTH_REGISTER_REQUESTS_PER_MINUTE` | no | Process-local rate limit for `POST /register`. Defaults to `20`. |
-| `LABBY_AUTH_AUTHORIZE_REQUESTS_PER_MINUTE` | no | Process-local rate limit for `/authorize` and browser login initiation. Defaults to `60`. |
-| `LABBY_AUTH_TOKEN_REQUESTS_PER_MINUTE` | no | Per-IP rate limit for credential-bearing `/token` and `/revoke` requests. Defaults to `120`. |
-| `LABBY_AUTH_MACHINE_CLIENTS_JSON` | client credentials | JSON array of preregistered machine clients. Each entry selects exactly one of `client_secret` or `jwks` and lists allowed `resources` and `scopes`. |
-| `LABBY_AUTH_ENTERPRISE_ISSUERS_JSON` | enterprise authorization | JSON array of trusted ID-JAG issuers with inline `jwks` or HTTPS `jwks_uri` and optional `allowed_client_ids`. |
-| `LABBY_AUTH_MAX_PENDING_OAUTH_STATES` | no | Maximum non-expired pending authorization + browser-login states stored at once. Defaults to `1024`. At the limit the caller (peer IPv4 address or IPv6 /64) with the most pending sign-ins loses its oldest one to a caller with fewer; a caller that already has the most gets `429`. Behind a reverse proxy all callers share the proxy's address, so limit sign-in starts per client at the proxy. |
-| `LABBY_AUTH_CODEX_ISSUER_COMPATIBILITY` | no | Explicit temporary workaround for [openai/codex#34684](https://github.com/openai/codex/issues/34684). When `true`, Labby neither advertises nor emits the RFC 9207 authorization-response `iss` parameter. Defaults to `false`; remove the override after the affected Codex callback handling is fixed. |
+| `LABBY_AUTH_MODE` | no | `bearer` for one token (the default) or `oauth` for sign-ins. |
+| `LABBY_MCP_HTTP_TOKEN` | bearer mode or OAuth + bearer | The token. Leave it empty if you only want sign-ins. |
+| `LABBY_TOKEN_ENCRYPTION_KEY` | oauth mode | The [key](#the-encryption-key) that protects stored sign-ins in `auth.db`: 32 bytes as 64 hex digits or 43 base64url characters. |
+| `LABBY_PUBLIC_URL` | oauth mode | The address people reach Labby at. It can have a path. Google sends people back here too, unless `LABBY_GOOGLE_CALLBACK_URL` is set. |
+| `LABBY_GOOGLE_CLIENT_ID` | Google provider | Client ID from Google. |
+| `LABBY_GOOGLE_CLIENT_SECRET` | Google provider | Client secret from Google. |
+| `LABBY_AUTH_PROVIDER` | no | The one sign-in service: `google`, `authelia`, `linear`, `oidc`, or `mcp_team`. Older setups with only Google don't need it. |
+| `LABBY_LINEAR_CLIENT_ID` | Linear, unless `LABBY_LINEAR_MCP_UPSTREAM` is set | Client ID of your Linear app, set up for PKCE. Not needed if you sign in through an MCP server. |
+| `LABBY_LINEAR_WORKSPACE_ID` | Linear | The UUID of the Linear workspace whose people may sign in. |
+| `LABBY_LINEAR_MCP_UPSTREAM` | Linear | The connected server to sign in through, in place of a Linear app. |
+| `LABBY_MCP_TEAM_UPSTREAM` | Verified team MCP | The connected server that vouches for people. Its address comes only from that entry. |
+| `LABBY_MCP_TEAM_ISSUER_URL` | Verified team MCP | The exact HTTPS address of its sign-in service. |
+| `LABBY_OIDC_ISSUER_URL` | `oidc` | The exact HTTPS address of the service, as its own description says it. |
+| `LABBY_OIDC_CLIENT_ID` | `oidc` | The public client ID there. There is no secret. |
+| `LABBY_AUTHELIA_ISSUER_URL` | Authelia | The exact address of Authelia. All its sign-in pages must be on this host. |
+| `LABBY_AUTHELIA_CLIENT_ID` | Authelia | Client ID in Authelia. |
+| `LABBY_AUTHELIA_CLIENT_SECRET` | Authelia | Its secret. Labby uses `client_secret_basic`. |
+| `LABBY_AUTHELIA_TRUSTED_PRIVATE_ORIGIN` | no | Allows one private HTTPS address, if Authelia has one. No other private address is allowed by this. |
+| `LABBY_AUTHELIA_CA_CERT_PATH` | no | A certificate file (PEM) of your own, only for Authelia. Mount it for reading only. |
+| `LABBY_AUTH_SQLITE_PATH` | no | Another place for the database of sign-ins. |
+| `LABBY_AUTH_KEY_PATH` | no | Another place for the signing key. |
+| `LABBY_AUTH_ENABLE_DYNAMIC_REGISTRATION` | no | Apps may register themselves (RFC 7591). Default `true`. With `false` (or `auth.enable_dynamic_registration = false`), only apps that describe themselves at an address (CIMD) or that you registered work. Registering lets nobody in by itself. Labby keeps every client somebody signed in with, and the newest 4096 that nobody has; the redirect URIs of one registration may take 8 KiB together. |
+| `LABBY_AUTH_ALLOWED_REDIRECT_URIS` | no | Where apps may send people after signing in, with commas. Without it, the usual addresses of ChatGPT and Claude are allowed. Your list replaces those. Use `https://*` only if you trust every HTTPS address. See [allow more redirect addresses](#allow-more-redirect-addresses). |
+| `LABBY_AUTH_ADMIN_EMAIL` | oauth mode | The email of the admin, or several with commas. Labby doesn't start if it is empty or an entry isn't one address. Only these people get full rights in the browser (`lab:read lab:admin` unless you changed them). You add others in Settings, and they aren't admins: see [who gets in](#who-gets-in-and-what-they-may-do). |
+| `LABBY_AUTH_ALLOWED_EMAIL_DOMAINS` | no | Lets in everyone from these domains, with commas, as well as the people above. The email must be verified. With Google the company the account belongs to (`hd`) counts, with Authelia and `oidc` the domain of the email. With `oidc`, each entry must be one exact domain, or Labby doesn't start. It doesn't work the same everywhere: see [the table](#domain-allowlist-behavior-by-provider-and-surface). Empty, the default, turns it off. |
+| `LABBY_AUTH_VIEWER_EMAIL_DOMAINS` | no | Lets in people from these domains as Viewers, who can look and not run anything. Off by default. The exact domain of the verified email counts. It wins over `auth.viewer_email_domains`, and needs `auth.viewer_project_id`. See [Viewers](../services/ACCESS.md#automatic-viewer-membership). |
+| `LABBY_GOOGLE_CALLBACK_URL` | no | Where Google sends people back, as a full address, if your web page is at another host than `LABBY_PUBLIC_URL`. Otherwise Labby puts it together from that and `LABBY_GOOGLE_CALLBACK_PATH`. |
+| `LABBY_GOOGLE_CALLBACK_PATH` | no | The path of that address. Default `/auth/google/callback`. |
+| `LABBY_GOOGLE_SCOPES` | no | What to ask Google for, with commas. Default `openid,email,profile`. |
+| `LABBY_AUTH_REGISTER_REQUESTS_PER_MINUTE` | no | How often apps may register in a minute. Default `20`. |
+| `LABBY_AUTH_AUTHORIZE_REQUESTS_PER_MINUTE` | no | How many sign-ins may start in a minute. Default `60`. |
+| `LABBY_AUTH_TOKEN_REQUESTS_PER_MINUTE` | no | How many `/token` and `/revoke` requests one IP address may send in a minute. Default `120`. |
+| `LABBY_AUTH_MACHINE_CLIENTS_JSON` | programs without a person | A JSON list of machine clients. Each has either `client_secret` or `jwks`, and the `resources` and `scopes` it may use. |
+| `LABBY_AUTH_ENTERPRISE_ISSUERS_JSON` | company sign-ins | A JSON list of issuers you trust (ID-JAG), with `jwks` or an HTTPS `jwks_uri`, and optional `allowed_client_ids`. |
+| `LABBY_AUTH_MAX_PENDING_OAUTH_STATES` | no | How many unfinished sign-ins Labby keeps at once. Default `1024`. When it is full, the address (IPv4, or IPv6 /64) with the most loses its oldest to one with fewer. If you already have the most, you get `429`. Behind a proxy everybody has the same address, so limit this for each person at the proxy. |
+| `LABBY_AUTH_CODEX_ISSUER_COMPATIBILITY` | no | Gets around [a bug in Codex](https://github.com/openai/codex/issues/34684). With `true`, Labby leaves out its name (`iss`, RFC 9207) in the answer to a sign-in. Default `false`. Remove it once your Codex is fixed. |
 
 ### Linear
 
-Register an OAuth application in Linear with the exact HTTPS callback
-`https://<labby-host>/auth/linear/callback`. Set `LABBY_AUTH_MODE=oauth`,
-`LABBY_AUTH_PROVIDER=linear`, `LABBY_LINEAR_CLIENT_ID` and
-`LABBY_LINEAR_WORKSPACE_ID`, alongside the normal Labby admin email and
-encryption-key settings. The corresponding `[auth]` keys are `provider`,
-`linear_client_id` and `linear_workspace_id`. The interactive setup CLI does not
-provision a Linear OAuth application.
+1. In Linear, register an OAuth application with exactly this return address: `https://<labby-host>/auth/linear/callback`.
+2. Set `LABBY_AUTH_MODE=oauth`, `LABBY_AUTH_PROVIDER=linear`, `LABBY_LINEAR_CLIENT_ID` and `LABBY_LINEAR_WORKSPACE_ID`, and the usual admin email and encryption key. Under `[auth]` the names are `provider`, `linear_client_id` and `linear_workspace_id`. `labby setup` can't do this for you.
+3. Add the email of each person who may use Labby.
 
-Labby requests only Linear's `read` scope with a user actor and S256 PKCE.
-It uses Linear's authenticated `viewer` to verify membership in the configured
-workspace, and rejects inactive accounts, guests and apps. The workspace UUID
-and viewer UUID form the stable external subject. Workspace membership does
-not grant Labby access by itself: explicitly allow each user in Labby. Admins
-remain explicitly configured; ordinary allowlisted users cannot request an
-[administrative scope](#admin-scope-of-oauth-clients).
-Linear roles and email domains do not grant Labby roles.
+Being in your Linear workspace isn't enough to get in, which is why you add each person. People who aren't admins can't ask for [admin rights](#admin-scope-of-oauth-clients), and roles in Linear or email domains give no rights in Labby.
+
+Labby only asks Linear for `read`, as the person who signs in, with PKCE (S256). It asks Linear who they are (`viewer`) and checks that they are in the workspace. It refuses accounts that are turned off, guests and apps. Labby remembers the person by the IDs of the workspace and the person.
 
 #### Linear through an MCP upstream
 
-A Linear MCP upstream that is its own OAuth server, such as a notification
-worker that wraps Linear, can stand in for the Linear OAuth app. Set
-`linear_mcp_upstream` (`LABBY_LINEAR_MCP_UPSTREAM`) to the name of an HTTP
-`[[upstream]]` with an `oauth` block that uses dynamic registration, and drop
-`linear_client_id`. Labby takes the URL from that upstream, so a browser can
-never choose the server. `LABBY_OAUTH_ENCRYPTION_KEY` is required.
+Instead of a Linear app, you can sign in through a connected MCP server that wraps Linear and has a sign-in of its own, such as a worker for notifications. Set `linear_mcp_upstream` (`LABBY_LINEAR_MCP_UPSTREAM`) to the name of an HTTP `[[upstream]]` whose `oauth` block uses dynamic registration, and leave `linear_client_id` out. You also need `LABBY_OAUTH_ENCRYPTION_KEY`. Labby takes the address from that entry, so nobody can send it somewhere else from a browser.
 
-Labby registers itself with that server, sends the user through its consent
-with S256 PKCE, then calls Linear's `get_user` tool with `me` through the same
-upstream to learn the user ID and email. The upstream must admit only the
-configured workspace: Labby cannot check workspace or account status on this
-path and uses `linear_workspace_id` as the operator's statement of it. After
-Labby's own admission passes, the upstream grant is stored encrypted for the
-gateway. Grants from `lab:admin` sign-ins become the shared gateway credential.
-Other users get their own grant. A rejected sign-in stores nothing.
+Labby registers itself with that server, sends the person to its consent page, and then calls Linear's tool `get_user` with `me` to learn their ID and email. **That server must let in only people of your workspace.** Labby can't check that here, and takes `linear_workspace_id` as your word for it. If Labby then lets the person in, it stores the sign-in to that server, encrypted. An admin's becomes the shared one. Everyone else gets their own. If Labby refuses someone, it stores nothing.
 
-If the upstream consent succeeds but the callback reports that Linear MCP
-did not verify the identity, the identity call did not prove a valid Linear
-account. An upstream that has switched to a different tracker or identity
-contract may still authorize its own tools but cannot serve as Linear inbound
-login. Do not substitute a workspace identifier or accept a different profile
-as a Linear identity. For a tracker that uses a different login
-independently, keep the tracker connection as an upstream and choose an
-appropriate configured Labby login. Labby’s generic OIDC login has its own
-[endpoint and issuer requirements](#openid-connect-login); a separately hosted
-authorization endpoint on a different origin is not compatible with that
-contract as-is.
+**If the consent works but Labby says that Linear MCP didn't verify the identity,** the server didn't prove a real Linear account. A server that has moved to another tracker may still offer its tools, but can't be used to sign in as Linear. Don't put a workspace ID or another profile in its place. Keep it as a connected server, and choose another way to sign in to Labby. The general [OpenID Connect login](#openid-connect-login) has its own rules. For example, a sign-in page on another host than the service doesn't work there.
 
-For a new, token-only local server, normal Labby setup creates a durable owner
-from its configured static credential only while no owner exists. For an
-existing OAuth server, changing its authentication setting is not an owner
-migration. First identify the intended endpoint and use
-`labby auth status --server <server-origin>` to inspect whether a CLI OAuth
-session is saved; this is an offline check, not proof of current authority.
-Use the existing authorized platform administrator, or the documented
-[owner recovery](../services/ACCESS.md#owner-recovery) and
-[login migration](#changing-the-login) workflow for a compatible new provider.
-Stop and back up the installation before an approved change. Never delete the
-access store, recreate ownership, or switch a shared gateway to token-only
-mode to get around an authentication failure.
+**Changing a Labby that people already use.** A new Labby with only a token makes you the owner by itself, as long as there is no owner. With sign-ins already in place, changing the setting doesn't move the owner. First make sure which address you mean. `labby auth status --server <server-origin>` shows whether your command line has a saved sign-in, without asking the server. Then have a current admin make the change, or follow [owner recovery](../services/ACCESS.md#owner-recovery) and [changing the login](#changing-the-login). Stop Labby and make a backup first. **Never delete the list of people, create a second owner, or switch a shared Labby to the token just to get past a sign-in error.**
 
-The command `labby server auth login <upstream>` authorizes a shared upstream
-credential; it does not sign the caller into Labby. Its caller needs current
-platform administrator authority. Local OS ownership and an upstream OAuth
-grant do not establish that authority.
+`labby server auth login <upstream>` signs Labby in to that server. It doesn't sign you in to Labby, and only a current admin can run it. Having an account on the computer, or a sign-in at the server, doesn't make you one.
 
-A direct Linear application's access token is transient, and Labby stores no
-refresh token for it.
-Labby rechecks its local email policy at browser admission and refresh; removing
-a user locally revokes their browser and refresh access, while an already
-issued access token may remain usable for its configured lifetime. Changes in
-Linear membership are not pushed to Labby, so a sign-in counts for at most 24
-hours (or the Labby refresh TTL, if that is shorter) from the last time Linear
-vouched for the user:
+**How long a sign-in lasts.** When you remove someone from Labby, they lose the browser and can't renew. An access token they already have works until it runs out. Labby doesn't hear when someone leaves your Linear workspace. So a sign-in counts for at most 24 hours after Linear last vouched for the person, or less if `LABBY_AUTH_REFRESH_TOKEN_TTL_SECS` is shorter:
 
-- Through an MCP upstream, a client's refresh asks again once half that time has
-  passed. Labby calls `get_user` with a grant the user's own sign-in left, and
-  extends the sign-in only when the answer names the same user and their email
-  still passes admission. An access token that the upstream rejects with a 401
-  before it expires is renewed once through the same grant, and
-  Labby asks again. If the upstream has ended the grant, or no longer
-  answers for that user, the 24-hour limit applies and the user signs in again.
-  If it does not answer at all, refreshes past the limit issue nothing and fail
-  with a retryable `temporarily_unavailable` (HTTP 429). After an hour of trying
-  the user is asked to sign in; a gap of four hours or a gateway restart starts
-  that hour again. An upstream can also end a grant on its own schedule, and the
-  user then signs in again. The shared gateway credential belongs to the last
-  admin who signed in, so with several admins on one gateway the others still
-  sign in again after 24 hours.
-- A direct Linear application leaves no grant to ask with, so another
-  interactive sign-in is required after at most 24 hours.
-- Browser sessions always end after at most 24 hours.
+- **Through an MCP server:** when an app renews and half that time is over, Labby asks again with `get_user`. It goes on only if the answer names the same person and their email may still get in. If the server refuses the token early with a 401, Labby renews it once and asks again. If the server ended the sign-in or doesn't answer for that person, they sign in again after the 24 hours. If it doesn't answer at all, renewals after that time fail with `temporarily_unavailable` (HTTP 429), and the app can try again. After an hour of that, the person has to sign in. A break of four hours or a restart starts the hour anew. The shared sign-in belongs to the admin who signed in last, so other admins still sign in every 24 hours.
+- **With a Linear app:** Labby keeps nothing to ask with, so people sign in again after at most 24 hours.
+- **In the browser:** always after at most 24 hours.
 
-An access token minted just before that deadline may remain usable until it
-expires. To promptly offboard a user, also remove their Labby admission.
+An access token made just before the end can still work until it runs out. To shut someone out quickly, remove them from Labby too.
 
-This feature does not provision a gateway or authorize Linear tools. Add and
-authorize the Linear MCP upstream separately using the desired user scope.
+Signing in with Linear doesn't connect Linear's tools. Add the Linear MCP server and sign in to it separately.
 
 ### Verified team MCP login
 
-Use this opt-in provider only with an operator-approved MCP identity provider implementing
-its verified team OAuth contract. It is separate from the legacy Linear
-provider. It does not turn an upstream workspace identifier or an upstream role into a
-Labby login or role.
+Here an MCP server that you trust vouches for who people are. It has to be built for this. This isn't the Linear sign-in, and what someone is in the other team gives them nothing in Labby.
 
-Configure a dedicated user HTTP OAuth upstream that supports authorization code with PKCE,
-dynamic client registration and the MCP worker's verified team identity flow. Unattended or shared provider
-credentials are not a substitute. Then select:
+Connect that server as an HTTP server with a sign-in for each person (authorization code, PKCE, dynamic registration). A shared sign-in or one without a person doesn't work here. Then choose it:
 
 ```toml
 [auth]
@@ -195,28 +124,14 @@ mcp_team_upstream = "team-worker"
 mcp_team_issuer_url = "https://worker.example.invalid"
 ```
 
-Set the usual Labby public URL, explicit admin email and token encryption key
-alongside these settings. The named upstream must have an HTTP URL and an OAuth
-block in the gateway configuration. Labby resolves the MCP URL from that named
-upstream; an environment-supplied MCP URL is not a supported override. The
-issuer and resource must share the same HTTPS origin, and issuer paths other
-than the root must not end in a slash. Register the callback formed by the
-configured Labby public base URL plus `/auth/mcp-team/callback`, for example
-`https://<labby-host>/auth/mcp-team/callback` when no base path is configured. The interactive setup CLI does not provision
-this provider. A self-hosted proxy without the durable Access sign-in gate
-refuses this login.
+- Set the usual public address, admin email and encryption key as well.
+- Labby takes the server's address from the entry you named. No variable can change it.
+- The sign-in service and the server must be at the same HTTPS host. If the service's address has a path, leave out the last slash.
+- Register your public address plus `/auth/mcp-team/callback` as the return address, for example `https://<labby-host>/auth/mcp-team/callback`.
+- `labby setup` can't do this for you, and `labby proxy` refuses this kind of sign-in.
+- New people can join one Team by themselves: see [the setting](CONFIG.md#how-people-sign-in-to-labby). It's off unless you add it, and no role from the other team counts.
 
-To explicitly onboard newly verified, individually allowlisted Members to a
-particular existing local Team instead of the ordinary initial grants, see
-[host-only Team onboarding](CONFIG.md#inbound-oauth-configuration). The option is absent by default
-and never uses an upstream workspace role to select a local role.
-
-The worker, not Labby, verifies the linked human team identity and the
-required consent. Labby pins the trusted issuer and resource and calls
-`get_current_user` with the user's grant. The returned identity must be
-authenticated, active, a non-agent with a native user ID and verified email.
-The worker must allow identity-profile reads under the team identity grant; no write
-permission is needed. Labby accepts the typed MCP structured result:
+**What Labby checks.** It calls `get_current_user` with the person's own sign-in. The answer must say that they are signed in, active, a person and not an agent, with an ID of their own and a verified email. Reading the profile is enough, and no permission to write is needed:
 
 ```json
 {
@@ -235,51 +150,23 @@ permission is needed. Labby accepts the typed MCP structured result:
 }
 ```
 
-A successful consent by itself, a workspace identifier, or the old Linear
-`get_user(me)` response is not enough. Labby derives its external subject
-from the native user ID and the configured resource; it does not invent a
-Linear UUID or infer upstream workspace membership. No Labby Team membership,
-role, administrator authority or scope is granted by the worker's team identity status. Existing Labby admission and
-Access controls decide all product permissions.
+The consent alone, a workspace ID, or the older answer of `get_user(me)` isn't enough. Labby remembers the person by that ID and the server's address, and doesn't guess anything about Linear or a workspace from it. Who may do what is decided only in Labby.
 
-Labby also requires an explicitly configured admin email or an allowed-user
-email entry. Domain-wide admission and automatic Viewer-by-domain admission
-are not available for this provider. The durable access store must be
-available; suspended accounts and unresolved approved identity moves remain
-subject to its existing controls. Each renewal rechecks the team identity
-through a dedicated grant for that same subject at the configured worker
-resource and issuer, including for Labby administrators. This identity login
-does not replace the gateway's separately configured shared upstream grant.
-Both discovered authorization metadata and the stored credential must belong
-to that issuer. A rejected upstream access token triggers one issuer-pinned
-renewal attempt before the identity check is repeated. An unavailable check
-cannot renew the session. The existing short idempotent refresh replay window may return a
-previously issued response after checking current local admission; it does not
-mint or extend an access token. Browser sign-in is bounded by the existing
-24-hour maximum.
+- Each person must be an admin or on the list of allowed emails. Letting in a whole domain doesn't work here, also not as Viewers.
+- Labby's list of people must be available. People who are suspended, or whose move from another login isn't decided, stay out.
+- At every renewal Labby asks the server again with a sign-in kept only for this, for admins too. It must come from the same service. If the server refuses the token, Labby renews it once and asks again. If it can't ask, nothing is renewed. A repeated request within a short time can get the same answer again, which makes nothing new and nothing last longer. Browser sign-ins last at most 24 hours.
+- The sign-in that Labby uses for the server's tools is another one.
 
-Use `labby doctor auth` for the local configuration checks. Those checks do
-not verify a team identity or perform upstream consent. The OIDC
-discovery/JWKS live probe is not a substitute for the worker identity check.
+`labby doctor auth` checks your settings. It can't check a person or the consent, and its live test for OpenID Connect doesn't replace this.
 
-If this is an existing Labby installation, follow [changing the login](#changing-the-login)
-and the [owner recovery workflow](../services/ACCESS.md#owner-recovery)
-before any provider switch. A protected local owner setup is not an automatic
-recovery path for an existing OAuth owner. Preserve the access store and complete
-the approved identity move; never replace an existing owner by changing the login
-mode. Changing a verified team MCP resource, upstream name or provider at the
-same issuer is unsupported because the existing identity-move operation cannot
-remap subjects within an issuer. Keep the original namespace or use a reviewed
-move to a distinct approved issuer. Any separately authorized upstream
-connection remains independent unless an
-operator explicitly chooses the verified team MCP provider for inbound login.
+**If people already use your Labby,** follow [changing the login](#changing-the-login) and [owner recovery](../services/ACCESS.md#owner-recovery) first. Setting up an owner on the computer itself doesn't bring back an owner who signed in. Keep the list of people, and never replace the owner by changing the login. Changing the server's address, its name or the kind of sign-in while the service stays the same isn't supported, because people can't be moved within one service. Keep the old names, or move to another service that you approve. Other sign-ins to that server don't change.
 
 ### OpenID Connect login
 
 `LABBY_AUTH_PROVIDER=oidc` signs people in at any OpenID Connect issuer that
 accepts a public client: authorization code flow, S256 PKCE and a nonce, and no
-client secret. It is never inferred. Settings for it without any
-`LABBY_AUTH_PROVIDER` stop the gateway at startup.
+client secret. Labby never picks it by itself. If you set its variables without
+`LABBY_AUTH_PROVIDER`, Labby doesn't start.
 
 Set `LABBY_AUTH_MODE=oauth`, `LABBY_AUTH_PROVIDER=oidc`,
 `LABBY_OIDC_ISSUER_URL` and `LABBY_OIDC_CLIENT_ID`, alongside the normal admin
@@ -289,7 +176,7 @@ provider that is not selected are ignored. Register the exact callback
 `https://<labby-host>/login` if the login keeps a list. Some logins keep only
 the host of the return address and always send the browser to `/login` there, so
 Labby uses that path. With such a login, `LABBY_PUBLIC_URL` cannot have a path of
-its own. The interactive setup CLI does not provision this provider.
+its own. `labby setup` can't set this up for you.
 
 **Who gets in.** Such a login may let anybody create an account, so signing in
 there proves nothing by itself. Labby admits a person only when the login says
@@ -346,8 +233,8 @@ One owner operation still needs a Google sign-in and refuses any other: `POST
 ### Changing the login
 
 People, their Teams and their agent accounts are tied to who they are at one
-login. Moving to another login makes everybody a stranger, unless the operator
-approves the move:
+login. Moving to another login makes everybody a stranger, unless you
+approve the move:
 
 1. Stop every Labby process and back up `~/.labby`.
 2. Change the login settings. For `oidc`, check them with
@@ -423,18 +310,15 @@ is not a move, and people there are new.
 
 ### Authelia open beta
 
-Labby's pinned interoperability gate tests `authelia/authelia:4.39.10`. Register
-one confidential authorization-code client in Authelia with:
+The tests use `authelia/authelia:4.39.10`. In Authelia, register a confidential client with:
 
-- redirect URI `https://<exact LABBY_PUBLIC_URL authority>/auth/oidc/callback`;
-- token endpoint authentication method `client_secret_basic`;
-- `require_pkce: true` with only `S256`;
-- scopes `openid`, `email`, and `profile`, with claims `sub`, `email`, and
-  `email_verified`; and
-- no `offline_access` grant. Labby intentionally stores no Authelia refresh token.
+- the return address `https://<exact LABBY_PUBLIC_URL authority>/auth/oidc/callback`
+- `client_secret_basic` for the token address
+- `require_pkce: true` with only `S256`
+- the scopes `openid`, `email` and `profile`, with the claims `sub`, `email` and `email_verified`
+- no `offline_access`. Labby keeps no token of Authelia's on purpose.
 
-Authelia 4.39.10 requires the requested identity claims to be linked to the
-client through a claims policy. A minimal client fragment is:
+Authelia 4.39.10 puts the email into the token only if a claims policy says so. The smallest client that works:
 
 ```yaml
 identity_providers:
@@ -456,88 +340,26 @@ identity_providers:
         pkce_challenge_method: S256
 ```
 
-Without the `claims_policy` link, authentication can succeed at Authelia but
-Labby will reject the ID token because its verified email evidence is absent.
+Without `claims_policy`, people get through Authelia, and then Labby refuses them because there is no verified email.
 
-The callback is fixed for this provider. Google keeps its separate
-`/auth/google/callback` contract; provider selection does not alias or leave
-both callbacks active. Discovery runs at startup and requires exact issuer
-equality. Authorization, token, and JWKS endpoints must stay on the issuer
-origin, and redirects are rejected. Private-address issuers require
-`LABBY_AUTHELIA_TRUSTED_PRIVATE_ORIGIN` to equal the exact HTTPS origin; a
-private CA additionally requires `LABBY_AUTHELIA_CA_CERT_PATH`. Neither option
-is a general SSRF or TLS bypass.
+**The address.** Labby reads Authelia's description at startup. The issuer must be exactly what you set, its pages must be on the same host, and Labby follows no redirects. If Authelia has a private address, set `LABBY_AUTHELIA_TRUSTED_PRIVATE_ORIGIN` to exactly that HTTPS address. If it has a certificate of your own, also set `LABBY_AUTHELIA_CA_CERT_PATH`. Both count only for this one address. Google's return address, `/auth/google/callback`, doesn't work while you use Authelia.
 
-Changing provider kind, issuer, client ID, or fixed callback creates a new
-provider generation. The gateway refuses to start with it while anybody is
-still signed in;
-[Changing the login](#changing-the-login) ends the sign-ins. Restart every
-Labby process against the same configuration and database; stale processes fail closed at callback/token publication. Trust
-origin, CA path, and policy changes also require an all-process restart even
-when the identity generation is unchanged. To roll back, restore the previous
-complete provider configuration; going back to another login once people have
-signed in is a change of login as well. Users authenticate
-again after a provider-generation switch; identity state is never silently
-reused across generations.
+**Changing something later.** If you change the kind of service, its address or the client ID, old sign-ins no longer fit. Labby doesn't start while anyone is still signed in: [changing the login](#changing-the-login) ends the sign-ins. Restart every Labby that shares the database, with the same settings. An old one that still runs refuses to finish sign-ins. Also restart all of them after you change the trusted address, the certificate path or who may get in. To go back, put the whole old setting back. If people have signed in meanwhile, that is a change of login too. People always have to sign in again.
 
-Authelia renewal is local-policy-only: Labby rotates its own refresh token
-without contacting the IdP. Removing a local allowed user/domain or changing
-the provider generation invalidates sessions and renewable grants immediately.
-Authelia-side disablement is observed only at the next interactive login or
-when existing Labby session/refresh lifetimes end. An already-issued stateless
-Labby access JWT remains usable for at most `LABBY_AUTH_ACCESS_TOKEN_TTL_SECS`;
-choose that TTL to match required offboarding latency.
+**When you remove someone.** Labby renews without asking Authelia. If you take a person or domain off Labby's list, their browser and renewals end at once. If you turn someone off in Authelia, Labby notices at their next sign-in or when the current one runs out. An access token they already have works for at most `LABBY_AUTH_ACCESS_TOKEN_TTL_SECS`, so make that as short as you need. Signing out of Labby doesn't sign you out of Authelia.
 
-RP-initiated logout is not supported. If the Labby signing key is compromised,
-stop all issuers, replace `LABBY_AUTH_KEY_PATH`, restart every process, and
-invalidate active sessions/refresh grants; signing-key rotation is the
-emergency way to invalidate residual access JWTs. If the Authelia client secret
-or private CA material is compromised, rotate it at Authelia, replace the
-server-held secret/file, and restart all Labby processes. Never put secrets in
-TOML, command lines, logs, or support bundles.
+**If a key leaks.** For Labby's signing key: stop every Labby, replace the file at `LABBY_AUTH_KEY_PATH`, restart them all, and end the sign-ins. A new key is also the emergency way to make all access tokens useless. For Authelia's client secret or certificate: change it in Authelia, replace it here, and restart every Labby. Never put secrets into `config.toml`, a command, a log or a support report.
 
-## Remote CLI operator sign-in
+## Sign in from the command line
 
-`labby auth login --server https://lab.example` opens the existing browser OAuth
-flow for the operator account. Configure `LABBY_SERVER_URL=https://lab.example`
-for subsequent commands.
+`labby auth login --server https://lab.example` opens your browser to sign in. Set `LABBY_SERVER_URL=https://lab.example` so that later commands go there.
 
 For a Labby on this computer, plain http works too:
-`labby auth login --server http://127.0.0.1:8765`. One sign-in is enough there:
-later commands find that Labby and use the sign-in without `--server`. Only a
-loopback address or `localhost` is taken. Commands reach that Labby on this
-computer alone, past any proxy that is set, and the sign-in stops if `localhost`
-resolves to another computer. After `labby auth logout`, or a sign-in that did
-not finish, commands go on without one. Use the address that `LABBY_PUBLIC_URL` names. On
-plain http nothing proves who listens on the port, so on a computer that other
-people have accounts on, use https.
+`labby auth login --server http://127.0.0.1:8765`. You sign in once there, and later commands find that Labby without `--server`. This only takes `localhost` or an address of this computer, goes past any proxy, and stops if `localhost` means another computer. After `labby auth logout`, or a sign-in you didn't finish, commands go on without one. Use the address that `LABBY_PUBLIC_URL` names. With plain http nothing proves who answers on the port, so use https on a computer where others have accounts.
 
-Login does not create an identity grant or bypass
-platform authorization: the authenticated account must already have authority
-for the requested operation. It asks for `lab:admin`, so the server refuses an
-account that is [no administrator](#admin-scope-of-oauth-clients).
+Your account must already be an admin. The command asks for `lab:admin`, and Labby refuses an account that is [no admin](#admin-scope-of-oauth-clients). Signing in doesn't give you rights.
 
-Client registration is selected from server metadata. Automatic login prefers
-Labby's server-hosted callback when the server advertises the complete native
-authorization extension and a dynamic registration endpoint. That flow uses
-dynamic registration and does not need a local callback listener or SSH tunnel.
-Explicit preregistered or metadata-document selections, and saved preregistered
-or custom metadata-document bindings, retain their selected registration and
-loopback callback behavior.
-
-For a first login that uses loopback, automatic selection uses the native client
-at `/.well-known/labby-cli-client.json` when the server advertises CIMD support
-and publishes that document. An incompatible published document fails login
-with guidance to select an explicit client. When CIMD is unsupported or the
-document is not published, the CLI uses an advertised dynamic registration
-endpoint. Existing saved registrations are retained when hosted authorization
-is unavailable. The selected registration is saved with the server profile so
-refresh keeps the same client binding.
-Reverse proxies must forward the public native-client document to Labby along
-with OAuth routes. See [shared CLI sign-in](../design/REMOTE_GATEWAY_TARGET.md#share-the-cli-sign-in-with-a-local-mcp-client)
-for reusing the encrypted CLI session through the default MCP bridge.
-
-Explicit alternatives are available for deployment policy and older servers:
+Normally the browser's answer goes to the other Labby and your command picks it up there. You don't need an open port or an SSH tunnel. Older servers, and clients you choose yourself, send it to a port on your computer:
 
 ```bash
 labby auth login --server https://lab.example --dynamic-registration
@@ -546,57 +368,25 @@ labby auth login --server https://lab.example --client-id registered-native-clie
 labby auth login --server https://lab.example --client-id registered-client --client-secret-env CLI_CLIENT_SECRET
 ```
 
-Only the environment variable name is stored for a preregistered secret; the
-secret value remains in its configured source. `CLI_CLIENT_SECRET` above is an
-operator-chosen example name, not a built-in Labby environment variable. The metadata document contains
-public client identity and loopback redirects only. It cannot authorize an
-account or grant access to the gateway.
+For a secret, Labby stores only the name of the variable. `CLI_CLIENT_SECRET` is just an example. A metadata address only describes the client and where the answer goes. It lets nobody in.
 
-The server supports authorization-code with S256 PKCE and rotating refresh
-tokens for human clients. Machine `client_credentials` and enterprise JWT-bearer
-grants are available when their clients/issuers are configured, and only then
-appear in metadata. Those workflows require their own credentials and trust
-configuration; the interactive CLI login remains an authorization-code client.
+**How the client is chosen.** If the server offers the full way above and dynamic registration, Labby uses that. Clients you chose, and saved ones that were registered by hand or have their own metadata address, keep their way. Otherwise, at the first sign-in, Labby uses `/.well-known/labby-cli-client.json` if the server publishes it and supports such documents. If that document doesn't fit, the sign-in fails and tells you to choose a client. If there is none, Labby uses dynamic registration. The choice is saved with the server. A proxy must pass that document on to Labby like the other sign-in addresses. To use the same sign-in for apps that start `labby mcp`, see [shared CLI sign-in](../design/REMOTE_GATEWAY_TARGET.md#share-the-cli-sign-in-with-a-local-mcp-client).
 
-The client reuses the PKCE callback, encrypted OAuth store, and token refresh
-runtime. Sessions are isolated by canonical server origin under
-`$LABBY_HOME/cli-sessions/`. Keys and stores are private to the local user.
-A per-server file lock serializes login and refresh across CLI processes.
-Only explicit `login` opens a browser; unavailable or revoked saved sessions
-produce an actionable authentication error during ordinary commands.
+**Where it's stored.** Encrypted, for each server separately, in `$LABBY_HOME/cli-sessions/`, readable only by you. One command at a time may use it. Only `login` ever opens a browser. If a saved sign-in no longer works, other commands tell you so.
 
-A `LABBY_MCP_HTTP_TOKEN` that the caller exported takes precedence over a saved
-sign-in. One that only Labby's own `.env` holds is there for `labby serve`: CLI
-commands use a sign-in saved for that server first, and that token when there is
-none or it no longer works. The shared token has no owner behind it on a gateway
-whose owner signs in, so owner actions refuse it and name the sign-in instead.
-Plugin-selected targets continue to use only `CLAUDE_PLUGIN_OPTION_API_TOKEN`.
-MCP clients that start `labby mcp` without choosing a server never inherit a
-saved sign-in.
+**Which one wins.** A `LABBY_MCP_HTTP_TOKEN` you set in your shell wins over a saved sign-in. One that is only in Labby's own `.env` is meant for `labby serve`: commands use a saved sign-in first, and this token if there is none or it no longer works. Where the owner signs in, the shared token belongs to nobody, so actions for the owner refuse it and name the sign-in to use. Addresses set by the Claude plugin only use `CLAUDE_PLUGIN_OPTION_API_TOKEN`. Apps that start `labby mcp` without choosing a server never get a saved sign-in.
 
-## Native loopback callbacks
+For programs without a person, a server can also accept `client_credentials` or enterprise tokens, if you set them up. Those don't use this command.
 
-At authorization, HTTP loopback redirects (`127.0.0.1`, `[::1]`, and
-`localhost`) may use an OS-assigned port different from the registered URI.
-This supports native clients such as `codex mcp login lab`, whose CIMD document
-registers a portless callback. Only the port may differ: scheme, host, path,
-and query remain exact, with no normalization or wildcard expansion. Other
-redirects still require an exact registered match. Authorization-code redemption
-continues to require the exact redirect URI used in that authorization request,
-including its selected port, together with the PKCE verifier.
+## When the answer comes back to a port on your computer
 
-### Reverse-proxy requirements
+Apps such as `codex mcp login lab` open a port on your computer for the answer, and the system picks the number. So for `127.0.0.1`, `[::1]` and `localhost`, the port may be different from the one that was registered. Everything else must be exactly the same: scheme, host, path and query. Other addresses must match completely. When the app picks up its token, it must name the exact address it used, port included, and prove that it began the sign-in (PKCE).
 
-The reverse proxy must preserve the authorization response's `Location` URI,
-including the HTTP scheme for native loopback listeners. A generic rule such as
-`proxy_redirect http:// $scheme://;` can silently rewrite that callback to HTTPS.
-The browser then attempts TLS against an HTTP-only listener and times out before
-the client sends a token request to Labby.
+### What your proxy must leave alone
 
-Disable redirect rewriting in the proxy locations serving authorization responses,
-or place narrowly scoped loopback-preserving rules before a generic rewrite. For
-SWAG configurations that include `proxy.conf`, these rules must precede that
-include in the affected OAuth location:
+A proxy must not change the `Location` of these answers. A rule such as `proxy_redirect http:// $scheme://;` turns the address into HTTPS. Your browser then tries HTTPS on a port that only speaks HTTP, nothing happens, and the app gives up.
+
+Turn such rewriting off for Labby's sign-in addresses, or put rules in front of it that keep addresses of this computer. In SWAG they must come before the `proxy.conf` line:
 
 ```nginx
 proxy_redirect http://127.0.0.1: http://127.0.0.1:;
@@ -605,77 +395,44 @@ proxy_redirect http://[::1]: http://[::1]:;
 include /config/nginx/proxy.conf;
 ```
 
-These rules cover explicitly ported native callbacks. Apply the same preservation
-contract to the selected provider callback (`/auth/google/callback`,
-`/auth/oidc/callback` or `/login`) and any authorization/consent route that returns a client
-redirect. Do not change unrelated proxy routes or disable browser TLS protections.
-Validate the proxy configuration before reloading it.
+Do the same for the return address of your sign-in service (`/auth/google/callback`, `/auth/oidc/callback` or `/login`), and for every page of Labby's that sends people back to an app. Leave other addresses, and the protections of HTTPS, as they are. Test the proxy's settings before you reload it.
 
-Verify with a fresh browser login, a successful client token exchange, and an
-authenticated MCP call. A server-side callback log alone does not prove completion.
-If a callback stalls, compare the browser's full scheme/host/port with the requested
-redirect and check whether Labby received the subsequent `/token` request. Never
-copy authorization codes, state, or tokens into logs or support reports.
+Then try a new sign-in, let the app get its token, and make a real call. A line about the callback in the log doesn't prove that it all worked. If it hangs, compare the whole address in the browser with the one the app asked for, and look whether Labby got a `/token` request afterwards. Never copy codes, `state` values or tokens into logs or reports.
 
-## Startup Behavior
+## What Labby checks at startup
 
-When OAuth mode is configured, `labby serve` performs these steps at startup:
+With sign-ins turned on, `labby serve`:
 
-1. Validate `LABBY_PUBLIC_URL`, `LABBY_AUTH_ADMIN_EMAIL`, and exactly one
-   complete selected provider configuration. Every provider requires a valid
-   `LABBY_TOKEN_ENCRYPTION_KEY`; Authelia additionally requires its issuer and
-   any explicitly configured private-origin/CA trust material.
-2. Open the SQLite auth store in WAL mode with a non-zero busy timeout. Legacy
-   plaintext Google provider rows are atomically encrypted before they can be
-   served.
-3. Load or generate the persisted Ed25519 signing key. Legacy RSA key files are
-   quarantined and rotated on first startup after upgrade.
-4. Construct only the selected provider. Explicit Google uses its fixed Google
-   callback; Authelia performs bounded discovery and uses the fixed
-   `/auth/oidc/callback`; `oidc` uses `/login` and is not contacted until the
-   first sign-in.
+1. checks `LABBY_PUBLIC_URL`, `LABBY_AUTH_ADMIN_EMAIL`, `LABBY_TOKEN_ENCRYPTION_KEY` and the settings of exactly one sign-in service
+2. opens the database for sign-ins (SQLite), and encrypts old Google entries that weren't
+3. loads its signing key (Ed25519), or makes one. An old RSA key is put aside and replaced at the first start after an update
+4. gets the service ready. It reads Authelia's description now, and asks an `oidc` service only at the first sign-in
 
-Startup fails closed if any of those steps fail.
+If any of this fails, Labby doesn't start. That includes:
 
-Startup also fails if:
+- `LABBY_AUTH_MODE=oauth` without `LABBY_PUBLIC_URL`
+- missing settings for the service, or settings for more than one
+- no `LABBY_TOKEN_ENCRYPTION_KEY`
+- no `LABBY_AUTH_ADMIN_EMAIL`, because then nobody is allowed in
+- a database or key file that others can read or change
 
-- `LABBY_AUTH_MODE=oauth` is set without `LABBY_PUBLIC_URL`
-- the selected provider configuration is incomplete, or more than one provider is configured
-- OAuth is selected without `LABBY_TOKEN_ENCRYPTION_KEY`
-- `LABBY_AUTH_ADMIN_EMAIL` is missing, so no provider identity is explicitly permitted
-- the auth database or signing key has insecure file permissions
+## Who gets in, and what they may do
 
-## Browser session scopes and domain admission
+These are two questions. The list of emails and domains only decides who gets **in**. What they may **do** is kept in Labby's list of people, with Teams, Projects and admins: see [People and permissions](../services/ACCESS.md).
 
-Admission (may this identity sign in?) and authority (what may it do?) are
-separate. The allowlist and domain settings only admit an identity. Durable
-authority comes from the access store (Teams, Projects, platform
-administration); see [Access service](../services/ACCESS.md).
+### In the browser
 
-### Browser session scopes
+For each request from a signed-in browser, Labby sets the most that person may do (`crates/labby-auth/src/middleware.rs`):
 
-On every authenticated browser request, the auth middleware
-(`crates/labby-auth/src/middleware.rs`) assigns the transport scope ceiling by
-admission kind:
-
-| Admission kind | Scopes (default config) |
+| How they got in | Rights, unless you changed them |
 | --- | --- |
-| Verified email equals `LABBY_AUTH_ADMIN_EMAIL` | the configured static-token scopes (`lab:read lab:admin`) |
-| Any other allowlisted identity, or an Authelia or `oidc` domain-allowlisted identity | the static-token scopes with each `<prefix>:admin` lowered to `<prefix>` (`lab:read lab`) |
-| Admitted only by the Viewer domain policy | `lab:read` |
+| Their verified email is in `LABBY_AUTH_ADMIN_EMAIL` | those of the token (`lab:read lab:admin`) |
+| They are on the list, or with Authelia or `oidc` from an allowed domain | the same with each `<prefix>:admin` lowered to `<prefix>` (`lab:read lab`) |
+| Only through the domains for Viewers | `lab:read` |
 
-Durable authority is separate: an allowlisted identity is also provisioned
-into the access store on its first session read with the role chosen when it
-was allowed (see [Access
-service](../services/ACCESS.md#onboard-a-teammate-no-access-yet)).
+Someone on the list also gets a place in the list of people the first time they open the web console, with the role you chose when you added them (see [let someone in](../services/ACCESS.md#let-someone-in)).
 
-An allowlist entry is therefore never an administrative grant. On `/v1`
-routes, a browser session whose durable Principal holds `platform.manage`
-(for example after `access.platform_admin.grant`) is raised to `lab:admin`
-from the access store (`crates/labby/src/api/platform_admin_elevation.rs`).
-Elevation needs a Ready access runtime; if the store is unavailable, the
-session keeps its lowered scopes. Elevation does not apply to MCP routes,
-OAuth JWTs, or the static bearer.
+So being on the list never makes anyone an admin. If someone was made an admin in the list of people (`platform.manage`, for example with `access.platform_admin.grant`), their browser gets `lab:admin` on `/v1` addresses (`crates/labby/src/api/platform_admin_elevation.rs`). This needs the list of people to be available. Otherwise they keep the lower rights. It doesn't count for MCP addresses, for tokens of apps, or for the shared token.
 
 ### Admin scope of OAuth clients
 
@@ -714,93 +471,53 @@ issuer decides the scopes in its assertions. A machine client can ask for the
 scopes in its `scopes` list; without that list it can ask for every supported
 scope, `lab:admin` included, so always set one.
 
-Consequences for operators:
+What this means for you:
 
 - `requires_admin` actions (for example `setup` drafts, `snippets`,
-  `server_logs`, `doctor`, and `browser` admin actions) are available to
-  the configured admin's browser session and to Principals granted
-  `platform.manage`, not to every allowlisted colleague.
-- To give a colleague administrative reach, either allow their email with the
-  `admin` role (which grants `platform.manage` at first sign-in) or grant it
-  durably later with `access.platform_admin.grant` on their `principal_id`.
-  Allowing an email with the default `member` role does not do it.
+  `server_logs`, `doctor`, and `browser` admin actions) are for
+  the admins you set and for people with
+  `platform.manage`, and not for everyone on the list.
+- To make someone an admin, either add their email with the
+  `admin` role (which grants `platform.manage` at first sign-in) or do it
+  later with `access.platform_admin.grant` on their `principal_id`.
+  Adding an email with the normal role `member` doesn't do it.
 
 ### Domain allowlist behavior by provider and surface
 
-`LABBY_AUTH_ALLOWED_EMAIL_DOMAINS` is evaluated in three places, and they do
-not agree today:
+`LABBY_AUTH_ALLOWED_EMAIL_DOMAINS` is checked in three places, and today they don't agree:
 
-| Check | Google | Authelia, `oidc` |
+| Where | Google | Authelia, `oidc` |
 | --- | --- | --- |
-| Login callback (`crates/labby-auth/src/authorize.rs`, `check_email_allowlist`) | matches the provider `hd` claim | matches the verified email domain |
-| Browser-session re-check on each authenticated request (`middleware.rs`, `sqlite.rs` `find_authorized_bound_browser_session`) | domain list is not passed; a domain-only session is not authorized. Unless the Viewer domain policy matches, the identity is revoked and the request returns `401` | matches the email address suffix |
-| MCP team auto-provision: OAuth-delegated requests on a project-bound protected route whose upstreams include `team-depot` (`crates/labby/src/api/protected_mcp_route.rs` → `AuthState::is_current_identity_authorized` → `is_email_authorized`) | matches the email address suffix, not `hd` | matches the email address suffix |
+| When someone signs in (`crates/labby-auth/src/authorize.rs`, `check_email_allowlist`) | the company the account belongs to (`hd`) | the domain of the verified email |
+| At every later request from the browser (`middleware.rs`, `sqlite.rs` `find_authorized_bound_browser_session`) | the domain isn't looked at, so someone who got in only through it isn't allowed. Unless the domains for Viewers let them in, their sign-in is ended and they get a `401` | the end of the email address |
+| When someone joins a project's MCP team by themselves: a request with a sign-in, at an address tied to a Project, whose servers include `team-depot` (`crates/labby/src/api/protected_mcp_route.rs`, then `AuthState::is_current_identity_authorized`, then `is_email_authorized`) | the end of the email address, not `hd` | the end of the email address |
 
-In practice, a Google user admitted only by domain can complete the login
-callback but does not keep a browser session past the first authenticated
-request (unless the Viewer domain policy admits them). The same user can be
-auto-provisioned as a Project member through a project-bound protected MCP
-route, where the match is on the address suffix rather than on `hd`.
+With Google this means: someone who gets in only through their domain can sign in, and is out again at the next page (unless the domains for Viewers let them in). The same person can become a member of a Project through an MCP address tied to it, because there the end of their email counts.
 
-> **Open issue.** This per-surface inconsistency is known (review finding
-> SEC-M1 on PR #637) and a product decision on the intended rule is pending.
-> Until it is resolved, do not rely on `LABBY_AUTH_ALLOWED_EMAIL_DOMAINS` for
-> Google browser access, and treat it as able to admit MCP auto-provisioning
-> by address suffix. Use explicit allowlist entries or the
-> [Viewer domain policy](../services/ACCESS.md#automatic-viewer-membership)
-> instead.
+> **Known problem.** This is finding SEC-M1 from the review of PR #637, and it still has to be decided how it should be. Until then, don't rely on `LABBY_AUTH_ALLOWED_EMAIL_DOMAINS` for Google in the browser, and expect that it can let people join a Project's MCP team by the end of their address. Add people one by one, or use the [domains for Viewers](../services/ACCESS.md#automatic-viewer-membership).
 
-Linear and Verified team MCP require explicit email admission rather than a domain
-allowlist. Verified team MCP also does not allow automatic Viewer-by-domain admission.
+With Linear and a team's MCP server you always have to add each email. Domains don't count there, and with a team's MCP server the domains for Viewers don't either.
 
-### Identities and Principals
+### One person, several accounts
 
-Labby keys a Principal on the provider issuer plus subject, not on the email
-address. Each IdP account is a separate Principal. A second account (for
-example a personal Google account next to a work account) is a different
-Principal even when a person owns both, and it signs in as `unprovisioned`
-until it is onboarded. Merging Principals is not supported. Identities are linked
-only by the bootstrap owner's
-[owner-link](../services/ACCESS.md#owner-identity-link) and by an
-[identity move](../services/ACCESS.md#identity-move) to another login.
+Labby knows a person by their sign-in service and their ID there, not by their email. So a private and a work Google account are two people for Labby, even if both are yours. The second one shows as `unprovisioned` until someone lets it in. You can't merge people. There are two ways to connect a second sign-in: the first owner can [add another for themselves](../services/ACCESS.md#add-another-sign-in-for-the-owner), and everyone can be [moved to another login](../services/ACCESS.md#move-everyone-to-another-login).
 
-## Owner bootstrap and project-bound credentials
+## The first owner, and keys for one project
 
-Labby supports two separate first-owner flows:
+There are two ways to make the first owner:
 
-- `POST /v1/access/bootstrap-owner` remains the inbound-provider-backed browser flow. It
-  requires the authenticated browser session, CSRF token, `lab:admin`, the
-  canonical external identity, and an email matching
-  `LABBY_AUTH_ADMIN_EMAIL`.
-- `labby auth bootstrap` is the direct-local operator flow documented
-  in [Local access bootstrap](../guides/LOCAL_ACCESS_BOOTSTRAP.md). Eligibility
-  comes only from a one-time 256-bit proof prepared offline while the
-  installation is pristine. Loopback location by itself grants nothing.
+- **In the browser**, with `POST /v1/access/bootstrap-owner`. You must be signed in with an email from `LABBY_AUTH_ADMIN_EMAIL` and have `lab:admin`, and the request needs the CSRF token.
+- **On the computer itself**, with `labby auth bootstrap`. See [Set up Labby for local use](../guides/LOCAL_ACCESS_BOOTSTRAP.md). It works only with a one-time proof (256 bits) that you make while Labby is stopped and still new. Being on the same computer isn't enough by itself.
 
-The local flow binds the first owner, default Project, already-published
-Loadout, protected route, resource, audience, ordered scopes, installation
-generation, and client-generated credential digest in one access-store
-transaction. It does not depend on OAuth being configured. Its consume,
-status, and cleanup routes accept `X-Labby-Bootstrap-Proof` only from a direct
-loopback or Unix peer, reject forwarded authority, return uniform
-non-enumerating denials, and set private no-store/no-referrer response headers.
+The second way creates the owner, the first Project, its Loadout and address, and the key for it, all in one step. It doesn't need sign-ins. Its addresses take `X-Labby-Bootstrap-Proof` only from the same computer, directly or over a Unix socket, refuse requests that came through a proxy, answer every refusal the same way, and tell browsers not to store anything.
 
-Issued `lby_pc_v1_...` product credentials are distinct from OAuth access
-tokens and from `LABBY_MCP_HTTP_TOKEN`. Every request revalidates the source
-credential, project membership, policy epochs, published Loadout/route
-generations, resource, audience, and scopes. Revocation therefore immediately
-denies both the credential and browser sessions derived from it, even if
-best-effort session-row cleanup has not completed. Labby's main MCP address
-accepts such a credential only when it is bound to that address, so one that is
-bound to a protected route works at that route.
+A key for one project (`lby_pc_v1_...`) is neither a sign-in token nor `LABBY_MCP_HTTP_TOKEN`. Labby checks it anew with every request: the key itself, the Project, the permissions, the Loadout and the address. So if you take it back, it stops at once, and so do browser sign-ins made with it, even if they are still listed for a moment. Labby's main MCP address takes such a key only if it was made for that address. One made for another address works there.
 
-`POST /token` continues to exchange OAuth grants only; it never consumes a
-bootstrap proof or issues a project credential. Never edit the access database,
-forge credential rows, or treat loopback reachability as bootstrap authority.
+`POST /token` only trades sign-ins. It never takes a bootstrap proof, and never gives out a project key. Never edit the list of people by hand or make up entries in it.
 
-## Registration and Authorize Flow
+## How an app registers and signs in
 
-OAuth mode exposes:
+With sign-ins turned on, Labby has:
 
 - `POST /register`
 - `GET /authorize`
@@ -811,51 +528,30 @@ OAuth mode exposes:
 - `POST /native/poll`
 - `POST /token`
 
-Registration rules in the initial launch:
+An app says where the person should go after signing in (its redirect address). Labby accepts:
 
-- loopback redirect URIs are always accepted
-- native-app private-use URI redirects are always accepted
-- when no explicit redirect allowlist is configured, Labby seeds common ChatGPT/Claude callback patterns
-- explicit `LABBY_AUTH_ALLOWED_REDIRECT_URIS` or `[auth].allowed_client_redirect_uris` values replace the product defaults
-- unlisted public HTTPS redirect URIs are rejected unless a configured pattern matches them
-- `https://*` is supported as an explicit operator opt-in for trusting any HTTPS DCR callback
-- `POST /register`, `/authorize`, and hosted browser-login initiation are process-locally rate limited
-- new login/authorization state is rejected once the pending non-expired state cap is reached
-- `/authorize` answers `422` without a redirect when a parameter is too long: `client_id`,
-  `redirect_uri` and `resource` may have 2,048 bytes, `state` and `scope` 4,096, and
-  `code_challenge` 128. A browser login whose `return_to` is longer than 4,096 bytes returns to
-  the start page
+- addresses on the same computer, and addresses that open an app, always
+- the usual ones of ChatGPT and Claude, as long as you set no list of your own
+- what your list allows, in `LABBY_AUTH_ALLOWED_REDIRECT_URIS` or `[auth].allowed_client_redirect_uris`. **Your list replaces the built-in one.** `https://*` allows every HTTPS address, so use it only if you mean that
 
-### Dynamic registration responses
+It refuses other public addresses. There are limits on how often apps may register or start a sign-in, and on how many unfinished sign-ins Labby keeps. `/authorize` answers `422`, without sending anyone on, if a value is too long: 2,048 bytes for `client_id`, `redirect_uri` and `resource`, 4,096 for `state` and `scope`, and 128 for `code_challenge`. If the `return_to` of a browser sign-in is longer than 4,096 bytes, people land on the start page.
 
-The registration endpoint uses the [RFC 7591](https://www.rfc-editor.org/rfc/rfc7591)
-wire contract, including through the product HTTP router:
+### What registration answers
 
-- A successful registration returns HTTP `201 Created`, the registered redirect
-  URIs, a client ID, and `token_endpoint_auth_method: "none"`. These public clients
-  do not receive a client secret; authorization still requires PKCE and consent.
-- A rejected redirect returns HTTP `400` with `error: "invalid_redirect_uri"`.
-  Missing, empty, or malformed registration metadata returns HTTP `400` with
-  `error: "invalid_client_metadata"`.
-- Responses include `Cache-Control: no-store` and `Pragma: no-cache`.
-  Body-size limits and registration rate limits remain in force: oversized bodies
-  return `413`, and rate-limited requests return `429` with `Retry-After`.
-- Registration errors use OAuth `error` / `error_description` fields, not the
-  product `kind` / `message` envelope. Diagnostic kinds and request correlation
-  remain available in server logs. Rejected callback query values and internal
-  storage errors are not reflected in registration error descriptions.
+`POST /register` follows [RFC 7591](https://www.rfc-editor.org/rfc/rfc7591):
 
-### Gemini custom connected apps
+- **It worked:** HTTP `201 Created` with the redirect addresses, a client ID and `token_endpoint_auth_method: "none"`. Such clients get no secret. They still need PKCE and the person's consent.
+- **The redirect address isn't allowed:** HTTP `400` with `error: "invalid_redirect_uri"`.
+- **Something is missing, empty or not right:** HTTP `400` with `error: "invalid_client_metadata"`.
+- **Too large or too often:** `413`, or `429` with `Retry-After`.
 
-When Gemini reports that automatic registration failed, inspect the correlated
-`POST /register` response before supplying manual credentials. Discovery success
-alone does not establish successful registration or a completed OAuth flow.
+Answers have `Cache-Control: no-store` and `Pragma: no-cache`. Errors use `error` and `error_description`, as the standard says, and not Labby's own `kind` and `message`. The server's log has the kind and the request ID. The error text never repeats the query of a refused address or anything from inside Labby.
 
-Copy the redirect URI from Gemini's dialog, then verify every callback actually
-submitted for registration. The copied primary callback alone may not suffice.
-Google documents primary and sandbox callback hosts. A live Gemini custom-app
-registration submitted six URLs: both `/r/` and `/a/` paths on the primary,
-sandbox, and test hosts, all with the same exact partner ID:
+### Connect Gemini
+
+If Gemini says that automatic registration failed, look at what Labby answered to `POST /register` before you type in any client details. That Gemini found Labby doesn't mean that it could register.
+
+Copy the redirect address from Gemini's window, and check which ones it really sent. It can be more than one. One real registration sent six, with two paths on three hosts, all with the same partner ID:
 
 ```text
 https://oauth-redirect.googleusercontent.com/r/<partner-id>
@@ -866,31 +562,13 @@ https://oauth-redirect-sandbox.googleusercontent.com/a/<partner-id>
 https://oauth-redirect-test.googleusercontent.com/a/<partner-id>
 ```
 
-These are observed callback shapes, not a blanket list to trust. A missing
-callback rejects the entire registration. Compare the rejected URI fingerprint
-with the exact callback under investigation, and use the logged redirect origin
-and callback count to distinguish the submitted bundle from the dialog's copied
-URI. The server reports up to 16 rejected origins per request so a client with
-multiple callback variants can be diagnosed in one attempt. Rejection logs do
-not expose callback paths, query values, or userinfo.
+These are examples of what was seen, not a list to trust. One address that isn't allowed makes the whole registration fail. The log shows which hosts were refused (up to 16 for each request) and how many addresses were sent, but never paths or queries.
 
-Append only the verified exact addresses to the existing
-`LABBY_AUTH_ALLOWED_REDIRECT_URIS` value or, when no environment override exists,
-`[auth].allowed_client_redirect_uris`. Preserve existing client entries and the
-exact partner ID. Do not allow every Google-hosted callback or use `https://*`
-just to make registration succeed.
+Add only the exact addresses you have checked to `LABBY_AUTH_ALLOWED_REDIRECT_URIS`, or to `[auth].allowed_client_redirect_uris` if the variable isn't set. Keep the entries you have, and the exact partner ID. Don't allow all of Google's hosts, or `https://*`, just to get past this.
 
-Environment values take precedence over TOML and explicit lists replace product
-defaults. Apply the change through the supported operator configuration flow,
-restart the service in a controlled maintenance step, and verify the running
-process loaded the new value. A source-code default or a TOML-only change cannot
-replace an active environment override.
+The environment wins over `config.toml`, and your list replaces the built-in one. Restart Labby and check that it uses the new value. Changing only `config.toml` does nothing while the variable is set.
 
-Then repeat the connection in Gemini, acknowledge its custom-app security and
-privacy consent, and verify registration, browser consent, token exchange, and an
-authenticated read-only MCP call. Do not paste the gateway
-bearer token or the upstream Google OAuth application secret into Gemini's client
-secret field. Those credentials belong to different authentication boundaries.
+Then connect again in Gemini, agree to its notes on custom apps, and check every step: registration, the consent page, the token, and a call that only reads. Don't paste Labby's token or your Google app's secret into Gemini's field for a client secret. They are for other things.
 
 See [Google's custom app guide](https://support.google.com/gemini/answer/17209137)
 and [Google Account Linking registration](https://developers.google.com/identity/account-linking/registration).
@@ -904,178 +582,88 @@ accept its absence and values they don't know, and show a plain sign-in button.
 
 ### Client ID metadata documents
 
-Clients may skip `POST /register` entirely and use a Client ID Metadata
-Document (CIMD) — an HTTPS URL as the `client_id`, per
-`draft-ietf-oauth-client-id-metadata-document`. Labby advertises this with
-`client_id_metadata_document_supported: true`. Document rules:
+An app can skip registration and use an HTTPS address as its `client_id`. At that address is a document that describes the app (CIMD, `draft-ietf-oauth-client-id-metadata-document`). Labby says that it supports this with `client_id_metadata_document_supported: true`. The rules for the document:
 
-- `client_id` in the document must exactly equal the URL it was fetched from
-- `client_name` and at least one `redirect_uris` entry are required, and every
-  redirect URI is held to the same allowlist as DCR registration
-- `token_endpoint_auth_method` names the client's preferred method and must be
-  `none` or `private_key_jwt`. A client that can authenticate more than one way
-  may also publish `token_endpoint_auth_methods_supported`; Labby accepts any
-  method in that set, and every listed method must also be one of the two.
-  Omitting the field means the preference is the only accepted method. Note
-  that `token_endpoint_auth_methods_supported` is an RFC 8414 *authorization
-  server* metadata name; ChatGPT's connector publishes it in its **client**
-  document, and Labby honours it there rather than rejecting a client for
-  using a method it advertises
-- a set containing `private_key_jwt` still requires keys, even when the
-  declared preference is `none`
-- a `private_key_jwt` document must publish its public keys, either inline as
-  `jwks` or by reference as `jwks_uri` (the form ChatGPT's connector uses).
-  Inline keys take precedence and suppress the `jwks_uri` fetch
-- a `jwks_uri` must pass the shared SSRF preflight (HTTPS, no private,
-  loopback, link-local, CGNAT, or private-TLD host); an unusable one is
-  rejected at `/authorize` rather than deferred to `/token`
-- the referenced key set is fetched lazily at client-assertion validation and
-  cached by URL; a `kid` that is absent from the cached set forces a refetch,
-  so client key rotation does not have to wait out the cache TTL
+- `client_id` in it must be exactly the address it came from.
+- It needs `client_name` and at least one entry in `redirect_uris`. Each must be allowed, as for registration.
+- `token_endpoint_auth_method` is the way the app prefers to prove itself, and must be `none` or `private_key_jwt`. An app that can do more than one may list them in `token_endpoint_auth_methods_supported`, and every entry must be one of these two. Labby then takes any of them. Without that list, only the preferred one counts. In the standard (RFC 8414) this name belongs to sign-in *servers*, but ChatGPT puts it into its **client** document, and Labby accepts that.
+- If `private_key_jwt` is among them, keys are required, even if the app prefers `none`. They are in the document (`jwks`) or at an address (`jwks_uri`, as ChatGPT does). Keys in the document win, and Labby then doesn't fetch the address.
+- A `jwks_uri` must be HTTPS and public: no private, loopback, link-local or CGNAT address, and no private top-level domain. Otherwise Labby refuses at `/authorize` already, and not only at `/token`.
+- Labby fetches those keys when it first needs them and keeps them for a while. If a key's `kid` isn't among them, it fetches again, so an app can change keys at any time.
 
-Flow summary:
+**The steps of a sign-in:**
 
-1. A client registers a loopback redirect URI, a native-app URI, a product-default callback URI, or one that matches the configured allowlist.
-2. The client sends the user to `/authorize` with `response_type=code`.
-3. Labby stores the request state, generates PKCE data, and redirects to the
-   selected provider.
-4. The selected provider redirects back to its exclusive callback:
-   `/auth/google/callback` for Google, `/auth/oidc/callback` for Authelia,
-   `/login` for `oidc`, `/auth/linear/callback` for Linear, or
-   `/auth/mcp-team/callback` for Verified team MCP.
-5. Labby enforces the merged allowlist: `LABBY_AUTH_ADMIN_EMAIL`, configured
-   Workspace domains, and the current SQLite-backed allowed-user list managed
-   through settings. The id_token's `email_verified` claim is required —
-   unverified accounts are rejected even when an address or domain matches.
-   Browser-login callers receive a 401; OAuth-client callers receive an RFC
-   6749 §4.1.2.1 redirect with `error=access_denied`.
-6. Labby exchanges the provider code server-side, stores a local authorization
-   code, and redirects the client back to its registered redirect URI with the
-   local code.
-7. The client exchanges that local code at `/token` for a Labby access token.
-   Google may also yield a renewable Labby grant when it granted upstream
-   offline access; Authelia and `oidc` renewal is local-policy-only.
+1. The app registers a redirect address, or uses a document as above.
+2. It sends the person to `/authorize` with `response_type=code`.
+3. Labby remembers the request and sends the person to your sign-in service.
+4. The service sends them back: to `/auth/google/callback` for Google, `/auth/oidc/callback` for Authelia, `/login` for `oidc`, `/auth/linear/callback` for Linear, or `/auth/mcp-team/callback` for a team's MCP server. Only the one of your service works.
+5. Labby checks that the email is verified and allowed: in `LABBY_AUTH_ADMIN_EMAIL`, on the list in Settings, or from an allowed domain. An email that isn't verified is always refused. Someone in the browser then gets a 401, and an app gets `error=access_denied` at its redirect address (RFC 6749 §4.1.2.1).
+6. Labby gets the service's token itself, and sends the person back to the app with a code of its own.
+7. The app trades that code at `/token` for a token of Labby's. With Google it can also renew later, if Google allowed that. With Authelia and `oidc`, Labby renews by its own rules.
 
-Google access and refresh tokens remain server-side only.
+Google's tokens never leave the server.
 
-### Server-hosted native callback polling
+### Picking up the answer from Labby
 
-Native clients that register Labby's advertised `native_callback_endpoint`
-start authorization by requesting `/authorize` with
-`Accept: application/vnd.labby.native-oauth-start+json`. Labby returns a
-no-store JSON object containing `authorization_url` and an independent,
-high-entropy `poll_token`. The client opens `authorization_url`, then sends
-`POST native_poll_endpoint_v2` with JSON `{ "poll_token": "..." }` until it receives the one-shot local
-authorization code.
+Programs without an open port, such as `labby auth login`, can let Labby take the answer. They register Labby's `native_callback_endpoint` and request `/authorize` with `Accept: application/vnd.labby.native-oauth-start+json`. Labby answers with an `authorization_url` to open and a random `poll_token`. The program opens the address, and then sends `POST native_poll_endpoint_v2` with `{ "poll_token": "..." }` until it gets the code, once.
 
-The caller-provided OAuth `state` remains CSRF and callback correlation only;
-it is never accepted as a polling credential. Labby stores only a SHA-256 hash
-of `poll_token`, binds that hash to the pending client/redirect/PKCE request,
-and transfers it to the one-shot result only after the provider callback has
-redeemed the matching server state. A request that knows `state` but not the
-server-generated `poll_token` receives `202 Accepted` and cannot retrieve the
-code.
+- The program's own `state` only ties the answer to the request. Labby never takes it in place of the `poll_token`.
+- Labby stores only the SHA-256 of the `poll_token`, tied to this program, address and PKCE value. Someone who knows only `state` gets `202 Accepted` and never the code.
+- The `poll_token` is never part of an address. So it isn't in logs, the browser's history or `Referer`. Both answers have `Cache-Control: no-store`.
+- Labby announces this only with `native_poll_endpoint_v2` and `native_authorization_start_media_type`. The older `native_poll_endpoint` is left out on purpose, so that older programs use a port on the computer and don't try the old way. Update the Labby server first. New programs then find this by themselves, and old ones keep working.
 
-The polling credential never appears in a URI or redirect and therefore does
-not enter access logs, browser history, proxy request targets, or Referer
-headers. Both start and poll responses use `Cache-Control: no-store`.
+**With Google:**
 
-This contract is advertised only through `native_poll_endpoint_v2` plus
-`native_authorization_start_media_type`. The legacy `native_poll_endpoint`
-field is deliberately absent. Clients that only know the legacy field
-consequently fall back to their loopback OAuth flow instead of attempting
-state-keyed polling. Deploy the Labby server first; upgraded clients then
-discover v2 automatically. Old and new clients remain safe during a rolling
-upgrade.
+- Labby asks Google for a token it can renew (`access_type=offline`).
+- It makes Google ask for consent (`prompt=consent`), unless exactly one allowed email already has a Google sign-in stored for this client ID. All apps of one person share that sign-in.
+- If Google sends nothing to renew with, Labby uses the stored one of that person if it fits the client ID. If there is none, the sign-in fails with `server_error` and asks to connect again with offline access.
+- Labby checks the signature, issuer, audience and end date of Google's `id_token` before it accepts anyone.
 
-Google-specific notes:
+## Pass an answer on to another computer
 
-- Labby sends `access_type=offline` when redirecting to Google so the provider can issue a refresh token
-- Labby sends `prompt=consent` unless exactly one allowed email already has a
-  reusable provider credential for the configured Google client ID. That
-  credential is shared across downstream DCR/CIMD clients for the same subject.
-- if Google does not return an upstream refresh token, Labby reuses the subject's
-  stored credential only when it matches the configured Google client ID. Without
-  either credential, the callback fails with `server_error` and requests
-  reconnection with offline access; it does not complete login without a
-  renewable credential.
-- Labby validates the Google `id_token` cryptographically against Google JWKS and rejects tokens with the wrong issuer, audience, or expiry before minting any local identity
-
-## Browser-Local Callback Forwarding
-
-Labby also ships a local OAuth callback forwarder for browser-side machines:
+Sometimes the browser is on one computer and the app that waits for the answer on another. Run this on the computer with the browser:
 
 ```bash
 labby auth relay local --machine node-a --port 38935
 labby auth relay local --forward-base http://node.internal.example:38935/callback/node-a --port 38935
 ```
 
-This helper exists for cases where:
-
-- the browser receives a loopback redirect on one machine
-- the actual OAuth client callback listener is running on another machine
-- you need to forward the final callback request without reimplementing the OAuth flow
-
-Important constraints:
-
-- `relay-local` binds only to `127.0.0.1:<port>` on the browser machine
-- it forwards only the final callback request
-- it forwards only a callback-safe header allowlist; `Cookie`,
-  `Authorization`, and similar ambient credentials are stripped
-- it mirrors only a callback-safe response header allowlist; `Set-Cookie` and
-  other credential-bearing response headers are not relayed back through the
-  localhost helper
-- it does not mint tokens, store PKCE state, or complete the OAuth exchange itself
-- the real client listener must already be running and reachable before the callback arrives
+It listens on `127.0.0.1:<port>` and passes the last step of the sign-in on, and nothing else. The app on the other computer must already be waiting. The command leaves out `Cookie`, `Authorization` and similar headers on the way there, and `Set-Cookie` and the like on the way back. It makes no tokens and doesn't finish the sign-in itself. That stays with the app.
 
 ## Public Callback Relay
 
-Labby can also serve the public Codex MCP OAuth callback relay at:
+Labby can also do this at a public address, for computers without a screen or that a browser can't reach:
 
 ```text
 https://callback.example.com/callback/<machine>
 https://callback.example.com/callback/<machine>/<suffix>
 ```
 
-This is for remote, headless, or cross-namespace clients whose browser cannot
-reach the client's local loopback listener directly. Regular non-headless
-desktop clients should keep local loopback callbacks where possible.
-
-Client configuration example:
+If your browser and app are on the same computer, you don't need it. In Codex it looks like this:
 
 ```toml
 mcp_oauth_callback_url = "https://callback.example.com/callback/devhost"
 ```
 
-The public relay is transport-only. It forwards the final callback request to
-the registered machine target; Codex or the MCP client still owns PKCE, state
-validation, and token exchange.
+The relay only passes the answer on to the computer you registered. Checking it and getting the token stays with Codex or whichever app asked.
 
-Public relay constraints:
-
-- public callback routes are unauthenticated: `GET|POST /callback/<machine>[/*suffix]`
-- admin mutation lives under authenticated `/v1/oauth/relay/*` and requires `lab:admin`
-- targets must be `http://<tailscale-ip>:38935/callback/<machine>` (host in the Tailscale CGNAT range `100.64.0.0/10`, e.g. `http://100.99.0.1:38935/callback/devhost`) with no userinfo, query, or fragment
-- query strings, request bodies, auth headers, cookies, `code`, `state`, and full target URLs are not logged
-- forwarding does not follow redirects and strips `Location` and `Set-Cookie`
-- `/healthz` is shallow: process alive, relay enabled, registry loaded
-- deep target reachability belongs in explicit doctor checks:
+- Nobody has to sign in at `GET|POST /callback/<machine>[/*suffix]`. Changing the list, under `/v1/oauth/relay/*`, needs `lab:admin`.
+- A target must be `http://<tailscale-ip>:38935/callback/<machine>`, with an address from Tailscale's range `100.64.0.0/10`, such as `http://100.99.0.1:38935/callback/devhost`, and without user name, query or `#`.
+- The log never has the query, the body, sign-in headers, cookies, `code`, `state` or the full target.
+- The relay follows no redirects, and takes `Location` and `Set-Cookie` out of the answer.
+- `/healthz` only says that Labby runs, the relay is on and the list is loaded. To check whether the computers can be reached:
 
 ```bash
 labby doctor relay --probe-targets --json
 ```
 
-Admins can also manage the registry under **Settings › OAuth relay** or with the
-[`oauth_relay` service](../services/OAUTH_RELAY.md), which check one machine at a
-time and list the `[oauth.machines]` targets too.
-
-The registry is separate from `[oauth.machines]` and is stored at:
+Admins can also manage the list under **Settings › OAuth relay** or with the [`oauth_relay` service](../services/OAUTH_RELAY.md), which check one computer at a time and also show the ones in `[oauth.machines]`. The relay's own list is separate from that section, in:
 
 ```text
 ~/.labby/oauth-public-relay/registry.json
 ```
 
-Offline registry management:
+From the command line, also while Labby is stopped:
 
 ```bash
 labby auth relay registry list --json
@@ -1089,22 +677,13 @@ labby auth relay registry enable --machine devhost
 labby auth relay registry remove --machine devhost
 ```
 
-CLI registry mutations write the sidecar file and report
-`restart_required: true`; restart `labby serve` to refresh a running server's
-in-memory snapshot. The authenticated admin API and the `oauth_relay` service
-update the live snapshot and the sidecar together, and start from the sidecar as
-it is, so a machine the CLI registered meanwhile is kept. Registry imports are all-or-nothing: any quarantined
-machine or invalid target rejects the import without replacing the active
-registry.
+These commands write the file and say `restart_required: true`. Restart `labby serve` so that it sees the change. Changes through Settings, the API or `oauth_relay` count at once, and keep computers that the command line added meanwhile. An import is all or nothing: one target that isn't right and nothing changes.
 
-For the production cutover and rollback procedure, see
-[CALLBACK_RELAY.md](./CALLBACK_RELAY.md).
+[Move the callback relay](./CALLBACK_RELAY.md) has the steps for switching a relay that is in use, and back.
 
-## Codex MCP OAuth Client Setup
+## Connect Codex
 
-Codex desktop clients usually do not need callback relay settings. When the
-browser and the `codex` process run on the same local machine, configure only the
-MCP server URL and run the native login flow:
+If Codex and your browser are on the same computer, this is all you need:
 
 ```toml
 [mcp_servers.labby]
@@ -1115,11 +694,7 @@ url = "https://labby.example.com/mcp"
 codex mcp login labby
 ```
 
-Use callback override settings only when the browser cannot reach Codex's
-temporary local callback listener directly. Common examples are SSH sessions,
-remote dev boxes, WSL/browser splits, dev containers, and headless Linux hosts.
-In that shape, Codex still owns the PKCE state and token exchange; the relay only
-transports the final browser callback to the waiting Codex process.
+If the browser can't reach Codex (over SSH, on a remote computer, with WSL, in a container, or without a screen), send the answer through the relay:
 
 ```toml
 mcp_oauth_callback_port = 38935
@@ -1129,43 +704,28 @@ mcp_oauth_callback_url = "https://callback.example.com/callback/<machine>"
 url = "https://labby.example.com/mcp"
 ```
 
-The public relay must also have a matching machine target that forwards to the
-exact callback path on the Codex host, for example:
+The relay needs an entry for that computer, with exactly the same path:
 
 ```text
 https://callback.example.com/callback/devhost
   -> http://100.99.0.1:38935/callback/devhost
 ```
 
-For Linux sessions without a usable desktop keyring or D-Bus session, prefer
-file-backed MCP OAuth credentials:
+On Linux without a place for passwords (no keyring or D-Bus), let Codex keep its sign-in in a file:
 
 ```toml
 mcp_oauth_credentials_store = "file"
 ```
 
-This is mainly a headless/SSH workaround. Do not force it for ordinary desktop
-clients where the platform credential store works.
+Don't do that where the system's own store works.
 
-### Using non-loopback redirect URIs
+### Allow more redirect addresses
 
-Loopback redirect URIs are always accepted by `labby-auth`. Native-app private-use
-URI schemes such as `cursor://...`, `warp://...`, `vscode://...`, and
-`com.raycast:/...` are also accepted without per-client allowlist entries.
+Labby always accepts addresses on the same computer, and addresses that open an app, such as `cursor://...`, `warp://...`, `vscode://...` and `com.raycast:/...`.
 
-The Labby gateway product seeds common browser-based MCP callback patterns for
-ChatGPT and Claude when no explicit redirect allowlist is configured. It does
-not trust every HTTPS callback by default. This keeps common ChatGPT/Claude
-connectors working out of the box while preserving an operator-controlled
-boundary for other public HTTPS callbacks. Arbitrary non-loopback `http://`
-callbacks remain blocked.
+If you set no list, it also accepts the usual ones of ChatGPT and Claude, so those work right away. It doesn't trust every HTTPS address. Plain `http://` to another computer is always refused.
 
-Configure extra allowed redirect URI patterns with either:
-
-- `LABBY_AUTH_ALLOWED_REDIRECT_URIS`
-- `[auth].allowed_client_redirect_uris`
-
-Example for an additional HTTPS callback relay:
+Add others in `LABBY_AUTH_ALLOWED_REDIRECT_URIS` or `[auth].allowed_client_redirect_uris`. For example, for your own callback relay:
 
 ```env
 LABBY_AUTH_ALLOWED_REDIRECT_URIS=https://callback.example.com/callback/*
@@ -1178,122 +738,80 @@ allowed_client_redirect_uris = [
 ]
 ```
 
-Labby advertises and enforces RFC 9207 authorization-response issuer binding, so
-current ChatGPT custom MCP connectors should select the stable redirect
-`https://chatgpt.com/connector_platform_oauth_redirect` together with the stable
-CIMD client ID `https://chatgpt.com/oauth/client.json`. The callback-ID form
-`https://chatgpt.com/connector/oauth/{callback_id}` is ChatGPT's fallback for an
-authorization server that does not meet those issuer-identification
-requirements; it remains allowlisted for compatibility, not as the preferred
-Labby path. Labby's product defaults cover both forms plus the legacy
-`https://chatgpt.com/aip/plugin-callback`, Claude's
-`https://claude.ai/api/mcp/auth_callback`, and Google Antigravity's
-`https://antigravity.google/oauth-callback`. These are redirect allowlist entries,
-not client identifiers: a ChatGPT or Antigravity CIMD client still uses its exact HTTPS
-metadata-document URL as `client_id`, and Labby validates the document as
-described above. Treat the stable CIMD URL as the client ID, not as a redirect
-URI or an authorization-server metadata location. Other
-browser-based clients, such as Gemini, VS Code, Zed, Cursor, Windsurf, Cline,
-Roo Code, Kilo Code, Droid, OpenClaw, Hermes, and future MCP
-clients, may use different HTTPS domains. Add those patterns explicitly as they
-are verified, or configure `https://*` only when you intentionally accept the
-risk of trusting any HTTPS DCR callback.
+**What the built-in list has:**
 
-Patterns are matched as structured URLs, not raw substrings:
+- ChatGPT: `https://chatgpt.com/connector_platform_oauth_redirect`, which ChatGPT should pick with Labby, because Labby names itself in its answers (RFC 9207). `https://chatgpt.com/connector/oauth/{callback_id}` is for servers that don't, and stays allowed. So does the old `https://chatgpt.com/aip/plugin-callback`.
+- Claude: `https://claude.ai/api/mcp/auth_callback`
+- Google Antigravity: `https://antigravity.google/oauth-callback`
 
-- scheme and port must match exactly
-- host wildcards are allowed only as full labels, e.g. `https://*.example.com/callback` or `https://callback.*.tv/callback/*`
-- path and query may use simple `*` wildcards
-- partial host-label globs such as `https://callback.example.com*` are rejected and do not safely scope a trust boundary
+These are addresses to return to, not client IDs. ChatGPT's client ID is the address of its document, `https://chatgpt.com/oauth/client.json`, which Labby checks [as above](#client-id-metadata-documents).
 
-Use this only for redirect URIs you explicitly operate or trust.
+Other apps in the browser (Gemini, VS Code, Zed, Cursor, Windsurf, Cline, Roo Code, Kilo Code, Droid, OpenClaw, Hermes and others) may use other addresses. Add each one once you have checked it. Use `https://*` only if you accept the risk of trusting every HTTPS address.
 
-## Runtime JWT Validation
+How an entry is compared:
 
-Bearer clients send `Authorization: Bearer <token>` to protected routes.
-Browser-capable routes also accept authenticated session cookies, with CSRF
-checks on mutations. Project credentials use their separate access-store
-validation path; the JWT steps below describe OAuth bearer validation.
+- The scheme and port must be the same.
+- `*` in the host stands for one whole part, as in `https://*.example.com/callback` or `https://callback.*.tv/callback/*`.
+- `*` works in the path and query.
+- `https://callback.example.com*` is refused, because it would also allow other people's hosts.
 
-Validation steps:
+List only addresses that you run or trust.
 
-1. Decode the JWT header to extract the `kid` (key ID).
-2. Look up the signing key in the cached JWKS.
-3. If the `kid` is unknown, trigger an eager JWKS refresh (see caching below).
-4. Validate the JWT signature using one of the supported algorithms.
-5. Validate the `iss` claim matches the configured issuer.
-6. Validate the `aud` claim matches the configured audience.
-7. Extract scopes from the `scope` claim (space-separated string) or the `scp` claim (JSON array).
+## How Labby checks a token
 
-Labby-issued access JWTs also require a nonempty `azp` authorized-party client
-ID with no leading or trailing whitespace. The verified value is carried in a
-separate request extension and exposed as optional `authorized_client_id` in
-[gateway client observations](../services/GATEWAY.md#inbound-clients). It is
-not derived from the self-declared MCP client name/version. A token issued with
-a refresh token also has `grant_family`, a random name of that grant which stays
-the same when it is renewed. It is no credential. Open agent host connections
-use it to end with their own grant. Machine, enterprise and older tokens do not
-have it. Source:
-[JWT validation](../../crates/labby-auth/src/jwt.rs) and
-[auth middleware](../../crates/labby-auth/src/middleware.rs).
+An app sends `Authorization: Bearer <token>`. The browser uses a cookie, and a CSRF token for changes. Keys for one project are [checked differently](#the-first-owner-and-keys-for-one-project). For a token from a sign-in, Labby:
 
-### Supported Algorithms
+1. reads the key ID (`kid`) from the token
+2. looks for that key among the ones it knows
+3. fetches the keys again if it isn't there
+4. checks the signature
+5. checks that `iss` is the right issuer
+6. checks that `aud` is the address the token is for
+7. reads the permissions from `scope` (words with spaces) or `scp` (a list)
 
-- Labby-issued access tokens: EdDSA (Ed25519)
-- Google ID tokens: RS256 verification only
+Labby's own tokens also need `azp`, the ID of the app, not empty and without spaces around it. [The list of connected apps](../services/GATEWAY.md#who-is-connected-to-labby) shows it as `authorized_client_id`. It isn't the name and version that an app says about itself.
 
-### Scopes
+A token that can be renewed also has `grant_family`, a random name that stays the same through renewals. It opens nothing. Connections to the agent host use it to end together with their sign-in. Tokens of machines and companies, and older ones, don't have it. The code is in [`jwt.rs`](../../crates/labby-auth/src/jwt.rs) and [`middleware.rs`](../../crates/labby-auth/src/middleware.rs).
 
-Current Labby tokens use the standard space-delimited `scope` claim.
+### Kinds of signature
+
+- Labby's own tokens: EdDSA (Ed25519)
+- Google's ID tokens: RS256, only for checking
+
+### Permissions in a token
+
+Labby writes them in the standard `scope` field, with spaces between them.
 
 ### AuthContext
 
-On successful validation, an `AuthContext` is injected into the request extensions:
+Once a token is accepted, the request carries an `AuthContext` that the code behind it can read:
 
-- `sub` — the authenticated user/client identifier from the `sub` claim.
-- `scopes` — granted scopes.
-- `issuer` — token issuer.
+- `sub`: who the person or app is
+- `scopes`: what they may do
+- `issuer`: who issued the token
 
-Downstream handlers can read `AuthContext` from request extensions for audit trails and scope-gated access.
+Older tokens, from before Labby recorded where an identity comes from, still get an `AuthContext`, so ordinary addresses work. They get no `VerifiedIdentity`, so everything that depends on who exactly it is refuses them. A token whose record of this is broken or contradicts itself is refused completely.
 
-Signature-valid access tokens minted before canonical identity provenance was
-introduced still receive `AuthContext` for compatibility with ordinary
-authenticated routes. They do not receive a `VerifiedIdentity` extension, so
-project/access boundaries and other identity-gated handlers fail closed.
-Malformed, incomplete, or conflicting provenance remains an authentication
-failure rather than falling back to this legacy-token behavior.
+## Getting and renewing tokens
 
-## Token Exchange
-
-`POST /token` supports:
+`POST /token` takes:
 
 - `grant_type=authorization_code`
 - `grant_type=refresh_token`
-- `grant_type=client_credentials` when a machine client is configured
-- `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer` when an enterprise
-  issuer is configured
+- `grant_type=client_credentials`, if you set up a machine client
+- `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`, if you set up a company's issuer
 
-Current constraints:
+What to know:
 
-- authorization-code redemption is atomic and single-use
-- Google renewable grants require a reusable subject-scoped Google refresh
-  credential; Authelia grants renew against local policy without an IdP refresh token
-- successful refresh grants atomically rotate the local refresh token; the old
-  token cannot initiate another rotation. An exact bounded retry may return
-  the persisted successor response after current authorization is revalidated;
-  this recovery path does not mint another token
-- `POST /revoke` implements idempotent refresh-token revocation
-- machine clients are preregistered out of band with
-  `LABBY_AUTH_MACHINE_CLIENTS_JSON` and authenticate with `client_secret_basic`
-  or RFC 7523 `private_key_jwt`
-- trusted enterprise ID-JAG issuers are configured with
-  `LABBY_AUTH_ENTERPRISE_ISSUERS_JSON`; assertions must use
-  `typ=oauth-id-jag+jwt` and are issuer, audience, client, resource, scope,
-  expiry, signature, and replay validated
-- successful and failed `/token` responses must send `Cache-Control: no-store`
-  and `Pragma: no-cache`
+- A code works once.
+- With Google, Labby can renew only if it has a Google sign-in of that person that can be renewed. With Authelia, it renews by its own rules.
+- Each renewal gives a new refresh token, and the old one can't start another renewal. If the answer got lost, an app that repeats exactly the same request within a short time can get the same answer again, after Labby has checked the person's rights. That makes no further token.
+- `POST /revoke` ends a refresh token, and doing it twice is fine.
+- You register machine clients in `LABBY_AUTH_MACHINE_CLIENTS_JSON`. They prove themselves with `client_secret_basic` or `private_key_jwt` (RFC 7523).
+- You list a company's issuers in `LABBY_AUTH_ENTERPRISE_ISSUERS_JSON`. Their tokens must have `typ=oauth-id-jag+jwt`. Labby checks the issuer, audience, client, address, permissions, end date and signature, and that each is used only once.
+- Every answer of `/token`, good or bad, must have `Cache-Control: no-store` and `Pragma: no-cache`.
 
-Example machine-client configuration:
+An example of a machine client:
 
 ```json
 [
@@ -1306,14 +824,7 @@ Example machine-client configuration:
 ]
 ```
 
-For `private_key_jwt`, omit `client_secret` and provide a standard `jwks`
-document — machine clients are preregistered, so they carry inline keys only,
-unlike CIMD clients which may also publish `jwks_uri`. Enterprise issuer
-entries use `issuer`, either `jwks_uri` (HTTPS) or
-an inline `jwks`, and an optional `allowed_client_ids` list. Remote CIMD and
-JWKS reads reject redirects, non-HTTPS URLs, private/loopback DNS results, and
-oversized CIMD responses; successful documents are cached according to
-`Cache-Control: max-age`.
+For `private_key_jwt`, leave out `client_secret` and add the public keys as `jwks`. Machine clients can't use `jwks_uri`. An issuer has `issuer`, either `jwks_uri` (HTTPS) or `jwks`, and if you like `allowed_client_ids`. When Labby fetches documents or keys, it follows no redirects, accepts only HTTPS and public addresses, and limits the size of client documents. It keeps what it fetched as long as `Cache-Control: max-age` says.
 
 ### Tokens tied to the client (DPoP)
 
@@ -1371,109 +882,46 @@ Limits:
 - Behind a reverse proxy the proof's address must be the public one, so
   `LABBY_PUBLIC_URL` must be right.
 
-### Auth Failure Semantics
+### When something goes wrong
 
-Labby distinguishes unauthenticated callers from internal auth outages.
+Labby keeps "you aren't signed in" and "something inside Labby failed" apart:
 
-Rules:
+- `/auth/session` says that nobody is signed in only if that is really so.
+- If the database, the signing key or the sign-in service fails, the answer must be a 5xx error in Labby's usual form, never `authenticated: false`.
+- If `/auth/logout` fails, it says so.
+- Log lines about the sign-in service must keep the same `kind` for the same failure.
 
-- `/auth/session` returns an unauthenticated result only when the request truly
-  lacks a valid session
-- auth store, signing-key, provider, or persistence failures stay 5xx-class and
-  use canonical error envelopes
-- `/auth/logout` failures are surfaced as structured errors rather than being
-  treated as best-effort success
-- provider-facing logs must preserve stable `kind` classification when transport,
-  status, decode, or grant failures happen
+`GET /auth/session` answers:
 
-Browser-session introspection semantics:
+- `200` with `authenticated: false` when nobody is signed in. `login_available` says whether signing in in the browser is set up at all.
+- **Settings > Sign-in providers** shows **Browser sign-in** as Active only if `login_available` is `true`. With only a token it shows Off, also to someone who used the token to get in.
+- With `Authorization: Bearer <LABBY_MCP_HTTP_TOKEN>`, `authenticated: true` with `sub: "static-bearer"` and an empty `csrf_token`, which a token doesn't need. Its rights are found like anyone's (see [the fields](#get-authsession-authenticated-body)): `is_admin` is `true` in the state `transport`, and in `ready` only if that person holds `platform.manage`. This lets tools such as `agent-browser --headers` use the web console.
 
-- `GET /auth/session` returns `200` with `authenticated: false` only for a true
-  logged-out outcome
-- the same payload includes `login_available` so browser clients can suppress
-  the hosted-login CTA when OAuth browser login is not configured
-- **Settings > Sign-in providers** shows **Browser sign-in** as Active only when
-  `login_available` is `true`. A server that offers only the bearer token shows
-  it as Off, also to an operator who signed in to the console with that token
-- a request that carries `Authorization: Bearer <LABBY_MCP_HTTP_TOKEN>` gets
-  `authenticated: true` with `sub: "static-bearer"` and an empty `csrf_token`
-  (CSRF is unnecessary for bearer-authenticated requests). Its authority is
-  resolved like any other identity (see the field table under
-  [Frontend Expectations](#frontend-expectations)): `is_admin` is `true` in the
-  `transport` state, and in the `ready` state only when the resolved Principal
-  holds `platform.manage`. This lets automation tooling (e.g.
-  `agent-browser --headers`) drive the UI alongside OAuth browser users
-- internal failures from session lookup, persistence, signing, or provider
-  coordination remain structured 5xx responses instead of collapsing into
-  `authenticated: false`
+### Making the first owner in the browser
 
-### Access owner bootstrap
+`POST /v1/access/bootstrap-owner` exists only if people can sign in in the browser, and is stricter than other `/v1` addresses. It needs a signed-in browser with a matching `X-CSRF-Token`, a verified identity, `lab:admin`, and an email from `LABBY_AUTH_ADMIN_EMAIL`. The email only opens this one door. The owner is then remembered by their sign-in service and ID.
 
-`POST /v1/access/bootstrap-owner` is mounted only when OAuth browser state is
-configured and is stricter than ordinary `/v1` routes. It accepts only an OAuth browser session with a matching `X-CSRF-Token`,
-middleware-derived canonical `VerifiedIdentity`, `lab:admin`, and an
-authenticated email equal to `LABBY_AUTH_ADMIN_EMAIL`. The email is the
-eligibility gate for this initial operation; the durable Principal link uses
-the verified provider issuer and subject.
+No token, local access, MCP, command line or stdio can replace this. The answer is `{"status":"created"}` or `{"status":"already_applied"}` with `Cache-Control: private, no-store`. Errors have Labby's usual form, and those about the sign-in or CSRF the form of the sign-in. Without browser sign-ins, the address answers `404`. See [People and permissions](../services/ACCESS.md).
 
-Bearer authentication, static/local credentials, MCP, CLI, stdio, and loopback
-origin do not substitute for those requirements. Success returns only
-`{"status":"created"}` or `{"status":"already_applied"}` with
-`Cache-Control: private, no-store`; handler failures use the canonical agent error
-envelope, while authentication and CSRF failures retain the shared auth-middleware
-envelope. Without OAuth browser state, the route is absent and returns `404`
-before body validation. See [Access Owner Bootstrap](../services/ACCESS.md).
+The list of people is a database of its own, always at `$LABBY_HOME/access.db` (normally `~/.labby/access.db`). `LABBY_AUTH_SQLITE_PATH` doesn't move it. An address for a choice of servers is tied to a Project with `target.project_id`. Adding and testing an address take `--project-id`. An update keeps it unless you give another `--project-id` or `--clear-project-id`.
 
-The access-control database is separate from the OAuth authorization store. It
-is fixed at the absolute path `$LABBY_HOME/access.db` (default
-`~/.labby/access.db`); `LABBY_AUTH_SQLITE_PATH` does not relocate it. A
-gateway-subset protected route opts into Project authorization context with
-`target.project_id`. Route add/test accept `--project-id`; update preserves the
-current binding unless `--project-id` replaces it or `--clear-project-id`
-explicitly removes it.
+**What happens when you take an email off the list** (`DELETE /v1/auth/allowed-emails/{email}`):
 
-Allowlist removal is an immediate revocation boundary for renewable browser
-and upstream credentials and for the durable access the entry granted.
-`DELETE /v1/auth/allowed-emails/{email}` first revokes, in the access store,
-the Initial Team membership, default-Project membership, and platform
-administrator grant that allowlist admission created for every
-provider-verified identity of the email (audited as
-`access.allowlist.revoke`; see [Access](../services/ACCESS.md#onboard-a-teammate-no-access-yet)).
-For the optional MCP Team onboarding policy, its original automatic Member grant
-is revoked too (audited as `access.mcp_team_onboarding.revoke`); other Teams and
-manually changed Team roles remain. Labby then resolves every subject associated with the email and atomically removes
-the allowlist entry, browser sessions, local refresh grants, pending
-authorization codes, and central Google provider credentials while advancing
-the provider revocation epochs. Before the request succeeds, Labby also evicts
-the subjects from its OAuth client cache and drains their generic,
-subject-scoped, relay, and task-retained upstream peers. A later upstream use
-must therefore authorize again instead of reusing an old credential or
-connection.
+1. Labby takes back what the list gave to every account with that verified email: the first Team, the default Project and admin rights. The record says `access.allowlist.revoke` (see [let someone in](../services/ACCESS.md#let-someone-in)). If they joined a Team by themselves through a team's MCP server, that goes too (`access.mcp_team_onboarding.revoke`). Other Teams, and roles that somebody changed by hand, stay.
+2. In one step it removes the entry, their browser sign-ins, their refresh tokens, unfinished sign-ins and their stored Google sign-in.
+3. Before it answers, it also closes all their connections to your servers. To use one again they have to sign in again.
 
-Already-issued signed access tokens are stateless and therefore remain usable
-only until their configured `LABBY_AUTH_ACCESS_TOKEN_TTL_SECS` expiry (3600
-seconds by default); removal prevents them from being renewed. This bounded
-residual lifetime is the only intentionally non-immediate part of allowlist
-revocation.
+An access token they already have works until it runs out (`LABBY_AUTH_ACCESS_TOKEN_TTL_SECS`, 3600 seconds unless you changed it) and can't be renewed. That is the only part that isn't immediate, and it is on purpose.
 
-### Frontend Expectations
+### What the web console must do
 
-The web UI and server-side frontend adapter must treat auth state as a three-way
- distinction:
+It must tell three states apart: `loading`, `unauthenticated` and `auth_error`. It must also:
 
-- `loading`
-- `unauthenticated`
-- `auth_error`
-
-They must also:
-
-- capture response `x-request-id` values on failures
-- avoid showing a hosted-login CTA unless hosted login is actually available
-- keep the sign-in methods the server last advertised when a session check is
-  refused (`401` or `403`) or fails, because those answers do not state them
-- invalidate or refresh cached session state when later requests fail with
-  `auth_failed` or a CSRF-style `validation_failed` response
-- not treat unrelated validation failures as implicit logout/session-expiry events
+- keep the `x-request-id` of a failed answer
+- offer the sign-in page only if there is one
+- remember which ways to sign in the server last named when a check is refused (`401` or `403`) or fails, because those answers don't say
+- check again who is signed in when a later request fails with `auth_failed`, or with `validation_failed` because of the CSRF token
+- not take other validation errors for a sign-out
 
 #### `GET /auth/session` authenticated body
 
@@ -1483,15 +931,15 @@ three values (`crates/labby/src/api/browser_session.rs`,
 
 | `authority_state` | Meaning | `authority` | `remediation` |
 | --- | --- | --- | --- |
-| `ready` | The identity is linked to a durable Principal. | `{principal_id, organization_id, authority_generation}` | absent |
-| `transport` | No durable access store exists on this process yet (owner bootstrap has not run or is still pending, the store was unavailable as Labby started, or this process is not the lifecycle owner). Authority is projected from the transport credential only. The UI offers owner setup when `owner_bootstrap_available` is true and shows "No access yet" otherwise. | `null` | text telling the operator to complete owner bootstrap |
-| `unprovisioned` | The identity signed in, but no Principal link exists. The UI shows "No access yet". Signing out and in again does not change this. | `null` | "This identity is authenticated but has no access authority yet. Ask an administrator to add this identity to a team." |
+| `ready` | The sign-in belongs to a person in Labby's list. | `{principal_id, organization_id, authority_generation}` | absent |
+| `transport` | This Labby has no list of people yet (there is no owner, the list wasn't available when Labby started, or another process is in charge of it). Only the token or sign-in itself decides. The UI offers owner setup when `owner_bootstrap_available` is true and shows "No access yet" otherwise. | `null` | text telling the admin to finish setting up the owner |
+| `unprovisioned` | They signed in, but aren't in Labby's list of people. The UI shows "No access yet". Signing out and in again does not change this. | `null` | "This identity is authenticated but has no access authority yet. Ask an administrator to add this identity to a team." |
 
 The server `remediation` string is canonical; the web UI shows it and falls
 back to a built-in one only when the field is absent. The exception
 is a `transport` session that is not offered owner setup: it gets the UI's own
 text, because the server's describes a step that person cannot take. Onboarding
-steps are in [Onboard a teammate](../services/ACCESS.md#onboard-a-teammate-no-access-yet).
+steps are in [Onboard a teammate](../services/ACCESS.md#let-someone-in).
 
 Other fields present in all three states: `authenticated`, `login_available`,
 `is_admin`, `is_configured_admin`, `user` (`sub`, `email`), `project_id`,
@@ -1504,11 +952,7 @@ lists are empty and the IDs are `null`.
   `platform.manage`; in `transport` it reflects whether the transport
   credential carries `lab:admin`; in `unprovisioned` it is always `false`.
 - `is_configured_admin` is `true` only for a browser session whose email is
-  listed in `LABBY_AUTH_ADMIN_EMAIL`, in every authority state. It is the
-  predicate the administrator-list (`setup.settings.env.update` for the
-  `authentication` section) and allowlist (`/v1/auth/allowed-emails`) routes
-  enforce; `is_admin` alone, which every allowlist-admitted admin holds, does
-  not reach them. The web UI shows those controls only when it is `true`.
+  listed in `LABBY_AUTH_ADMIN_EMAIL`, in all three states. Only these people may change the list of admins (`setup.settings.env.update`, section `authentication`) and the list of allowed emails (`/v1/auth/allowed-emails`). `is_admin` isn't enough for that. The web console shows both only when this is `true`.
 - `owner_bootstrap_available` is `true` only when `authority_state` is
   `transport` and the caller is an OAuth browser session for the same subject,
   holding `lab:admin`, whose email equals `LABBY_AUTH_ADMIN_EMAIL`. It is always
@@ -1525,31 +969,22 @@ shape: `authenticated: true`, `login_available: false`, `is_admin: true`,
 and [route catalog](../generated/api-routes.md). Update their authored schemas
 and regenerate when those contracts change; do not hand-edit generated files.
 
-### OAuth Error Kinds
+### Kinds of errors
 
-Most auth-route failures use the canonical error envelope described in
-[Errors and recovery](../dev/ERRORS.md).
+Most errors have the form described in [Errors and recovery](../dev/ERRORS.md). Two are special:
 
-Documented auth-specific exception:
+- `invalid_grant` is the standard error for a code or refresh token that ran out, isn't known or doesn't fit
+- `oauth_needs_reauth` comes with `401 Unauthorized` when Google refuses to renew (`invalid_grant`). The app has to connect again with a new sign-in
 
-- `invalid_grant` remains a stable OAuth token/authorization error for
-  authorization-code and refresh-token redemption failures such as expired,
-  unknown, or mismatched grants
-- `oauth_needs_reauth` is returned with `401 Unauthorized` when Google rejects
-  the provider refresh token with `invalid_grant`; the client must reconnect to
-  complete a new interactive authorization flow
+## How apps find the sign-in
 
-## RFC 9728 Protected Resource Metadata
-
-Labby exposes a metadata endpoint so MCP clients can discover which authorization server to use:
+An app asks Labby where to sign in, before it has any token:
 
 ```http
 GET /.well-known/oauth-protected-resource
 ```
 
-This endpoint is **unauthenticated** — clients need it before they have a token.
-
-Response:
+**Nobody has to be signed in** to read this. The answer:
 
 ```json
 {
@@ -1560,36 +995,31 @@ Response:
 }
 ```
 
-### WWW-Authenticate Header
+### The hint in a 401
 
-When a request fails authentication (401), the response includes:
+If a request isn't signed in, the 401 says where to look:
 
 ```http
 WWW-Authenticate: Bearer resource_metadata="https://lab.example.com/.well-known/oauth-protected-resource", scope="lab:read"
 ```
 
-This header is only included when `LABBY_PUBLIC_URL` is configured. If not, the
-header is omitted rather than advertising localhost. Challenges for read-only
-discovery use `scope="lab:read"`; execution and administrative operations may
-step up to `lab` or `lab:admin` without changing the protected resource.
+Labby sends this only if `LABBY_PUBLIC_URL` is set, and never names `localhost`. For reading it asks for `scope="lab:read"`. Running tools or managing Labby can need `lab` or `lab:admin`, at the same address.
 
-## Gateway-Managed Route Metadata
+## Servers with an address of their own
 
-Gateway-managed protected MCP routes publish route-specific OAuth protected
-resource metadata under the public route host:
+Each such address has its own description, at its own host:
 
 ```http
 GET /.well-known/oauth-protected-resource/<route-path>
 ```
 
-For a route configured as `public_host = "mcp.example.com"` and
-`public_path = "/telemetry"`, clients discover:
+With `public_host = "mcp.example.com"` and `public_path = "/telemetry"` that is:
 
 ```http
 GET https://mcp.example.com/.well-known/oauth-protected-resource/telemetry
 ```
 
-The metadata `resource` value is the public MCP resource:
+`resource` is the public address:
 
 ```json
 {
@@ -1600,103 +1030,64 @@ The metadata `resource` value is the public MCP resource:
 }
 ```
 
-An unauthenticated request to the route returns a route-specific challenge:
+A request without a sign-in gets a hint for this address:
 
 ```http
 WWW-Authenticate: Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/telemetry"
 ```
 
-OAuth clients must request a token for the route resource
-`https://mcp.example.com/telemetry` and present that token to
-`https://mcp.example.com/telemetry`. The backend MCP URL remains private and must
-not appear in public metadata, public challenges, or public error bodies.
+An app has to ask for a token for `https://mcp.example.com/telemetry` and use it there. The real address of the server behind it stays private. It must not appear in the description, the hint or an error.
 
-Gateway-managed public MCP routes validate Labby OAuth JWTs whose audience is
-the route resource. A route without a Project also accepts `LABBY_MCP_HTTP_TOKEN`
-as on root `/mcp`, unless `disable_static_token_with_oauth` is set; a
-Project-bound route rejects it.
+Labby accepts its own tokens made for exactly this address. Without a Project it also takes `LABBY_MCP_HTTP_TOKEN`, as `/mcp` does, unless `disable_static_token_with_oauth` is set. An address tied to a Project refuses that token.
 
-Disabled or unknown protected routes must not advertise protected-resource
-metadata or proxy to a backend. They should fail with a stable public error that
-does not leak backend origins, backend paths, private IPs, or token env var
-names.
+An address that is turned off or doesn't exist must not be described or passed on. Its error must not show hosts, paths, private IPs or names of variables. [Give a server an address of its own](../services/GATEWAY.md#give-a-server-an-address-of-its-own) has all settings and `curl` examples to check them.
 
-Full route configuration and curl verification examples live in
-[GATEWAY.md](../services/GATEWAY.md#gateway-managed-protected-mcp-routes).
+## Sign-ins for `labby proxy`
 
-## Direct Stdio Proxy OAuth
-
-`labby proxy --auth oauth` uses the same stable Labby authorization-server
-issuer but creates an ephemeral protected resource for the exact printed proxy
-URL. The external port and MCP path are both part of the JWT audience:
+`labby proxy --auth oauth` uses your running Labby for the sign-in, with a token for exactly the address it prints. Port and path are part of that:
 
 ```text
 https://node.example.ts.net:53147/mcp
 ```
 
-A random-port run is therefore a new resource on every invocation. Prefer a
-fixed proxy port for a long-lived connector configuration.
+With a random port, every start is a new address. Choose a fixed port for an app you want to keep connected.
 
-Before publication, the CLI verifies the live daemon's issuer metadata, JWKS,
-and gateway action inventory, then uses authenticated `POST /v1/gateway` action
-dispatch to create, renew, and release the resource lease. There are no
-route-local or dedicated `/v1/internal/*` lease endpoints. Normal shutdown
-releases the lease; a forced termination recovers through the 120-second TTL
-and the daemon's periodic expiry sweep.
+Before it opens, the command checks that the running Labby describes its sign-in, has its keys and offers the needed actions. Then it reserves the address through `POST /v1/gateway`, renews that while it runs, and gives it back at the end. If it is killed, the reservation ends by itself after 120 seconds. There are no special addresses for this under `/v1/internal/*`.
 
-Unlike configured Gateway protected routes, the direct proxy serves metadata
-at the origin root, with no route suffix:
+Its description is at the top of the host, without the path:
 
 ```http
 GET https://node.example.ts.net:53147/.well-known/oauth-protected-resource
 ```
 
-The document's `resource` remains the exact `/mcp` URL above, and the
-`WWW-Authenticate` challenge points to that root metadata document. A token for
-the same host with another port or path is rejected. Local HTTP OAuth is not
-supported because resource leases accept HTTPS audiences; startup fails rather
-than downgrading to bearer or none.
+`resource` in it is still the whole address with `/mcp`, and the hint in a 401 points there. A token for another port or path is refused. Sign-ins need HTTPS. With plain HTTP the command stops, and doesn't switch to a token or to no sign-in.
 
-See the [stdio MCP proxy guide](../guides/STDIO_MCP_PROXY.md#oauth-resource-lifecycle)
-for daemon discovery, lease timing, fixed-port guidance, and troubleshooting.
+The [stdio MCP proxy guide](../guides/STDIO_MCP_PROXY.md#how-the-oauth-sign-in-works) has more on finding Labby, the times, fixed ports and problems.
 
-## Troubleshooting ChatGPT MCP Connectors
+## When ChatGPT can't connect
 
-Use this checklist when a ChatGPT custom MCP connector fails during dynamic
-client registration, OAuth, or the first MCP request after OAuth succeeds. The
-important split is **which layer returned the error**: edge proxy, Labby's auth
-server, Labby's protected-route auth, or the protected-route backend.
+First find out **who** sent the error: your proxy or Cloudflare, Labby's sign-in, the address you opened, or the server behind it.
 
-### Dynamic client registration returns 403
+### "Registration endpoint returned 403"
 
-ChatGPT may show:
+ChatGPT shows:
 
 ```text
 Dynamic client registration failed: registration endpoint returned 403
 ```
 
-First verify whether `POST /register` reached the origin. In an nginx/SWAG
-front end, look for ChatGPT/OpenAI user agents around the failure time:
+Did `POST /register` reach your computer? In nginx or SWAG, look for ChatGPT around that time:
 
 ```bash
 grep -E 'POST /register|/\.well-known/oauth|GET /mcp|POST /mcp' \
   /path/to/nginx/access.log | tail -n 80
 ```
 
-Interpretation:
+- You see `GET /.well-known/oauth-protected-resource/<path>` and `GET /.well-known/oauth-authorization-server`, but no `POST /register`: something in front of Labby blocked it.
+- `POST /register` is there with a 4xx: look at Labby's log and the allowed redirect addresses.
+- `POST /register` is there with a 201: registering worked. Go on with the next section.
 
-- `GET /.well-known/oauth-protected-resource/<path>` and
-  `GET /.well-known/oauth-authorization-server` reach the origin, but
-  `POST /register` is absent: the edge proxy or WAF blocked DCR before Labby
-  saw it.
-- `POST /register` reaches the origin and returns 4xx: inspect Labby logs and
-  redirect allowlist config.
-- `POST /register` reaches the origin and returns 201: DCR itself is not the
-  current failure; continue to the OAuth/token/MCP checks below.
-
-When Cloudflare proxying is enabled, a WAF/bot rule can block ChatGPT's DCR
-POST while allowing metadata GETs. Confirm the origin path by bypassing
-Cloudflare with `--resolve`:
+Cloudflare can block ChatGPT's `POST` and let the `GET` requests through. Go around it with `--resolve` to check:
 
 ```bash
 WAN_IP=203.0.113.10
@@ -1718,13 +1109,9 @@ curl --resolve "$ISSUER:443:$WAN_IP" \
   }'
 ```
 
-Use the actual callback URI from the failed connector when reproducing a
-redirect-allowlist problem; the placeholder above is only the expected shape.
+To test the redirect addresses, use the real one from the connection that failed. The one above only shows the form.
 
-If the direct-origin POST returns 201 but ChatGPT still gets 403, fix the edge
-configuration, not Labby. The simplest operational fix is to make the connector
-host DNS-only instead of Cloudflare-proxied. Alternatively, add a narrow WAF
-bypass for the OAuth/MCP paths used by MCP clients:
+If this gives 201 and ChatGPT still gets 403, change Cloudflare and not Labby. The easiest way is to set the host to DNS only. Or add an exception for just these paths:
 
 - `/.well-known/oauth-protected-resource*`
 - `/.well-known/oauth-authorization-server*`
@@ -1733,56 +1120,41 @@ bypass for the OAuth/MCP paths used by MCP clients:
 - `/token`
 - `/mcp`
 
-If Labby rejects the DCR POST itself, check the redirect URI ChatGPT registered
-and compare it with `LABBY_AUTH_ALLOWED_REDIRECT_URIS` or
-`[auth].allowed_client_redirect_uris`. Current ChatGPT custom connectors use
-callbacks shaped like:
+If Labby itself refuses, compare ChatGPT's redirect address with `LABBY_AUTH_ALLOWED_REDIRECT_URIS` or `[auth].allowed_client_redirect_uris`. ChatGPT may use one like this:
 
 ```text
 https://chatgpt.com/connector/oauth/<callback-id>
 ```
 
-Older flows may use:
+or an older one:
 
 ```text
 https://chat.openai.com/aip/plugin-callback
 ```
 
-When `LABBY_AUTH_ALLOWED_REDIRECT_URIS` is set explicitly, it replaces product
-defaults. Include both the current and legacy ChatGPT callback patterns if the
-deployment needs to support both.
+Your own list replaces the built-in one, so put both in if you need both.
 
-### OAuth completes, but ChatGPT says it cannot connect
+### You signed in, but ChatGPT can't connect
 
-ChatGPT may complete the browser OAuth flow, then show:
+ChatGPT shows:
 
 ```text
 There was a problem connecting <name>. Try again later.
 ```
 
-Check the request sequence at the origin:
+Look at the requests:
 
 ```bash
 grep -E 'POST /token|POST /mcp|/\.well-known/oauth' \
   /path/to/nginx/access.log | tail -n 80
 ```
 
-Common signatures:
+- `POST /token` gives 200 and then `POST /mcp` gives 401: the token is fine, the first real request failed.
+- Labby's log says `protected MCP route auth failed: missing bearer token`: ChatGPT sent no token, or didn't find the description of this address.
+- It says `protected MCP route auth failed: JWT validation failed`: the token is for another address or from another issuer.
+- It says `protected MCP route auth accepted` and then `protected MCP route proxy finish ... status=401`: Labby accepted the token, and the server behind the address refused, because Labby sent no sign-in to it.
 
-- `POST /token` returns 200, then `POST /mcp` returns 401:
-  token exchange worked; the failure is the first MCP request.
-- Labby logs `protected MCP route auth failed: missing bearer token`:
-  the client did not send a bearer token, or it did not discover the
-  route-specific metadata challenge correctly.
-- Labby logs `protected MCP route auth failed: JWT validation failed`:
-  the access token issuer or audience does not match the public route resource.
-- Labby logs `protected MCP route auth accepted`, then
-  `protected MCP route proxy finish ... status=401`:
-  Labby accepted ChatGPT's OAuth token, then proxied the request to a backend
-  that rejected the unauthenticated upstream request.
-
-The last case is easy to create accidentally when publishing a friendly root
-URL. This is wrong for a route that should expose Labby itself:
+The last one happens easily if you want a nicer address for Labby itself. This is **wrong** for that:
 
 ```toml
 [[protected_mcp_routes]]
@@ -1794,13 +1166,7 @@ backend_url = "https://mcp.example.com/mcp"
 scopes = ["mcp:read", "mcp:write"]
 ```
 
-That configuration validates the OAuth token for `https://example.com/mcp`,
-then forwards to another protected public MCP endpoint without an upstream
-credential. The backend returns 401.
-
-For a public route that should expose a scoped Labby gateway surface, use a
-`gateway_subset` target instead. Gateway subsets are mounted in-process after
-the public route's OAuth check, so there is no second public auth hop:
+It checks the token for `https://example.com/mcp` and then passes the request on to another address that also wants a sign-in. To offer a choice of Labby's servers, use `gateway_subset`. Labby then answers itself, with no second sign-in:
 
 ```toml
 [[protected_mcp_routes]]
@@ -1818,16 +1184,14 @@ services = ["gateway"]
 expose_code_mode = true
 ```
 
-Gateway-subset routes are mounted when `labby serve` starts. Editing a running
-route through the live gateway may return `restart_required`; update
-`config.toml` and restart the service:
+Labby sets up such addresses when it starts. If you change one while it runs, you may get `restart_required`. Change `config.toml` and restart:
 
 ```bash
 systemctl restart labby.service
 labby route get root --json
 ```
 
-After restart, verify the public challenge and route metadata:
+Then check from outside:
 
 ```bash
 curl -sS -D - -o /tmp/mcp-unauth-body https://example.com/mcp
@@ -1836,17 +1200,12 @@ cat /tmp/mcp-unauth-body
 curl -sS https://example.com/.well-known/oauth-protected-resource/mcp
 ```
 
-Expected properties:
+- `GET /mcp` without a sign-in gives 401.
+- `WWW-Authenticate` names `https://example.com/.well-known/oauth-protected-resource/mcp`.
+- The description has `"resource": "https://example.com/mcp"`.
+- The sign-in server in it is the one from `LABBY_PUBLIC_URL`.
 
-- `GET /mcp` without auth returns 401
-- `WWW-Authenticate` points to
-  `https://example.com/.well-known/oauth-protected-resource/mcp`
-- protected-resource metadata has
-  `"resource": "https://example.com/mcp"`
-- authorization server metadata points to the issuer configured by
-  `LABBY_PUBLIC_URL`
-
-After a real connector retry, Labby service logs should show the happy path:
+After ChatGPT has connected, the log shows:
 
 ```text
 oauth token response minted access token
@@ -1855,168 +1214,77 @@ initializing HTTP MCP session handler ... route_scope=protected:<route-name>
 tool list ok
 ```
 
-On a `gateway_subset` route, `mcp:read` counts as `lab:read` and `mcp:write` as
-`lab`, so a token with the default route scopes can list and run the tools the
-route exposes. At Labby's main MCP address these two scopes give no tools.
+**What ChatGPT may do there.** At an address for a choice of servers, `mcp:read` counts as `lab:read` and `mcp:write` as `lab`, so a token with the usual permissions can list and run the tools. At Labby's main MCP address these two give no tools.
 
-In Code Mode visibility, ChatGPT sees the small Labby-owned synthetic surface
-instead of one action per upstream tool. `codemode_read` accepts `lab:read`,
-`lab`, or `lab:admin` and can invoke only tools whose live descriptor explicitly
-sets `readOnlyHint: true` without a contradictory `destructiveHint: true`.
-`codemode` and the optional `codemode_ui` require `lab` or `lab:admin` and retain
-full execution authority. On the root gateway, the always-available `mcp_app`
-control tool uses the same read/open scopes, while changing Labby-owned app
-visibility requires `lab:admin`. Fresh installs expose its manager UI by default;
-an operator can disable that UI resource without removing the control tool. The
-control tool is omitted from protected subset routes
-so a subset-scoped token cannot mutate gateway-global UI visibility.
+With Code Mode, ChatGPT sees a few tools of Labby's and not every tool of every server:
 
-Gateway management actions on a protected `gateway_subset` route are bounded
-to that route's configured upstream allowlist. Every aggregate listing —
-`gateway.list`, `gateway.status`, `gateway.mcp.list`, `gateway.import_pending.list`,
-`gateway.import_tombstones.list`, and `gateway.skills.list` — contains only
-route-visible upstreams. Every operation that names a single upstream rejects
-one outside the subset as unknown: configuration, status, discovery,
-client-config, test, update, and remove, plus the MCP lifecycle operations
-(`enable`, `disable`, `restart`, `cleanup`), the `gateway.oauth.*` family, and
-the import and tombstone operations. A subset route additionally refuses
-`gateway.test` with an unsaved inline `spec`,
-which would otherwise execute an arbitrary stdio command outside the mounted
-subset. These restrictions apply even when the token has an admin scope; the
-route remains an authority boundary, not merely a catalog filter.
+- `codemode_read` works with `lab:read`, `lab` or `lab:admin`, and can only call tools marked `readOnlyHint: true` and not also `destructiveHint: true`.
+- `codemode` and the optional `codemode_ui` need `lab` or `lab:admin`, and can call everything that is allowed.
+- `mcp_app`, only at the main address, works with the same permissions as `codemode_read`. Changing which of Labby's widgets show needs `lab:admin`. Its page is on in a new Labby, and an admin can turn that page off without losing the tool. At an address for a choice of servers the tool is missing, because it would change something for the whole Labby.
 
-Creation is the deliberate exception. `gateway.add` and
-`gateway.import_pending.approve` are not bounded by the route's allowlist — the
-upstream they create does not exist yet, so there is nothing to check a name
-against — and they may create an upstream the route does not expose. Alongside
-them the gateway-global mutation surface — `gateway.reload`,
-`gateway.protected_route.*`,
-`gateway.loadout.*`, `gateway.service_config.set`,
-`gateway.code_mode.set`, `gateway.discover`, and `gateway.import` with
-`all: true` — is not bounded by the route's upstream allowlist. That exemption
-does not grant mutation authority: the token's transport scope is a ceiling,
-and the caller must also hold durable `platform.manage` authority for changes
-owned by the installation, or `scope.manage` authority for an explicitly
-selected Team's loadouts and protected routes. Team selection does not grant
-installation authority. An admin-scoped subset token alone cannot authorize
-these mutations. See [durable authority and transport scopes](#browser-session-scopes-and-domain-admission)
-and [selecting the authority context](../access-control/MULTI_USER_AUTHORITY.md#selecting-the-authority-context).
-Do not treat a subset allowlist as the only authority boundary.
+**Managing servers at such an address.** Lists (`gateway.list`, `gateway.status`, `gateway.mcp.list`, `gateway.import_pending.list`, `gateway.import_tombstones.list`, `gateway.skills.list`) show only the servers of this address. Any other server is unknown there, for reading, testing, changing, removing, turning on and off, restarting, cleaning up, `gateway.oauth.*` and imports. `gateway.test` also refuses a new server's settings (`spec`), because that could start any command. This holds for admins too: the address is a real limit and not only a shorter list.
 
+Some actions aren't limited to those servers, because they create something new or change the whole Labby: `gateway.add` and `gateway.import_pending.approve`, which may add a server that this address doesn't show, and `gateway.reload`, `gateway.protected_route.*`, `gateway.loadout.*`, `gateway.service_config.set`, `gateway.code_mode.set`, `gateway.discover`, and `gateway.import` with `all: true`. That doesn't mean everyone may use them. The token only sets the most a caller can do. They must also be an admin in Labby's list of people (`platform.manage`), or for Loadouts and addresses of a Team they name, hold `scope.manage` there. Naming a Team gives no rights over the whole Labby, and an admin token for this address alone isn't enough. See [who gets in, and what they may do](#who-gets-in-and-what-they-may-do) and [choosing a Team](../access-control/MULTI_USER_AUTHORITY.md#selecting-the-authority-context). So don't treat the list of servers as the only limit.
 
-Synthetic Code Mode keeps ordinary raw upstream tools out of the approval-facing
-catalog. Upstream MCP App owners and callbacks pass through only when the same
-allowed upstream exposes a real native `ui://` app binding and proxies that
-resource; both `proxy_resources` and `expose_resources` are enforced. Callback
-metadata alone does not escape raw-tool suppression, ambiguous names fail
-closed, and destructive app tools require `lab` or `lab:admin` rather than
-`lab:read`.
+**Widgets.** With Code Mode on, a server's own tools stay out of the list that people approve. A widget and the tools it calls get through only if the same allowed server has a real `ui://` page for it and passes that page on. Both `proxy_resources` and `expose_resources` count. Only saying that a tool is for a widget isn't enough, a name that isn't clear is refused, and a widget's destructive tools need `lab` or `lab:admin`.
 
-For OAuth upstreams, the app tool catalog is taken only from that caller's cached
-subject connection. Native `ui://` reads resolve back to that same subject-bound
-upstream and preserve relay/cancellation metadata; a subject-scoped resource
-policy denial cannot fall through to a global connection. Other upstream churn
-remains discoverable inside `codemode.search(...)` / `codemode.describe(...)`
-without expanding the host Tool JSON.
+For a server with personal sign-ins, the widget's tools come only from that person's own connection, and so do its `ui://` pages. If a person may not read one, Labby never takes it from a shared connection. You still find everything else with `codemode.search(...)` and `codemode.describe(...)`.
 
-## Browser authorization and MCP caller scope
+## Your own sign-in to a server, and the shared one
 
-The gateway browser OAuth controls manage the shared upstream grant. A successful
-browser callback confirms that flow completed; it does not prove that a particular
-MCP connector can use the grant. Admin callers (`lab:admin`) use the shared gateway
-identity. Authenticated non-admin callers use their own subject and cannot borrow
-that shared grant. Repeating the browser authorization does not populate their
-personal credential entry. Missing, empty, or whitespace-only non-admin
-subjects fail closed, including Code Mode callers wrapped in host authority;
-that wrapper does not promote the caller to the shared operator grant.
+When an admin signs in to a server on the web console, that is the **shared** sign-in. Admins (`lab:admin`) use it. Everyone else needs **their own** and can never borrow the shared one, also not through Code Mode. Signing in again on the web console doesn't help them. If Labby doesn't know who is calling, it refuses. That a sign-in page finished doesn't prove that a certain app can use the result.
 
-The same subject boundary applies to Code Mode OpenAPI specs configured with
-`oauth_upstream`. The OpenAPI registry stores only the upstream name. At dispatch,
-the gateway resolves and refreshes the credential for the authenticated caller's
-verified `sub`, injects the resulting bearer after the sandbox boundary, and never
-falls back to another subject or to the shared operator credential. Missing subject,
-missing personal credentials, and route/tool-scoped OpenAPI execution fail closed.
+The same holds for APIs in Code Mode with `oauth_upstream`. Labby stores only the server's name there, looks up the caller's own sign-in for each call, and adds the token outside the script. Without a person or a sign-in of theirs, or at an address or in a run that is limited to certain tools, such a call is refused.
 
-When an upstream reports missing personal credentials, call the native Gateway
-service action `gateway.oauth.authorize` with `{ "upstream": "<name>" }` from
-a connector with `lab` scope. Creating a personal grant requires `scope.manage`;
-a `lab:read`-only connector cannot initiate authorization. Use a `lab`-scoped
-connector for the same account to establish the grant, then retry from the
-read-only connector. Open the returned `authorization_url` in a browser signed into the same
-Labby account, approve the upstream authorization, then retry the upstream call.
-On a Code Mode-enabled MCP connection, discover and describe the projected
-`gateway.gateway.oauth.authorize` action before calling it with the same
-`upstream` argument. Code Mode exposes it only when the verified personal caller
-has the required execution context; listing a tool is not proof that an
-upstream credential already exists or that authorization has completed.
-The action obtains the credential subject from the verified transport context,
-rejects subject overrides and route-hidden upstreams, and cannot replace central
-Google-provider or shared operator credentials. The callback requires the matching
-browser account and consumes the expiring PKCE state once. No admin scope is added.
+**If a server says that your sign-in is missing:**
 
-The authorization server returns to `LABBY_PUBLIC_URL`, while the browser's Labby
-session cookie exists only on the address where browser logins land. Those differ
-when `LABBY_GOOGLE_CALLBACK_URL` names another host. A callback that arrives without
-the caller's session is handed to the login address once, with the same request. A
-browser that is signed out there logs in once and then carries on. A browser signed
-in to a different account gets a page that names the account the sign-in belongs to,
-and the pending sign-in stays open until it expires. Only the account that started
-a personal sign-in can finish it.
+1. From an app with the `lab` permission, call `gateway.oauth.authorize` with `{ "upstream": "<name>" }`. You need `scope.manage` for a sign-in of your own. An app with only `lab:read` can't start one. Do it in another app with the same account, and then go on in the first.
+2. Open the `authorization_url` in a browser that is signed in to Labby with the same account, and agree.
+3. Try the call again.
 
-To send the browser back to another application after the callback, pass
-`return_to` with an `https` URL:
-`{ "upstream": "<name>", "return_to": "https://app.example/after" }`.
-Its origin must exactly match an entry in `[auth] personal_oauth_return_origins`
-(environment: `LABBY_AUTH_PERSONAL_OAUTH_RETURN_ORIGINS`, comma-separated):
+In Code Mode, search for `gateway.gateway.oauth.authorize` and describe it, and then call it with the same `upstream`. It shows only if you can use it. That a tool is listed doesn't prove that you are signed in to its server.
+
+Labby takes the person from the request itself, and refuses another name or a server that this address doesn't show. This can't replace the shared sign-in or the central Google one. Each page works once, runs out after a while, and has to be finished in the browser of the same account. Nobody becomes an admin through it.
+
+**If the browser lands on another address.** The server sends you back to `LABBY_PUBLIC_URL`, but your browser may be signed in to Labby at the host of `LABBY_GOOGLE_CALLBACK_URL`. Labby then sends you there once. If you aren't signed in there, you do that first and it goes on. If you are signed in as someone else, a page tells you which account this belongs to, and the sign-in stays open until it runs out. Only the account that began it can finish it.
+
+**Return to your own app.** Pass `return_to` with an `https` address: `{ "upstream": "<name>", "return_to": "https://app.example/after" }`. Its host must be on this list (or in `LABBY_AUTH_PERSONAL_OAUTH_RETURN_ORIGINS`, with commas):
 
 ```toml
 [auth]
 personal_oauth_return_origins = ["https://app.example", "https://dev.example:5880"]
 ```
 
-Entries are bare `https` origins: scheme, host and optional port, with no path,
-query, fragment, userinfo or wildcard. Loopback and custom schemes are never
-implied. `return_to` is limited to 2 KiB and must not already carry the
-`upstream`, `status` or `error_kind` query keys the callback appends. An
-off-list or malformed `return_to` is refused with `invalid_param` before the
-authorization server is contacted. Every path on a listed origin is accepted,
-so list only origins whose applications do not themselves redirect onward. The accepted URL is stored with the pending
-OAuth state (`upstream_oauth_state.return_to`). After the callback completes, the
-browser is redirected to it with `upstream`, `status` (`ok` or `fail`) and, on
-failure, `error_kind` appended. If the origin was removed from the list
-in the meantime, the built-in `/gateway/oauth/result` page is used instead. Shared
-operator authorization (`gateway.oauth.start`) does not accept `return_to`.
+- An entry is only `https`, the host and a port if needed, without path, query, `#`, user name or `*`. Addresses on the same computer and ones that open an app don't count by themselves.
+- Every path at a listed host is allowed, so list only hosts whose apps don't send people on to somewhere else.
+- `return_to` can have 2 KiB, and must not already contain `upstream`, `status` or `error_kind`. Labby adds those: `status` is `ok` or `fail`, and `error_kind` says what went wrong.
+- If it isn't on the list or not right, you get `invalid_param` before anything else happens. If you take the host off the list meanwhile, the person lands on `/gateway/oauth/result`. The address is stored with the unfinished sign-in (`upstream_oauth_state.return_to`).
+- The shared sign-in (`gateway.oauth.start`) doesn't take `return_to`.
 
-Check the connector's account and granted scopes. For an operator connector intended to have admin
-access, explicitly request and approve `lab:admin` through the connector's login
-flow. Do not automatically elevate restricted connectors or copy shared credentials
-into a personal entry. Reconnect if the client retains an older session, then
-verify an actual upstream tool call; discovery alone is not sufficient proof.
+**If an app should be an admin's,** have it ask for `lab:admin` when it signs in, and agree to that. Don't raise other apps to that, and don't copy the shared sign-in to a person. If the app still uses an old connection, connect it again. Then make a real call to the server. That its tools are listed isn't proof.
 
-## Auth Precedence
+## Which sign-in counts
 
-When both static bearer and OAuth are configured, auth is checked in this order:
+With both a token and sign-ins, Labby checks in this order:
 
-1. **Static bearer token** — constant-time comparison via `LABBY_MCP_HTTP_TOKEN`. If it matches, the request is authenticated with the configured static-token scopes (`static_token_scopes` in `crates/labby-auth/src/config.rs`; default `lab:read` and `lab:admin`). The same list seeds the browser session of `LABBY_AUTH_ADMIN_EMAIL`; other allowlisted browser sessions receive it with admin scopes lowered.
-2. **OAuth JWT** — if the static bearer check fails (or no static token is configured), the token is validated as a JWT against the cached JWKS. Tokens for Labby's own `/mcp` resource use the configured Labby scope; Gateway-managed protected MCP routes may advertise and enforce route-specific scopes such as `mcp:read mcp:write`.
-3. **401** — if both checks fail (or neither auth method is configured for the token presented).
+1. **The token** (`LABBY_MCP_HTTP_TOKEN`), compared in constant time. If it fits, the request has the rights in `static_token_scopes` (`crates/labby-auth/src/config.rs`), `lab:read` and `lab:admin` unless you changed them. Admins in the browser get the same, and other people on the list get them without the admin part.
+2. **A token from a sign-in.** For Labby's own `/mcp` it needs Labby's permissions. Addresses of their own can ask for others, such as `mcp:read mcp:write`.
+3. Otherwise a **401**.
 
-Static bearer tokens bypass all JWT validation. This allows operators to use a simple token for automation while also supporting OAuth for interactive or multi-tenant use.
+The fixed token skips all other checks. So you can use it for scripts while people sign in.
 
-For node runtime background traffic, the supported auth path in this implementation is the shared static bearer token when `LABBY_MCP_HTTP_TOKEN` is configured.
+## Labby doesn't open to the network without a sign-in
 
-## Safety Gate
-
-Labby refuses to bind on a non-localhost address without any auth configured:
+If you let Labby listen on more than this computer and set up neither a token nor sign-ins, it stops:
 
 ```text
 refusing to bind HTTP on 0.0.0.0:8765 without authentication.
 Set LABBY_MCP_HTTP_TOKEN or LABBY_AUTH_MODE=oauth, or bind to 127.0.0.1 for local-only access.
 ```
 
-Loopback hosts exempt from this check: `127.0.0.1`, `::1`, `[::1]`, `localhost`.
+`127.0.0.1`, `::1`, `[::1]` and `localhost` are fine without.
 
-## Example: Deploying with OAuth
+## A full example with Google
 
 ```bash
 # In ~/.labby/.env
@@ -2037,13 +1305,13 @@ LABBY_TOKEN_ENCRYPTION_KEY=<64-lowercase-hex-digits>
 labby serve
 ```
 
-Verify the metadata endpoint:
+See if the description is there:
 
 ```bash
 curl https://lab.example.com/.well-known/oauth-protected-resource
 ```
 
-Call a protected endpoint with a Labby access token:
+Use a token from Labby:
 
 ```bash
 curl -H "Authorization: Bearer eyJhbG..." \
@@ -2052,13 +1320,13 @@ curl -H "Authorization: Bearer eyJhbG..." \
      -d '{"action":"gateway.list","params":{}}'
 ```
 
-## Verifying Auth Configuration
+## Keep it working
 
-### Credential-encryption key lifecycle
 
-Generate the key from the operating-system CSPRNG and write it directly to the
-owner-only environment file; never paste it into logs, tickets, or command
-output. A compatible value is 32 random bytes encoded as lowercase hex:
+
+### The encryption key
+
+`LABBY_TOKEN_ENCRYPTION_KEY` protects the sign-ins in `auth.db`. Make one from random bytes, and put it straight into `.env`. Never paste it into a log, a ticket or a chat:
 
 ```bash
 umask 077
@@ -2068,21 +1336,29 @@ key="$(openssl rand -hex 32)"
 unset key
 ```
 
-`labby setup --provision`, host-service install, and host-service restart
-preflight an existing `/home/labby/.labby/.env`. When OAuth is active and the
-key is missing, setup creates a timestamped `.env.bak.*` first, atomically
-merges a generated key with mode `0600`, restores `labby:labby` ownership, and
-only then restarts the service. Existing valid keys are preserved byte for byte.
-An invalid configured key aborts the restart rather than replacing it.
+`labby setup --provision`, and installing or restarting the host service, look at `/home/labby/.labby/.env`. If sign-ins are on and the key is missing, they first make a copy (`.env.bak.*`), add a new key, set the permissions (`0600`, `labby:labby`) and then restart. A key that is there and right never changes. If it isn't right, the restart stops and nothing is replaced.
 
-Provider cutover is a stop-the-world maintenance operation. Stop every Labby
-process that can write the shared auth database, run `labby doctor auth --live`
-with the target Authelia or `oidc` configuration, and take a SQLite backup
-before the first new binary starts. [Changing the login](#changing-the-login)
-has the steps that let people keep their accounts. Authelia discovery completes before the v15 migration; `oidc` is not
-checked at startup, so for it the live check is the only one. Once v15 commits,
-older writers must remain stopped. Verify the durable state
-after startup with:
+**If you lose the key, the stored sign-ins are gone for good.** So before an update or a change to the sign-in settings, back up these together:
+
+- `.env`, with `LABBY_TOKEN_ENCRYPTION_KEY`
+- `auth.db`, through SQLite's backup function or while Labby is stopped
+- the signing key at `LABBY_AUTH_KEY_PATH`
+
+Keep that backup encrypted and at least as well protected as the computer itself. If the key is lost: stop Labby, and bring back a database and key that belong together. Or revoke the Google sign-ins, start a new database, and have everyone sign in again. Don't make a new key for the old database. It can't read what is in there.
+
+**You can't change the key yet.** There is no command for it. Changing only `LABBY_TOKEN_ENCRYPTION_KEY` makes the stored sign-ins unreadable, and Labby refuses to start or use them. A tool for this, if someone builds and reviews one, would have to:
+
+1. stop Labby's sign-ins
+2. make and check a backup of the database, the old key, the settings and the signing key
+3. decrypt every stored sign-in and kept renewal answer with the old key, and encrypt it with the new one, in one transaction
+4. change the setting at the same time, restart, run `labby doctor` and try a sign-in that only reads
+5. keep the old backup until the new pair is proven
+
+### When you change the sign-in service
+
+[Changing the login](#changing-the-login) has the steps that let people keep their accounts. About the database:
+
+Stop every Labby that can write to the shared database, run `labby doctor auth --live` with the new settings for Authelia or `oidc`, and back the database up before the new version starts for the first time. Labby checks Authelia before it changes the database to version 15. It doesn't check `oidc` at startup, so the live check is your only one. After that change, older versions of Labby must stay off. Once it runs, check:
 
 ```sql
 PRAGMA user_version;
@@ -2100,75 +1376,31 @@ SELECT 'browser_sessions', identity_issuer, provider_generation, COUNT(*)
 FROM browser_sessions GROUP BY identity_issuer, provider_generation;
 ```
 
-The expected final `user_version` is `24`: provider metadata and identity
-backfill are installed by v15, v16 adds expiry-leading cleanup indexes, v17
-adds two desktop sign-in tables that nothing uses since the desktop app was
-removed, and v18 constrains allowed-user roles to
-`member` or `admin`. Existing unknown roles make the v18 migration fail closed.
-v19 to v24 need no check of their own.
-`integrity_check` must return `ok`,
-`foreign_key_check` must return no rows, and the singleton provider query must
-return exactly one row matching the selected provider. Compare each grouped
-identity-bearing row count with its pre-migration table count; v14 rows must be
-mapped to Google's canonical issuer and generation `1`.
+`user_version` should be `24`. Version 15 adds the sign-in service, 16 adds indexes for cleaning up, 17 adds two tables for a desktop app that is gone, and 18 allows only `member` and `admin` as roles. If an older entry has another role, the change stops there. 19 to 24 need no check.
 
-Rollback after the migration sequence requires stopping all writers and restoring the matching
-pre-cutover database backup; changing only the binary or provider environment
-is not a supported downgrade.
+`integrity_check` must say `ok`, and `foreign_key_check` must show no rows. The last query about the service must show exactly one row, with the service you chose. Compare the number of entries with the one before. Entries from version 14 belong to Google's issuer and generation `1`.
 
-Back up the following as one recovery set before upgrades and before changing
-OAuth configuration:
+To go back, stop every Labby and restore the backup from before. Changing only the program or the settings isn't enough.
 
-- the effective `.env`, including `LABBY_TOKEN_ENCRYPTION_KEY`;
-- `auth.db` via SQLite's backup API or while the service is stopped;
-- the JWT signing key at `LABBY_AUTH_KEY_PATH`.
+### Check your settings
 
-Store the recovery set in an encrypted secret backup with access controls at
-least as strict as the production environment. A database copy without the
-matching token-encryption key cannot decrypt provider credentials. Loss of the
-key is intentionally unrecoverable: stop the service, restore a matching
-database/key backup or revoke the affected Google grants and rebuild the auth
-database, then require users to authorize again. Do not generate a replacement
-over the existing encrypted database and expect old credentials to survive.
+`labby doctor auth` looks at the variables, files, permissions and settings, whether Labby runs or not. `labby doctor proxy` checks the public address as an app sees it, and `labby doctor relay` the callback relay. Use these and not the old script `plugins/scripts/check-oauth.sh`, which is only kept for older setups.
 
-There is no shipped encryption-key rotation command or migration tool. A
-separately implemented and reviewed offline migration would need to:
+### Check a running Labby
 
-1. Stop or drain Labby OAuth writes.
-2. Create and verify a consistent backup of the database, old key, environment,
-   and JWT signing key.
-3. Decrypt every encrypted provider credential and persisted refresh-retry
-   response with the old key and re-encrypt it with the new key in one
-   transaction.
-4. Atomically update the environment to the new key, restart, run `labby doctor`,
-   and perform a read-only OAuth smoke test.
-5. Retain the old recovery set until the new database/key pair is verified.
+Test it through its public address:
 
-These are migration requirements, not an available operator procedure. Never
-rotate by editing only `LABBY_TOKEN_ENCRYPTION_KEY`; that makes existing ciphertext
-undecryptable and OAuth startup/use will fail closed.
+- `/health` and `/ready` answer
+- `/v1/*` and `/mcp` want a token or a sign-in
+- with sign-ins: the descriptions and keys are there
+- the addresses in them are the ones you set
+- signing in to your servers, and the relay, if you use them
 
-Current verification is owned by Labby's built-in health/doctor surfaces and focused integration tests. The repository retains `plugins/scripts/check-oauth.sh` as a compatibility probe, but there is no top-level `scripts/check-oauth.sh` product contract and deployment guidance must use the built-in doctor surfaces as the source of truth.
+Tests in the code check the exact status codes and headers. Don't copy checks for Marketplace, Fleet or the Registry from old guides. Those are gone.
 
-### Pre-flight — `labby doctor auth`
+## Related pages
 
-Use `labby doctor auth` to inspect auth/OAuth environment, persisted files, permissions, and configuration before or alongside a running server. Use `labby doctor proxy` for caller-visible public proxy checks and `labby doctor relay` for callback-relay registry/target checks.
-
-### Running-server checks
-
-A deployed server should be verified through its real public surface:
-
-- `/health` and `/ready` reachability/readiness
-- static bearer or OAuth authorization on protected `/v1/*` and `/mcp` routes
-- OAuth authorization-server/protected-resource metadata and JWKS when OAuth mode is enabled
-- issuer/resource audiences derived from the configured public URLs
-- upstream OAuth callback/relay behavior when those features are configured
-
-Use focused integration tests for exact protocol/status/header assertions; do not copy historical Marketplace, Fleet/node, or Registry-browser endpoint checks into current deployment runbooks.
-
-## Related Docs
-
-- [CONFIG.md](./CONFIG.md) — config loading and env var conventions
-- [TRANSPORT.md](../surfaces/TRANSPORT.md) — HTTP transport setup and middleware
-- [ERRORS.md](../dev/ERRORS.md) — `auth_failed` error kind
-- [RMCP.md](../surfaces/RMCP.md) — RMCP auth ownership contract
+- [Settings](./CONFIG.md), for the files and which value wins
+- [Transport](../surfaces/TRANSPORT.md), for setting up HTTP
+- [Errors](../dev/ERRORS.md), for `auth_failed`
+- [RMCP](../surfaces/RMCP.md), for what the MCP library does in signing in

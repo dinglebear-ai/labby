@@ -84,7 +84,7 @@ test('the account menu ends on screen and scrolls to every row when the screen i
   const menu = container.querySelector<HTMLElement>('[role="menu"][aria-label="Account"]')
   assert.ok(menu)
   const rows = [...menu.querySelectorAll<HTMLElement>('[data-menurow="1"]')]
-  assert.deepEqual(rows.map((row) => row.textContent), ['Light appearance', 'Settings⌘,', 'Credentials and tokens', 'Docs', 'Sign Out'])
+  assert.deepEqual(rows.map((row) => row.textContent), ['Light appearance', 'Settings⌘,', 'Keys and tokens', 'Docs', 'Sign Out'])
   // Head 57, two groups with 5px padding, one divider and the frame.
   const natural = 57 + rows.reduce((sum, row) => sum + px(row.style.height), 0) + 20 + 1 + 2
   const top = px(menu.style.top)

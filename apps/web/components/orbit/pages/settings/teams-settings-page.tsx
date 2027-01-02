@@ -27,7 +27,7 @@ export function TeamsSettingsPage(): React.ReactElement {
           />
         ))}
         {authority ? (
-          <SettingsRow label="Active owner" description="Whose catalog and Agents this console is showing." control={<SettingsValue>{`${authority.activeOwner.kind} · ${authority.activeOwner.id}`}</SettingsValue>} />
+          <SettingsRow label="Active owner" description="Whose tools and agents you see here." control={<SettingsValue>{`${authority.activeOwner.kind} · ${authority.activeOwner.id}`}</SettingsValue>} />
         ) : null}
       </SettingsCard>
     </>

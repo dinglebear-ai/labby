@@ -1,28 +1,34 @@
 ---
-title: "Agent Skills and Loadouts"
+title: "Skills and loadouts"
 created: "2026-08-18"
-updated: "2026-12-31"
+updated: "2027-01-02"
 ---
 
-# Agent Skills and Loadouts
+# Skills and loadouts
 
-This guide is the operator and contributor contract for Agent Skills over MCP and reusable Gateway Loadouts. Both features live in the shared gateway/dispatch path so CLI, POST /v1/gateway, MCP management calls, and the Gateway Admin webapp use the same actions and validation.
+A **skill** is a set of instructions for an agent, such as how to review code. Your MCP servers can offer skills, and you decide whose to trust.
 
-## Agent Skills trust model
+A **loadout** is a named set of servers, tools, skills and files. Put it behind an address of its own, and the agents that connect there see only that set.
 
-Labby treats upstream Agent Skills as an explicit trust boundary. An upstream can advertise the MCP Skills extension io.modelcontextprotocol/skills without Labby automatically trusting its agent instructions.
+You can manage both on the command line, over the web API, over MCP and in the web page. All four follow the same rules.
 
-The upstream fields are:
+## Choose whose skills to trust
 
-- proxy_skills = false: default; do not aggregate Skills from this upstream.
-- proxy_skills = true: trust the upstream as a Skill source and allow enumeration/validation. Its configured name becomes the origin label and must use lowercase ASCII letters, digits, and interior hyphens. The label `labby` is reserved.
-- expose_skills = null: expose every validated Skill from a trusted upstream.
-- expose_skills = []: expose no Skills from that trusted upstream.
-- expose_skills = [patterns]: expose only exact or wildcard skill-name matches.
+Skills tell your agents what to do, so Labby doesn't trust a server's skills by itself, even when the server says that it has some (the MCP Skills extension, `io.modelcontextprotocol/skills`). Two settings on each server decide:
 
-The empty-list behavior is intentionally different from the legacy tool/resource/prompt filters. Converting an empty Skill allowlist into null would invert an operator deny-all decision into expose-all.
+| Setting | What it means |
+| --- | --- |
+| `proxy_skills = false` | The default. Labby takes no skills from this server. |
+| `proxy_skills = true` | You trust this server's skills. Labby lists and checks them. |
+| `expose_skills = null` | Agents see every skill that passed the check. |
+| `expose_skills = []` | Agents see none. |
+| `expose_skills = [patterns]` | Agents see the skills with these names. `*` stands for any part of a name. |
 
-## Skills CLI
+**An empty list means none, and no list means all.** That differs from the older lists for tools, files and prompts.
+
+A server whose skills you trust needs a name in lowercase letters, digits and hyphens, with no hyphen at either end. The name tells where a skill is from. `labby` is taken.
+
+### With commands
 
 ~~~bash
 labby skill source list
@@ -33,7 +39,7 @@ labby skill source exposure set github --pattern 'review-*' --pattern deploy
 labby skill source exposure clear github
 ~~~
 
-The generic upstream commands expose the same dispatch-backed configuration fields:
+You can also set them when you add or change a server:
 
 ~~~bash
 labby server add github --url https://mcp.example.com --proxy-skills true --expose-skill 'review-*'
@@ -41,9 +47,9 @@ labby server set github --proxy-skills true --expose-skill 'review-*'
 labby server set github --clear-expose-skills
 ~~~
 
-## Skills API and dispatch
+### From your own programs
 
-All HTTP management goes through the authenticated POST /v1/gateway action envelope. MCP and CLI adapters call the same gateway dispatch implementation.
+Send these to `POST /v1/gateway`, signed in. To see the skills of all servers, or of one:
 
 ~~~json
 { "action": "gateway.skills.list", "params": {} }
@@ -53,7 +59,7 @@ All HTTP management goes through the authenticated POST /v1/gateway action envel
 { "action": "gateway.skills.list", "params": { "upstream": "github" } }
 ~~~
 
-Trust/exposure mutations use gateway.update:
+To change the settings, use `gateway.update`:
 
 ~~~json
 {
@@ -68,11 +74,7 @@ Trust/exposure mutations use gateway.update:
 }
 ~~~
 
-The operator listing returns a row per relevant upstream with enabled/trusted
-state, extension support, validated Skills, rejected entries, excluded count,
-truncation, cache age, and a per-upstream error when inspection degrades. Each
-validated Skill retains the legacy `exposed` boolean and also reports its
-provider-scoped identity plus the structured exposure decision:
+The list has one entry for each server: whether it is on and trusted, whether it offers skills, the skills that passed and failed the check, how many were left out, whether the list was cut, how old it is, and an error if there was one. Each skill says where it is from and why agents see it or not. The older `exposed` field is still there:
 
 ~~~json
 {
@@ -89,101 +91,55 @@ provider-scoped identity plus the structured exposure decision:
 }
 ~~~
 
-Identity is provenance, not authorization. The exposure decision explains the
-existing `expose_skills` policy result; it does not grant tool access.
+This only explains. Seeing a skill gives nobody the right to use a tool.
 
-## Skills graceful degradation
+### When a server doesn't answer
 
-Skills discovery is intentionally partial-result friendly.
+- The skills of your other servers still show. `skills/list` adds `unreachableUpstreams`, `excludedSkills` and `truncated` to say what is missing.
+- `skills/get` looks in the same list. For a valid skill address that the list left out, it can ask the server itself.
+- Reading a skill's file checks the address, the trust and your choice again. Knowing the address of a hidden skill doesn't help.
+- An unknown server name gives `not_found`, and tells you how to list the right names.
+- If Labby's gateway isn't running, you get `runtime_unavailable`, and should start `labby serve` or connect to it again.
+- A Labby built without skills says so and names the build you need.
 
-- One unreachable upstream does not erase healthy upstream results.
-- The downstream skills/list aggregate annotates incomplete results with metadata such as unreachableUpstreams, excludedSkills, and truncated.
-- skills/get resolves against the same aggregate and can fall back to a manifest-bound direct upstream read for a valid Skill URI that was omitted by a partial listing.
-- Skill resource reads enforce route, trust, and exposure policy again. A hidden URI cannot bypass skills/list by being read directly.
-- Unknown gateway.skills.list upstream filters return not_found with guidance to list valid upstream names.
-- A missing gateway runtime returns runtime_unavailable with guidance to start/reconnect labby serve.
-- A build without the Skills feature returns a corrective feature/release-build message.
+### What is in the log
 
-## Skills logging
+Each look at the skills is logged with where it came from, the server, whether it is trusted, how many skills were found, offered and refused, the time it took and the kind of error. `skills/list` and `skills/get` log their start, end and errors. If only one server fails, that is logged as such. The text of skills and passwords are never logged.
 
-Operator Skills inspection emits structured dispatch events including surface, service, action, upstream, trust/support state, discovery/exposure counts, rejected count, truncation, cache age, elapsed time, and error kind where relevant.
+## What a loadout is
 
-The MCP skills/list and skills/get paths emit structured start/finish/error events. Partial upstream failures are logged without turning a healthy aggregate into a total failure. Skill bodies, credentials, and bearer values are not logged.
+A loadout can only make the choice smaller. It never gives access to something you have turned off on the server itself, or that the person may not use.
 
-## Loadouts
+**A loadout decides what may be used. A [snippet](../services/SNIPPETS.md) is a script that uses it.** A snippet can use only what the loadout and the person's rights allow, even when it says that it needs more.
 
-A Loadout is a named reusable gateway capability projection for protected gateway-subset routes. It is not a second per-upstream allowlist system. A Loadout can only narrow what the route sees; upstream trust and per-upstream exposure rules still apply underneath.
+Each loadout has:
 
-The architectural boundary is explicit:
+- a name, and a description if you like
+- the MCP servers in it
+- switches: `expose_tools`, `expose_resources`, `expose_prompts`, `expose_skills` and `expose_code_mode`
+- lists of single things, if you like: `skills`, `snippets` and `files`
 
-- **Loadout = declarative capability and policy boundary.** It selects and
-  narrows what a caller may see or invoke. It does not execute orchestration.
-- **Snippet = executable JavaScript composition inside that boundary.** A
-  snippet can compose capabilities already available to the current Code Mode
-  run, but its metadata does not expand the Loadout or grant missing access.
+**Skills need files.** Agents read a skill as a file, called a resource in MCP. A loadout with skills on and resources off is refused.
 
-The runtime scope remains authoritative. Current snippet tool declarations are
-discovery/authoring metadata and do not grant execution permission; a snippet
-cannot use a tool that the active Loadout/route/caller projection did not make
-available.
+**Leave `services` empty for now**, and don't use `--service`. The field is there for Labby's own services, but the check behind it knows none yet, so it refuses any name. This says nothing about which of Labby's own actions Code Mode can use.
 
-Each Loadout contains:
+## Choose single things
 
-- name and optional description
-- selected upstream MCP server names
-- a compatibility field for built-in service names, currently kept empty
-- expose_tools
-- expose_resources
-- expose_prompts
-- expose_skills
-- expose_code_mode
-- optional lists of single items: `skills`, `snippets`, `files` (see below)
+Three lists pick out single things:
 
-Agent Skills require Resources because Skill files are retrieved through MCP resources. A Loadout with Skills enabled and Resources disabled is rejected before persistence/mounting.
-
-The built-in `services` selector is currently unavailable: Loadout validation
-requires service metadata, while the product
-`crates/labby/src/registry.rs::service_meta` resolver returns no entries. Use
-upstream-only selections, omit `--service`, and keep API `services` empty.
-An advertised compatibility field is not evidence that a non-empty selection
-can be persisted. This does not itself determine which in-process actions are
-admitted through the runtime execution catalog.
-
-## Loadouts of single items
-
-A Loadout can hold single things as well as whole servers. Three optional lists
-name them:
-
-| Field | Names items by | Without the list |
+| List | What you put in it | Without the list |
 | --- | --- | --- |
-| `skills` | the skill's `skill://…/SKILL.md` URI, as `skills/list` shows it | every skill the selected servers and Labby expose |
-| `snippets` | snippet name | no saved snippets in Code Mode |
-| `files` | File Stash file ID (26 characters) | no Stash files, unless `services` selects `stash` |
+| `skills` | the skill's address, `skill://…/SKILL.md`, as `skills/list` shows it | every skill that the chosen servers and Labby offer |
+| `snippets` | the snippet's name | no saved snippets in Code Mode |
+| `files` | the file's ID in Stash, 26 characters | no files from Stash, unless `services` has `stash` |
 
-A list means exactly those items; `[]` holds none. Leaving a field out, or
-setting it to `null` in a patch, means there is no list. A list only narrows: an
-item that is turned off for agents, or that the caller may not see, stays out of
-reach. Each list takes at most 1024 items.
+A list means exactly those things, and `[]` means none. Leaving it out, or setting it to `null` in a patch, means that there is no list. A list can't bring back something that is turned off for agents or that the person may not see. Each takes 1024 entries at most.
 
-- **Skills.** A listed skill of an MCP server does not need that server in
-  `upstreams`. The server is then in reach for its listed skills alone; its
-  tools, resources and prompts are not. The server must still be trusted as a
-  skill source. On a Team Loadout the Team credential check covers such a server
-  as well.
-- **Snippets.** Agents find and run the listed snippets through Code Mode, so
-  `expose_code_mode` must be on. A listed snippet cannot call one that is not
-  listed, and its own calls stay within the Loadout's servers. Where the
-  `snippets` service is selected too, agents there cannot create or promote
-  snippets or run inline source.
-- **Files.** Listing a file is enough to reach it, as a resource and through the
-  `stash` tool; needs Resources or Tools. Agents on the route can read, rename,
-  move, share or delete a listed file as their own permissions allow. They
-  cannot save, upload or watch, because a new file is on no list. That also
-  rules out saving a new version of a listed file.
+- **Skills.** You don't have to choose the server too. Its listed skills are then available, and its tools, files and prompts aren't. You still have to trust its skills. In a Team's loadout, the Team's sign-in is checked for that server as well.
+- **Snippets.** Agents find and run them in Code Mode, so `expose_code_mode` has to be on. A listed snippet can't call one that isn't listed, and it can use only the servers in the loadout. If the `snippets` service is chosen too, agents can't make snippets there or run a script of their own through it.
+- **Files.** Needs resources or tools. Agents can read, rename, move, share or delete a listed file, if they may do that anyway. They can't save, upload or watch files there, because a new file is on no list. That goes for a new version of a listed file too.
 
-Items that do not exist are accepted, because they may come back later. Only
-their shape is checked. Listing items that the Loadout's switches make
-unreachable is an error, for example skills with `expose_skills = false`.
+Things that don't exist are accepted, because they may come back. Only their form is checked. If a switch keeps listed things out of reach, such as skills with `expose_skills = false`, you get an error.
 
 ~~~toml
 [[loadouts]]
@@ -195,13 +151,11 @@ snippets = ["daily-summary"]
 files = ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]
 ~~~
 
-**Do not run an older Labby on such a config.** Versions without these lists
-ignore the fields, so the Loadout then exposes every skill again. Remove the
-Loadout or its routes before you go back to one. For the same reason
-`gateway.loadout.update` must send the lists it wants to keep: it replaces the
-whole Loadout, and a missing list means no list.
+**Do not run an older Labby with these lists.** It doesn't know them, so the loadout would offer every skill again. Remove the loadout or its address before you go back. For the same reason, send the lists you want to keep with `gateway.loadout.update`: it replaces the whole loadout, and a missing list means no list.
 
-## Loadouts CLI
+## Manage loadouts
+
+### With commands
 
 ~~~bash
 labby loadout list
@@ -209,22 +163,21 @@ labby loadout get operations
 labby loadout add operations --upstream github --code-mode
 labby loadout set operations --expose-tools false --expose-skills true
 labby loadout set operations --clear-upstreams
-# Single items; repeat a flag or separate values with commas:
+# Single things. Repeat an option, or put commas between values:
 labby loadout add standup --code-mode --snippet daily-summary --skill skill://labby/using-labby/SKILL.md
 labby loadout set standup --file 01ARZ3NDEKTSV4RRFFQ69G5FAV
 labby loadout set standup --clear-skill-list
-# Mounted Loadouts are staged instead of hot-swapped:
+# A loadout that is in use changes at the next restart:
 labby loadout set operations --expose-tools false --stage-for-restart
 labby loadout remove operations --stage-for-restart
 ~~~
 
-Loadout add defaults Tools, Resources, Prompts, and Skills to enabled while Code Mode remains disabled. Initial narrowing flags are --no-tools, --no-resources, --no-prompts, and --no-skills.
+- `add` turns on tools, resources, prompts and skills, and leaves Code Mode off. Turn things off with `--no-tools`, `--no-resources`, `--no-prompts` and `--no-skills`.
+- `--skill`, `--snippet` and `--file` replace the whole list of that kind. `--clear-skill-list`, `--clear-snippet-list` and `--clear-file-list` remove the list.
+- `set` changes only what you name.
+- **If an address uses the loadout right now**, changing or removing it fails with `restart_required`. Add `--stage-for-restart` to save the change. It counts after Labby has restarted.
 
-`--skill`, `--snippet` and `--file` replace the whole list of that kind. `--clear-skill-list`, `--clear-snippet-list` and `--clear-file-list` remove the list.
-
-Loadout update uses patch semantics. Unspecified fields remain unchanged. Explicit empty upstream/service selections clear those selections. A cleared description becomes null. If an enabled protected route is currently mounted with the Loadout, direct update/remove stays fail-closed with restart_required; use --stage-for-restart to persist the desired Loadout change without claiming the running route projection changed.
-
-## Loadouts API and dispatch
+### From your own programs
 
 ~~~json
 { "action": "gateway.loadout.list_state", "params": {} }
@@ -249,7 +202,7 @@ Loadout update uses patch semantics. Unspecified fields remain unchanged. Explic
 }
 ~~~
 
-Use gateway.loadout.patch when only selected fields should change:
+To change only some fields:
 
 ~~~json
 {
@@ -264,13 +217,13 @@ Use gateway.loadout.patch when only selected fields should change:
 }
 ~~~
 
-gateway.loadout.update remains the whole-object replacement action for callers that intentionally want replacement semantics. For mounted Loadouts, gateway.loadout.stage_update and gateway.loadout.stage_patch persist desired config only and return restart_required=true. gateway.loadout.list_state compares desired Loadouts with the running process projection and surfaces pending update/remove state.
+`gateway.loadout.update` replaces the whole loadout. For one that is in use, `gateway.loadout.stage_update` and `gateway.loadout.stage_patch` save the change for the next restart and answer `restart_required=true`. `gateway.loadout.list_state` shows what is saved beside what is running, and which changes wait.
 
-To remove a Loadout still used by the running router in one restart cycle, stage every desired protected route away from that Loadout first, then call gateway.loadout.stage_remove. The backend rejects the Loadout removal while any desired protected route still references it, while still recognizing that the running route may retain the old projection until restart.
+**To remove a loadout that is in use with one restart**, first stage a change to every address that uses it, so that none does. Then call `gateway.loadout.stage_remove`. Labby refuses as long as a saved address still names the loadout. The running one keeps it until the restart.
 
-## Protected route integration
+## Give a loadout an address
 
-A gateway-subset protected route may target a named Loadout instead of embedding upstream/service selection inline.
+A protected route is an address with a sign-in. Name the loadout as its target:
 
 ~~~json
 {
@@ -294,51 +247,53 @@ A gateway-subset protected route may target a named Loadout instead of embedding
 }
 ~~~
 
-A Loadout target is mutually exclusive with inline target upstreams, target services, and inline Code Mode exposure. One route has one authoritative projection source.
+Use either a loadout, or servers, services and Code Mode listed in the route itself. Not both.
 
-Protected gateway-subset routes are mounted when labby serve starts. The direct add/update/remove actions therefore still return restart_required rather than pretending the live router changed. First-class control-plane clients use the staged route actions for these mutations: gateway.protected_route.stage_add, stage_update, and stage_remove. Staging writes the desired durable config but deliberately leaves the running route set untouched. The response derives restart_required and pending_operation from desired-vs-runtime state, so cancelling a staged change can correctly report that no restart remains. gateway.protected_route.list_state uses the same comparison and reports pending add/update/remove state until the next restart.
+**These addresses change only when Labby restarts.** So adding, changing or removing one directly answers `restart_required`. Use the staged actions, which save the change for the next restart: `gateway.protected_route.stage_add`, `stage_update` and `stage_remove`. `restart_required` and `pending_operation` in the answer compare what is saved with what is running, so undoing a staged change can show that no restart is needed anymore. `gateway.protected_route.list_state` shows what waits.
 
-The WebUI automatically stages Loadout/gateway-subset route changes and labels them Restart · add/update/remove. Once any protected-route change crosses a gateway-subset boundary, the running process freezes the complete protected-route collection at its startup revision until restart; follow-up direct route edits are staged into the same desired transaction rather than half-publishing a rename or related change. The CLI automatically stages additions and updates whose replacement target is a gateway subset; use --stage-for-restart when updating a currently-mounted subset to a direct route, removing a mounted subset, or continuing route edits while restart debt is already pending. Restart labby serve to apply the desired route set. A referenced Loadout cannot be removed until all protected routes, including disabled routes, stop referencing it.
+- The web page stages these changes by itself and marks them **Restart · add/update/remove**.
+- The command line stages new routes and changes to a loadout route by itself. Add `--stage-for-restart` when you turn a running one into a direct route, remove a running one, or make more changes while a restart is already waiting.
+- Once one such change waits, all later changes to routes wait with it. That way a rename never happens by half.
+- Restart `labby serve` to apply them.
+- You can't remove a loadout while any route names it, even one that is turned off.
 
-## Loadout validation and course correction
+## When Labby refuses a loadout
 
-Loadout validation fails closed with actionable errors:
+The error says what to do. You get one when:
 
-- duplicate or empty names are rejected
-- unknown upstreams tell the caller to add the upstream first or remove it from the Loadout
-- reserved in-process upstream ids tell the caller to use the services selection instead
-- unknown Labby services tell the caller to inspect gateway.supported_services
-- zero enabled capability categories are rejected
-- Skills without Resources are rejected with the corrective choice
-- listed skills, snippets or files that the Loadout's own switches make unreachable are rejected with the switch to turn on
-- protected routes naming a missing Loadout tell the caller to create the Loadout or update the route
-- removing a referenced Loadout identifies the route names that must be updated first
+- the name is empty or taken
+- a server isn't there: add it first, or take it out
+- a name belongs to a part of Labby: choose it as a service
+- Labby doesn't know the service: see `gateway.supported_services`
+- every switch is off
+- skills are on and resources are off
+- a switch keeps listed skills, snippets or files out of reach: it names the switch
+- a route names a loadout that doesn't exist
+- you remove a loadout that routes still use: it names the routes
 
-## MCP category gates
+## What agents see when something is off
 
-A Loadout is enforced at the real MCP boundaries, not only in UI/config.
+Labby checks this on every use, and not only in the lists.
 
-- Tools disabled: direct upstream and Labby service tools are omitted/denied. Code Mode remains available when its separate gate is enabled.
-- Resources disabled: resources/list and resource-template listing return empty; resources/read is denied with a Loadout-specific message. Text Code Mode may remain enabled, but Labby suppresses codemode_ui and strips resource-backed MCP App bindings from advertised tools and tool results so clients are never pointed at UI resources this route cannot read.
-- Prompts disabled: prompts/list returns empty and prompts/get is denied with a Loadout-specific message.
-- Skills disabled: skills/list returns an empty private/no-cache catalog, skills/get is denied, Skill resource reads are denied, and Code Mode omits Skill descriptors/retrieval from that route.
-- Code Mode disabled: existing route-scope Code Mode denial remains authoritative.
+| Off | What happens |
+| --- | --- |
+| Tools | The tools of your servers and of Labby aren't listed and can't be used. Code Mode still works if it is on. |
+| Resources | `resources/list` and the list of templates are empty, and `resources/read` is refused. Code Mode still works with text, but `codemode_ui` is gone, and tools lose their links to pages that couldn't be opened here. |
+| Prompts | `prompts/list` is empty, and `prompts/get` is refused. |
+| Skills | `skills/list` is empty and isn't kept by caches. `skills/get` and reading a skill's file are refused, and Code Mode doesn't know about skills. |
+| Code Mode | It can't be used at this address. |
 
-List operations degrade to empty catalogs where that is the least surprising MCP behavior; direct reads/gets/calls return useful denials so agents can course-correct instead of mistaking policy for disappearance.
+A list is then empty, because that is what apps expect. Reading, getting or running something says that the loadout is the reason, so that an agent doesn't take it for a mistake.
 
-## Webapp
+## In the web page
 
-Gateway Admin exposes Loadouts as a first-class Control Plane route at /loadouts. The page uses the same Aurora page shell, ConsoleHero, DashboardPanel, Dialog, Switch, Checkbox, Badge, Button, and confirmation patterns used elsewhere in the console.
+**Loadouts** has a page of its own, `/loadouts`. Its form chooses servers and switches. It can't choose single things yet, and keeps the lists you have when it saves. It won't let you turn on skills without resources. If a loadout is in use, the page saves your change for the next restart and says so.
 
-The Loadout form provides upstream/service selection and category gates. It has no controls for single items yet, and keeps their lists when it saves. It blocks invalid Skills-without-Resources combinations before submit while backend validation remains authoritative.
+**Settings**, then **Surfaces**, has the addresses. Choose a loadout for one there, and the fields for a single server are turned off. Changes wait for the next restart, marked **Restart · add/update/remove**. Before you remove an address, here, on the Protected routes page or on a server's page, a question names it and says whether the apps that use it lose access right away or after the restart. If Labby refuses, the error shows there.
 
-Settings → Surfaces mounts the Protected MCP Routes editor. It can select a named Loadout; when selected, direct upstream/backend inputs are disabled and the route payload uses the gateway_subset Loadout target. Gateway-subset route changes are staged automatically and display Restart · add/update/remove until the process restarts. Removing a route here, on the Protected routes page, or on a server's own page asks for confirmation first; the dialog names the route and its public address and says whether its clients lose access immediately or after the next restart, and a refused removal shows its error there. The Loadouts page similarly stages edits to mounted Loadouts and shows a restart banner/badge instead of presenting desired config as live.
+**Gateway** counts the skills each server has and offers, beside its tools, files and prompts. The **Skills** page shows which servers you trust, problems with any of them, what was left out, whether the list was cut and how old it is.
 
-The Gateway list/detail surfaces include discovered/exposed Skill counts alongside tools, resources, and prompts. The Skills catalog surfaces trust state, per-upstream degradation, exclusions, truncation, and cache age.
-
-## Verification
-
-Relevant focused checks:
+## How we test it
 
 ~~~bash
 cargo check -p labby-gateway --features skills --locked

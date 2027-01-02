@@ -38,7 +38,7 @@ function kind(rule: ApprovalRule): string {
 
 function loadFailure(reason: unknown): string {
   return reason instanceof AgentAccountsApiError && reason.status === 404
-    ? 'This gateway does not run agent sessions, so there is nothing to approve.'
+    ? 'This Labby does not run agent sessions, so there is nothing to approve.'
     : getErrorMessage(reason, 'Could not load your approval rules. Until they can be read, Claude asks about everything.')
 }
 
@@ -199,7 +199,7 @@ export function ApprovalsSettingsPage(): React.ReactElement {
               />
             ))}
             {approvals.folders.length ? null : <p className="hs-card-desc" style={{ paddingBottom: 14 }}>No trusted folders.</p>}
-            <AddForm label="Trust a folder" hint="Its whole path on this gateway. Your home folder is too wide." placeholder="/home/user/project" action="Add folder" add={(folder) => add(() => trustFolder(folder))} />
+            <AddForm label="Trust a folder" hint="Its whole path on this machine. Your home folder is too wide." placeholder="/home/user/project" action="Add folder" add={(folder) => add(() => trustFolder(folder))} />
           </SettingsCard>
         </>
       ) : null}

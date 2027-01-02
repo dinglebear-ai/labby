@@ -195,20 +195,9 @@ function mentionsAuth(gateway: GatewayConnectionInput): boolean {
 export function describeGatewayConnection(gateway: GatewayConnectionInput): GatewayConnection {
   const operational = describeGatewayOperationalState(gateway)
 
-  if (operational.kind === 'idle') return { label: operational.label.toLowerCase(), tone: 'muted' }
-  if (operational.kind === 'disabled') return { label: 'disabled', tone: 'muted' }
-  if (operational.kind === 'disconnected') {
-    return mentionsAuth(gateway)
-      ? { label: 'needs auth', tone: 'warn' }
-      : { label: 'disconnected', tone: 'error' }
-  }
-  if (operational.kind === 'degraded') {
-    return mentionsAuth(gateway)
-      ? { label: 'needs auth', tone: 'warn' }
-      : { label: 'needs attention', tone: 'warn' }
-  }
-  if (operational.kind === 'discovering') return { label: 'discovering', tone: 'info' }
-  return { label: 'healthy', tone: 'success' }
+  if (operational.needsAttention && mentionsAuth(gateway)) return { label: 'needs sign-in', tone: 'warn' }
+  const tone = { Connected: 'success', 'Needs attention': 'warn', Offline: 'error', Off: 'muted', 'Not checked': 'muted' } as const
+  return { label: operational.label.toLowerCase(), tone: tone[operational.label] }
 }
 
 

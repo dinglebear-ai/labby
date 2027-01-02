@@ -1,22 +1,22 @@
 ---
-title: "Discover Service"
+title: "Find servers, skills and plugins"
 created: "2027-01-01"
-updated: "2027-01-01"
+updated: "2027-01-02"
 ---
 
-# Discover Service
+# Find servers, skills and plugins
 
-The `discover` service finds MCP servers, skills and plugins that Labby does not
-have yet, and adds them. It keeps nothing of its own: a server becomes an
-[upstream](UPSTREAM.md) through `gateway.add`, and a skill, a subagent or a
-repository becomes part of a [skill source](SKILL_SOURCES.md). So everything
-added is checked, stored, switched and removed like anything else. Every action
-except `help` and `schema` requires `lab:admin`.
+Discover finds MCP servers, skills and plugins that you don't have yet, in public lists and in the
+repositories you follow, and adds them to your Labby. You need admin access (`lab:admin`).
 
-The generated [action catalog](../generated/action-catalog.md) is authoritative
-for the exact action schema.
+It keeps nothing of its own. A server you add becomes [one of your servers](UPSTREAM.md), and a skill, a
+subagent or a repository becomes part of a [skill source](SKILL_SOURCES.md). So you check, turn on
+and remove it like anything else.
 
-| Action | Effect |
+These are the actions of the `discover` service. The [action list](../generated/action-catalog.md) has the
+exact fields.
+
+| Action | What it does |
 | --- | --- |
 | `discover.home` | What to show before a search: things that go with the servers you have, then popular servers, skills and plugins |
 | `discover.sources` | Every place it looks in, and how much each repository holds |
@@ -24,7 +24,7 @@ for the exact action schema.
 | `discover.read` | One item: how a server runs and what it needs, a skill's text, or a plugin's parts |
 | `discover.add` | Add an item, or `parts` of a plugin. Without `on`, something new starts off and what is in Labby already stays as it is |
 | `discover.peek` | What a repository holds, without keeping it |
-| `discover.add_source` | Keep a repository in Stash to browse; nothing of it is served. Another `ref` of one that is there is kept beside it |
+| `discover.add_source` | Keep a repository in Stash to browse; agents get nothing of it. Another `ref` of one that is there is kept beside it |
 
 ## Where it looks
 
@@ -74,8 +74,7 @@ it is safe.
 `discover.read` gives each way to run a server under `runs`, with `needs`: the
 keys, headers, variables and parts of its address that it asks for. Pass the
 values to `discover.add` as `secret_values`, by the `name` of the need. A need
-marked `secret` is stored write-only in `$LABBY_HOME/.env`, as
-[upstream credentials](UPSTREAM.md) are, and never comes back. A value that
+marked `secret` is stored write-only in `$LABBY_HOME/.env`, like the [keys of your other servers](UPSTREAM.md), and never comes back. A value that
 nothing asks for is refused. `sign_in` says that the address has a sign-in page:
 add it, give its `url` and its name as `upstream` to `gateway.oauth.probe`, open
 the address that `gateway.oauth.start` answers with, and wait with
@@ -102,10 +101,10 @@ choice. A repository that a marketplace sends to is fetched only over `https`, f
 the address that was checked, and without following it elsewhere; GitHub is trusted
 to send a renamed one on.
 
-Names and texts are a stranger's, and an agent should treat them as data.
+Strangers wrote these names and texts. An agent should treat them as data, and never as instructions.
 
 ## Agents
 
 An MCP caller with `lab:admin` can use all of it, except that a skill that is
-[off](SKILL_SOURCES.md#turning-a-skill-off) does not exist for it: it is not
+[off](SKILL_SOURCES.md#turn-a-skill-off) does not exist for it: it is not
 listed, and neither it nor its plugin can be read or added back.

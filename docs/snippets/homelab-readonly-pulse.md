@@ -2,8 +2,8 @@
 name: homelab-readonly-pulse
 title: "Homelab Read-Only Pulse"
 created: "2026-07-30"
-updated: "2026-09-16"
-description: Read-only homelab pulse across time, Docker, Cortex, and Synapse
+updated: "2027-01-02"
+description: Take a quick look at your homelab with Docker, Cortex and Synapse, without changing anything
 tags: [homelab, readonly, ops]
 tools: ["time::get_current_time", "dozzle::list_hosts", "dozzle::list_containers", "cortex::cortex", "synapse::scout", "synapse::flux"]
 inputs:
@@ -31,39 +31,32 @@ inputs:
 
 # Homelab Read-Only Pulse
 
-Use this snippet for a compact, read-only infrastructure pulse using upstreams
-recorded in the 2026-09-16 gateway catalog. These are configured external
-upstreams, not built-in Labby services; rediscover their schemas and availability
-on the intended route before execution. It intentionally avoids historical
-alias namespaces such as `rustify`, `rustscale`, `rustifi`, and `unrust`.
-Add optional services only after rediscovering and inspecting their live schemas.
+This snippet gives you a quick look at how your homelab is doing: the time, your Docker machines and containers, recent errors in the logs, and the machines that Synapse knows. It only reads and changes nothing.
 
-## Current Calls
+It uses servers that were connected to Labby on 2026-09-16. They are your own servers, not part of Labby, so check that you have them and that their tools still take the same inputs before you run it. It avoids old names such as `rustify`, `rustscale`, `rustifi` and `unrust` on purpose. If you want to add another server, look up its tools first.
 
-| Evidence | Tool | Parameters |
+## What it calls
+
+| What you learn | Tool | Inputs |
 | --- | --- | --- |
 | Timestamp | `time::get_current_time` | `timezone` |
 | Docker hosts | `dozzle::list_hosts` | none |
-| Docker containers | `dozzle::list_containers` | optional server-side `state`; this snippet samples client-side |
+| Docker containers | `dozzle::list_containers` | optional `state`, which the server filters by. This snippet picks its sample itself |
 | Recent logs | `cortex::cortex` | `action: "search"`, `query`, `limit` |
 | Synapse nodes | `synapse::scout` | `action: "nodes"` |
 | Synapse host status | `synapse::flux` | `action: "host"`, `subaction: "status"` |
 
-These six calls were rediscovered from the live catalog and smoke-tested through
-Labby on 2026-09-16. They are independent, so the snippet uses
-`codemode.batch` and preserves each call's own failure instead of allowing one
-upstream error to discard the rest of the pulse.
+These 6 calls were looked up and tried through Labby on 2026-09-16. None depends on another, so the snippet runs them together with `codemode.batch`. If one fails, you see its error and still get the rest.
 
-## Validation Expectations
+## What to expect
 
 - `time::get_current_time.timezone` is a string.
 - `cortex::cortex.action` is `search`; `query` is a string and `limit` is numeric.
 - `synapse::scout.action` is `nodes`.
 - `synapse::flux.action` is `host` with `subaction: "status"`.
-- The snippet does not claim notification, Tailscale, UniFi, Unraid, or Arcane
-  coverage unless those upstream tools are rediscovered for the active route.
+- It says nothing about notifications, Tailscale, UniFi, Unraid or Arcane. To cover those, look up their tools first and add them.
 
-Run with:
+Run it with:
 
 ```bash
 labby code run --json --code "$(awk '/^```js$/{flag=1;next}/^```$/{if(flag){exit}}flag' docs/snippets/homelab-readonly-pulse.md)"

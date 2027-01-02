@@ -294,7 +294,7 @@ test('loadBrowserSession keeps network failures distinct from auth failures', as
   assert.deepEqual(state, {
     status: 'auth_error',
     kind: 'network_error',
-    message: 'Unable to reach the authentication service. Try again.',
+    message: 'The sign-in page could not be reached. Try again.',
   })
 })
 

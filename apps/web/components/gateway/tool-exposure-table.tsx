@@ -32,7 +32,7 @@ import type { DiscoveredTool } from '@/lib/types/gateway'
 
 const FILTER_OPTIONS = [
   ['all', 'All'],
-  ['enabled', 'Enabled'],
+  ['enabled', 'On'],
   ['hidden', 'Hidden'],
 ] as const
 
@@ -63,7 +63,7 @@ interface ToolExposureTableProps {
 
 export function ToolExposureTable({
   tools,
-  emptyLabel = 'No tools discovered',
+  emptyLabel = 'No tools yet',
   exposureLabel,
   exposeAll,
   manageMode,
@@ -151,7 +151,7 @@ export function ToolExposureTable({
   const draftControl = (tool: DiscoveredTool) => (
     <label className="inline-flex shrink-0 items-center gap-2 text-xs text-aurora-text-muted md:w-40">
       <Switch
-        aria-label={`Draft exposure for ${tool.name}`}
+        aria-label={`Share ${tool.name}`}
         checked={tool.exposed}
         disabled={isSaving}
         onCheckedChange={(checked) => {
@@ -228,7 +228,7 @@ export function ToolExposureTable({
 
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex items-center gap-2 rounded-full border bg-aurora-page-bg px-3 py-1 text-sm font-medium">
-              <Wrench className="size-4 text-primary" />
+              <Wrench className="size-4 text-aurora-accent-primary" />
               {exposureLabel}
             </div>
             <span className="text-sm text-aurora-text-muted tabular-nums">
@@ -264,7 +264,7 @@ export function ToolExposureTable({
               ) : (
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="flex items-center gap-2 rounded-full border bg-aurora-control-surface/20 px-3 py-1">
-                    <span className="text-sm font-medium">Expose all</span>
+                    <span className="text-sm font-medium">Share all</span>
                     <Switch checked={exposeAll} onCheckedChange={onExposeAllChange} />
                   </div>
                   <Button variant="outline" size="sm" onClick={onCancelChanges}>
@@ -292,7 +292,7 @@ export function ToolExposureTable({
 
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex items-center gap-2 rounded-full border bg-aurora-page-bg px-3 py-1 text-sm font-medium">
-              <Wrench className="size-4 text-primary" />
+              <Wrench className="size-4 text-aurora-accent-primary" />
               {exposureLabel}
             </div>
             <span className="text-sm text-aurora-text-muted tabular-nums">
@@ -307,7 +307,7 @@ export function ToolExposureTable({
             ) : (
               <>
                 <div className="flex items-center gap-2 rounded-full border bg-aurora-page-bg px-3 py-1">
-                  <span className="text-sm font-medium">Expose all</span>
+                  <span className="text-sm font-medium">Share all</span>
                   <Switch checked={exposeAll} onCheckedChange={onExposeAllChange} />
                 </div>
                 <Button variant="outline" size="sm" onClick={onCancelChanges}>
@@ -321,7 +321,7 @@ export function ToolExposureTable({
         ) : (
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex items-center gap-2 rounded-full border bg-aurora-page-bg px-3 py-1 text-sm font-medium">
-            <Wrench className="size-4 text-primary" />
+            <Wrench className="size-4 text-aurora-accent-primary" />
             {exposureLabel}
           </div>
           <span className="text-sm text-aurora-text-muted tabular-nums">
@@ -338,7 +338,7 @@ export function ToolExposureTable({
           ) : (
             <>
               <div className="flex items-center gap-2 rounded-full border bg-aurora-page-bg px-3 py-1">
-                <span className="text-sm font-medium">Expose all</span>
+                <span className="text-sm font-medium">Share all</span>
                 <Switch checked={exposeAll} onCheckedChange={onExposeAllChange} />
               </div>
               <Button variant="outline" size="sm" onClick={onCancelChanges}>
@@ -354,7 +354,7 @@ export function ToolExposureTable({
         <div className="hidden lg:flex flex-wrap items-center gap-2">
           {([
             ['all', 'All'],
-            ['enabled', 'Enabled'],
+            ['enabled', 'On'],
             ['hidden', 'Hidden'],
           ] as const).map(([value, label]) => (
             <Button
@@ -402,7 +402,7 @@ export function ToolExposureTable({
                 disabled={selectedRowToolNames.length === 0}
                 onClick={() => onBulkEnableSelected(selectedRowToolNames)}
               >
-                Enable selected
+                Turn on selected
               </Button>
               <Button
                 variant="outline"
@@ -410,7 +410,7 @@ export function ToolExposureTable({
                 disabled={selectedRowToolNames.length === 0}
                 onClick={() => onBulkDisableSelected(selectedRowToolNames)}
               >
-                Disable selected
+                Turn off selected
               </Button>
               <Button size="sm" disabled={!hasDraftChanges || isSaving} onClick={onSaveChanges}>
                 {isSaving ? 'Saving…' : 'Save changes'}
@@ -444,7 +444,7 @@ export function ToolExposureTable({
                       </div>
                     </TooltipTrigger>
                     <TooltipContent>
-                      {tool.exposed ? 'Exposed downstream' : 'Filtered by allowlist'}
+                      {tool.exposed ? 'Shared with your apps' : 'Only the allowed ones'}
                     </TooltipContent>
                   </Tooltip>
                 </TooltipProvider>

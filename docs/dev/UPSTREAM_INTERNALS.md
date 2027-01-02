@@ -1,10 +1,12 @@
 ---
 title: "Upstream Runtime Maintenance Notes"
 created: "2026-09-28"
-updated: "2026-12-20"
+updated: "2027-01-02"
 ---
 
 # Upstream runtime maintenance notes
+
+An upstream is an MCP server that Labby connects to. This page explains how the code for those connections works and why, for when you change it.
 
 Detailed rationale and source map for `crates/labby-gateway/src/upstream/`. Read only the relevant section while changing that subsystem. This reference is not an automatic instruction import; the concise [upstream guide](../../crates/labby-gateway/src/upstream/AGENTS.md) carries the mandatory rules. Paths such as `pool/` below are relative to that source directory. Source files own current symbols and numerical limits; recheck them rather than treating this map as a generated inventory.
 
@@ -28,7 +30,7 @@ Dependency direction is `product adapters -> shared dispatch/gateway composition
 
 ### `pool/` child modules
 
-`pool.rs` keeps the struct definitions; each child module carries method bodies (private fields are visible to descendant modules, so no `pub(super)` is needed for fields — only for cross-module-called private inherent methods).
+`pool.rs` keeps the struct definitions; each child module carries method bodies (private fields are visible to descendant modules, so no `pub(super)` is needed for fields, only for cross-module-called private inherent methods).
 
 | Module | Purpose |
 |--------|---------|
@@ -47,7 +49,7 @@ Dependency direction is `product adapters -> shared dispatch/gateway composition
 | `pool/capability.rs` | `discover_capability_counts`. |
 | `pool/probe.rs` | `ensure_probe_task` + `reprobe_upstream` background heartbeat/reconnect. |
 | `pool/registration.rs` | In-process service-peer registration. |
-| `pool/relay.rs` | `RelayClientHandler` — a `ClientHandler` for dedicated upstream connections that mirrors the downstream agent's MRTR input capabilities. `UpstreamPool::call_tool_relayed` uses a per-`(upstream, session_id, subject, capability_fingerprint)` connection cache (`relay_connections`) or opens one through the generic connection seam. Capability generations coexist so renegotiation cannot terminate an older in-flight call. Calls preserve typed MCP errors and `input_required`; the handler does not implement legacy server-initiated callbacks. MCP proxy branches forward the current request capability snapshot, including an empty snapshot when metadata is absent. The raw branch also honors the configured `MCP_UPSTREAM_RELAY_MODE=pooled` opt-out. |
+| `pool/relay.rs` | `RelayClientHandler`: a `ClientHandler` for dedicated upstream connections that mirrors the downstream agent's MRTR input capabilities. `UpstreamPool::call_tool_relayed` uses a per-`(upstream, session_id, subject, capability_fingerprint)` connection cache (`relay_connections`) or opens one through the generic connection seam. Capability generations coexist so renegotiation cannot terminate an older in-flight call. Calls preserve typed MCP errors and `input_required`; the handler does not implement legacy server-initiated callbacks. MCP proxy branches forward the current request capability snapshot, including an empty snapshot when metadata is absent. The raw branch also honors the configured `MCP_UPSTREAM_RELAY_MODE=pooled` opt-out. |
 | `pool/relay_cache.rs` | Relay capability fingerprints, cache key/value ownership, downstream rebinding, and bounded relay-cache LRU eviction. Keeps connection lifecycle state separate from relay request translation/execution. |
 | `pool/relay_cancellation.rs` | Coordinates acknowledgement-aware relay-token cancellation, standard cancellation compatibility delivery, fixed relay-send deadlines, and bounded detached request-handle cleanup. |
 | `pool/relay_cancellation_tests.rs` | Focused regressions for early false acknowledgements, blocked relay sends, and stalled request-handle cleanup. |
@@ -59,31 +61,31 @@ Dependency direction is `product adapters -> shared dispatch/gateway composition
 | `pool/task_route_record.rs` | Opaque ID validation, immutable owner/config binding, upstream timestamps, checked TTL arithmetic, and monotonic observations. |
 | `pool/task_route.rs` | Public surface-neutral route authorization and per-request capability/cancellation context. |
 | `pool/notifications.rs` | Owns the normalized notification event bus plus generation-guarded `subscriptions/listen` acknowledgment snapshots, retry tasks, concurrent refresh batching, and exact-upstream tool re-listing before downstream catalog publication. |
-| `pool/oauth_invalidation.rs` | Single credential-lifecycle boundary that closes subject, relay, and task-retained peers after OAuth replacement, refresh, clear, or shared-provider revocation; returns structured invalidation counts without exposing raw subjects. |
+| `pool/oauth_invalidation.rs` | Single credential-lifecycle boundary that closes subject, relay, and task-retained peers after OAuth replacement, refresh, clear, or shared-provider revocation; returns structured invalidation counts without revealing raw subjects. |
 | `pool/list_changed_refresh.rs` | Per-upstream, coalesced `list_changed` refresh workers (`ListChangedRefresher`, `ListChangedKinds`, `LIST_CHANGED_COALESCE_WINDOW`). The bus consumer only records which kinds an exact upstream reported; a worker task per upstream waits one coalescing window, re-lists that upstream's tools and/or resources concurrently (`refresh_after_list_changed`; prompts need none), then calls the injected forwarder so the downstream notification is never sent while the cache is still stale. One upstream's slow re-list never delays another upstream's events. Dropping the refresher aborts its workers, so its lifetime matches the consumer that feeds it. |
 | `pool/list_changed_refresh_tests.rs` | Regressions for the refresh workers: a gated slow re-list does not delay another upstream's forwarded notification, a burst from one upstream collapses to at most two re-lists with one forwarded notification each, prompts forward without a re-list, and dropping the refresher aborts in-flight workers. |
 | `pool/notifications_tests.rs` | Focused regressions for acknowledgement visibility, stale-generation isolation, concurrent refresh deadlines, and retry after initial failure. Its `SubscriptionServer` fixture (with a `resources/list` gate and call counter) is shared with the list-changed refresh tests. |
 | `pool/listing_timeout_tests.rs` | Focused regressions for the per-upstream listing wall-clock bounds: stalled prompt/template listings must degrade to partial data within the `listing_catalog_timeout` budget. |
-| `pool/catalog_pagination.rs` | Bounded pagination for catalog listing RPCs (`collect_bounded`): at most `MAX_CATALOG_PAGES` (64) pages per upstream per pass, plus per-page item and cursor-byte caps and a total deadline. The per-traversal item cap returns the collected prefix successfully and logs truncation. Shared item/byte budget exhaustion, page, cursor, serialized-byte, and deadline violations are hard errors. Every upstream listing path (tools, prompts, resources, templates — connect-time discovery included) must use this instead of rmcp's unbounded `Peer::list_all_*`; `/clippy.toml` bans the `list_all_*` methods outright. The per-upstream listing wall-clock cap (`catalog_listing_timeout` / `CATALOG_LISTING_TIMEOUT`) lives in `pool/resources_list.rs`. |
-| `pool/catalog_publication.rs` | Immutable publication of the routable tool, regular-resource, regular-resource-template, and regular-prompt projections; deliberately excludes UI resources/templates, skills, OAuth subjects, local and synthetic rows, and unrelated capability health. Also owns each upstream's retained resource snapshot (`ResourceSource`, regular and `ui://` rows validated and byte-budgeted together, stamped with `listed_at`), the cache-only listing `cached_upstream_resources_allowed`, and `cold_resource_snapshots`, which classifies snapshots as missing or stale for the warm-up. A snapshot **admission** failure (duplicate or malformed URI, oversized row, fleet retention-budget breach) is a per-upstream verdict for resources and resource templates: it withholds only that upstream from the projection and never unpublishes the fleet. The verdict is retained in `ResourceSourceState::Failed` / `ResourceTemplateSourceState::Failed` and read back by `withheld_snapshots`, which is what operator surfaces render; it is deliberately **not** written to the entry's capability `last_error`, because resources, resource templates and resource reads share that one slot and every success clears it. The other publication failures remain fleet-wide and all-or-nothing: an incarnation mismatch (an internal invariant violation), the `MAX_UPSTREAM_RESOURCES` route cap, the publication-time byte ceiling, and the whole prompt projection. Each projection carries an independent generation so one catalog family cannot perturb another's publication identity. Owns the `CatalogWriteGuard` republish invariant: `catalog_write()` hands out the guard and its `Drop` calls `publish_if_changed()`, so no caller has to mark a projection dirty by hand. A `land:` merge silently dropped this module's `mod` declaration, which is what motivated the `xtask` module-reachability gate. |
-| `pool/skills_exposure.rs` | Explainable exposure decisions for validated Agent Skills (`SkillExposureReason`: `allow_all` / `matched_pattern` / `not_matched`). Enforcement and the operator explanation evaluate the same compiled `SkillExposurePolicy`, so the operator surface never reverse-engineers a reason from a boolean after the policy context is gone. |
+| `pool/catalog_pagination.rs` | Bounded pagination for catalog listing RPCs (`collect_bounded`): at most `MAX_CATALOG_PAGES` (64) pages per upstream per pass, plus per-page item and cursor-byte caps and a total deadline. The per-traversal item cap returns the collected prefix successfully and logs truncation. Shared item/byte budget exhaustion, page, cursor, serialized-byte, and deadline violations are hard errors. Every upstream listing path (tools, prompts, resources, templates: connect-time discovery included) must use this instead of rmcp's unbounded `Peer::list_all_*`; `/clippy.toml` bans the `list_all_*` methods outright. The per-upstream listing wall-clock cap (`catalog_listing_timeout` / `CATALOG_LISTING_TIMEOUT`) lives in `pool/resources_list.rs`. |
+| `pool/catalog_publication.rs` | Immutable publication of the routable tool, regular-resource, regular-resource-template, and regular-prompt projections; deliberately excludes UI resources/templates, skills, OAuth subjects, local and synthetic rows, and unrelated capability health. Also owns each upstream's retained resource snapshot (`ResourceSource`, regular and `ui://` rows validated and byte-budgeted together, stamped with `listed_at`), the cache-only listing `cached_upstream_resources_allowed`, and `cold_resource_snapshots`, which classifies snapshots as missing or stale for the warm-up. A snapshot **admission** failure (duplicate or malformed URI, oversized row, breach of the retention budget shared by all upstreams) is a per-upstream verdict for resources and resource templates: it withholds only that upstream from the projection and never unpublishes the others. The verdict is retained in `ResourceSourceState::Failed` / `ResourceTemplateSourceState::Failed` and read back by `withheld_snapshots`, which is what admin surfaces render; it is deliberately **not** written to the entry's capability `last_error`, because resources, resource templates and resource reads share that one slot and every success clears it. The other publication failures still apply to all upstreams at once and are all-or-nothing: an incarnation mismatch (an internal invariant violation), the `MAX_UPSTREAM_RESOURCES` route cap, the publication-time byte ceiling, and the whole prompt projection. Each projection carries an independent generation so one catalog family cannot perturb another's publication identity. Owns the `CatalogWriteGuard` republish invariant: `catalog_write()` hands out the guard and its `Drop` calls `publish_if_changed()`, so no caller has to mark a projection dirty by hand. A `land:` merge silently dropped this module's `mod` declaration, which is what motivated the `xtask` module-reachability gate. |
+| `pool/skills_exposure.rs` | Explainable exposure decisions for validated Agent Skills (`SkillExposureReason`: `allow_all` / `matched_pattern` / `not_matched`). Enforcement and the admin explanation evaluate the same compiled `SkillExposurePolicy`, so the admin surface never reverse-engineers a reason from a boolean after the policy context is gone. |
 | `pool/tools_call_exact.rs` | Exact publication-bound regular `tools/call` kernel. Crate-private, deliberately unmounted, and freshness-only: it does not authorize AssetUse/admin/destructive execution and does not elicit. Usage telemetry is scheduled only after an exact checked apply and stays unattributed on this path. SEP-2243 recovery treats rmcp's peer-object schema cache as a non-authoritative transport hint only. |
 | `pool/tools.rs` | Tool queries (`healthy_tools*`, `find_tool*`, `tool_schema`, exposure rows, summaries, runtime metadata, health). `subject_scoped_tools` applies `expose_tools` from the live `UpstreamConfig`, since a subject-scoped tool list never reaches the catalog and so has no `UpstreamEntry::exposure_policy` to read. |
-| `pool/tool_call_cancel.rs` | Cancel-aware `tools/call` (both the `call_tool` and single-shot `call_tool_once` shapes; `Peer::call_tool` is one round trip — the MRTR round-driving loop lives on `RunningService`, which the pool never holds). rmcp has no drop-based cancellation for ordinary requests, so dropping a response future abandons the local await while the upstream keeps executing. The guard here sends `notifications/cancelled` for the in-flight request id if the future is dropped before the response arrives, and disarms on every terminal outcome. Delivery is detached but bounded by `CANCELLATION_DELIVERY_TIMEOUT` and logged, so a wedged upstream cannot accumulate parked tasks holding peer clones. Fires on *any* early drop, which is how the Code Mode path — which cancels by dropping the call future rather than passing a token — is covered without threading anything across the crate boundary. Pooled-path counterpart to `relay_cancellation.rs`. |
+| `pool/tool_call_cancel.rs` | Cancel-aware `tools/call` (both the `call_tool` and single-shot `call_tool_once` shapes; `Peer::call_tool` is one round trip: the MRTR round-driving loop lives on `RunningService`, which the pool never holds). rmcp has no drop-based cancellation for ordinary requests, so dropping a response future abandons the local await while the upstream keeps running. The guard here sends `notifications/cancelled` for the in-flight request id if the future is dropped before the response arrives, and disarms on every terminal outcome. Delivery is detached but bounded by `CANCELLATION_DELIVERY_TIMEOUT` and logged, so a wedged upstream cannot accumulate parked tasks holding peer clones. Fires on *any* early drop, which is how the Code Mode path (which cancels by dropping the call future rather than passing a token) is covered without threading anything across the crate boundary. Pooled-path counterpart to `relay_cancellation.rs`. |
 | `pool/pooled_cancellation_tests.rs` | Regressions pinning pooled-path cancellation: a cancelled call surfaces `CapabilityCallError::Cancelled`; the upstream observes the cancellation (its `context.ct` fires) and does not run to completion; a call cancelled *before* dispatch never reaches the upstream at all (the `biased` guarantee); a Code-Mode-style dropped future notifies too; a timeout notifies too; repeated cancellations do not trip the circuit breaker; and an uncancelled call is unaffected. |
-| `pool/tools_call.rs` | `call_tool` + `subject_scoped_call_tool`. Owns `subject_scoped_tool_is_exposed` — the fail-closed `expose_tools` guard the OAuth execution primitives (here and the subject-scoped arm of `call_tool_relayed`) apply so a hidden tool is uncallable independently of which caller resolved the owner. |
+| `pool/tools_call.rs` | `call_tool` + `subject_scoped_call_tool`. Owns `subject_scoped_tool_is_exposed`: the fail-closed `expose_tools` guard the OAuth execution primitives (here and the subject-scoped arm of `call_tool_relayed`) apply so a hidden tool is uncallable independently of which caller resolved the owner. |
 | `pool/tools_exposure_tests.rs` | Focused regressions for `expose_tools` parity between the catalog-backed and OAuth subject-scoped paths: symmetry, fail-closed on a malformed or empty allowlist, per-upstream policy isolation, and hidden-means-uncallable. |
-| `pool/usage_record.rs` | `record_usage_call` — fire-and-forget usage-telemetry write after every tool/resource/prompt call outcome, bounded by `UsageStore`'s write semaphore. |
+| `pool/usage_record.rs` | `record_usage_call`: fire-and-forget usage-telemetry write after every tool/resource/prompt call outcome, bounded by `UsageStore`'s write semaphore. |
 | `pool/health.rs` | Circuit breaker: `record_*`, `should_reprobe*`, `*_last_error`, `upstream_status`/`upstream_count`. |
 | `pool/resources_exposure_tests.rs` | Regressions pinning `expose_resources` on both the listing and the read (list-only filtering is a bypass). |
 | `pool/prompts_exposure_tests.rs` | Regressions pinning `expose_prompts` on the listing, `prompts/get`, and subject-scoped owner lookup. |
 | `pool/resources_list.rs` | Bounded resource listing + synthetic `gateway_*` documents. Three entry points: the live fan-out (`list_upstream_resources*`, which republishes snapshots), the cache-only projection the MCP `resources/list` handler and Code Mode read (`cached_upstream_resources_with_provenance_allowed`), and the single-flight warm-up that re-lists only missing or stale snapshots (`spawn_resource_snapshot_warmup`, run to completion regardless of the caller's deadline). Both listings share one bound (`bound_listed_resources`). OAuth listings reuse the per-subject connection cache. Native `ui://` (mcp-ui) resources skip the `lab://upstream/{name}/…` rewrite so they stay addressable by the same URI a tool's `_meta.ui.resourceUri` references. |
 | `pool/subscription_schedule.rs` | Coalesces resource-triggered subscription refreshes onto cancellable background batches so `resources/list` never waits for acknowledgement handshakes. |
-| `pool/resources_read.rs` | `read_upstream_resource` + `subject_scoped_read_resource` + `read_upstream_ui_resource` (reverse-looks-up the owning upstream by cached native `ui://` `resource_uris`, forwards the read, preserves the native URI — **no** `lab://upstream/` rewrite — for mcp-ui widget resources). |
+| `pool/resources_read.rs` | `read_upstream_resource` + `subject_scoped_read_resource` + `read_upstream_ui_resource` (reverse-looks-up the owning upstream by cached native `ui://` `resource_uris`, forwards the read, preserves the native URI for mcp-ui widget resources, with **no** `lab://upstream/` rewrite). |
 | `pool/resource_links.rs` | Prefixes the resource URIs in tool results, prompts and completed tasks so `resources/read` accepts them. Every path that returns an upstream answer applies it. Takes the prefix off again in the arguments sent to the same upstream. |
 | `pool/prompts_list.rs` | Prompt listing + ownership lookup (`collect_upstream_prompts`, `find_prompt_owner`, …). |
 | `pool/prompts_get.rs` | `subject_scoped_prompts`, `get_prompt`, `subject_scoped_get_prompt`. |
-| `pool/prompts_exposure.rs` | `retain_exposed_prompts` — applies incarnation-checked compiled `expose_prompts` policies to an already-merged prompt list. |
+| `pool/prompts_exposure.rs` | `retain_exposed_prompts`: applies incarnation-checked compiled `expose_prompts` policies to an already-merged prompt list. |
 | `pool/rate_limit.rs` | Per-`(upstream, subject)` connect holds after an HTTP 429 (`RateLimitHolds`), the `retry after N s` message, and epoch fencing so a late 429 from a replaced definition holds nothing. See [Rate limits](../services/UPSTREAM.md#rate-limits-http-429). |
 | `pool/events.rs` | Proxied SEP-3415 Events. `events/list` reads only live connections that declared Events, never connects, and shares one deadline and byte budget across the fan-out; `events/poll`, `events/subscribe` and `events/unsubscribe` run through the capability-call skeleton; `events/stream` runs on the caller's relay connection behind a process-wide stream cap. |
 | `pool/extensions.rs` | Generic SEP-2133 extension and `experimental` passthrough: aggregation of declarations from shared connections, with Labby-owned keys filtered out of both maps. |
@@ -100,11 +102,11 @@ follow-up splits. All new files added to `pool/` must stay under 500 LOC.
 
 ## Key Types
 
-- `UpstreamPool` — holds live connections and discovered tool catalogs. Cloneable (Arc internals).
-- `UpstreamEntry` — snapshot of a single upstream: name, tools, health state.
-- `UpstreamTool` — a discovered tool with its cached input schema and owning upstream name.
-- `UpstreamHealth` — `Healthy` or `Unhealthy { consecutive_failures }`.
-- `UpstreamConnection` — a live rmcp `Peer<RoleClient>` with its owning `RunningService`.
+- `UpstreamPool`: holds live connections and discovered tool catalogs. Cloneable (Arc internals).
+- `UpstreamEntry`: snapshot of a single upstream: name, tools, health state.
+- `UpstreamTool`: a discovered tool with its cached input schema and owning upstream name.
+- `UpstreamHealth`: `Healthy` or `Unhealthy { consecutive_failures }`.
+- `UpstreamConnection`: a live rmcp `Peer<RoleClient>` with its owning `RunningService`.
 
 ## Constants
 
@@ -135,7 +137,7 @@ empty bearer credential before connection/spawn with
 `upstream_credential_missing`. A present empty or non-Unicode environment value
 does not fall back to a stale installation `.env` value. Omitting the credential
 reference still selects anonymous access. Preserve this typed failure through
-lazy discovery; it requires operator repair, not caller reauthentication.
+lazy discovery; it requires admin repair, not caller reauthentication.
 
 For HTTP `server/discover`, auth, quota, and server-failure statuses must not
 be mistaken for evidence of an older MCP lifecycle. The adapter preserves
@@ -159,11 +161,11 @@ spans; baggage is never an authorization or routing input. See
   The `InProcessConnector` IoC seam (`pool.rs`) is the correct boundary: the
   MCP layer (`crate::mcp::in_process_peer`) injects a connector at startup; the
   pool calls it without knowing about `LabMcpServer`. As of A-M6, `connect_stdio.rs`
-  no longer has any `crate::mcp` import — the boundary is clean. Do not re-add
+  no longer has any `crate::mcp` import: the boundary is clean. Do not re-add
   `mcp/` imports to any `dispatch/upstream/` file.
   **PATH/basename-only spawn-guard caveat (S6):** the spawn-guard allowlist check
-  in `crate::security::spawn_guard` (`crates/labby-gateway/src/security/spawn_guard.rs`) is basename-only
-  — `/tmp/x/node` passes because its basename is `node`. This is an accepted
+  in `crate::security::spawn_guard` (`crates/labby-gateway/src/security/spawn_guard.rs`) is basename-only:
+  `/tmp/x/node` passes because its basename is `node`. This is an accepted
   residual: the trust boundary is admin-write access to the gateway config, and
   no further PATH resolution is performed at spawn time. See
   that module for the canonical comment.
@@ -176,10 +178,10 @@ spans; baggage is never an authorization or routing input. See
   caller cancellation does not trip the breaker. Open circuits use exponential
   quarantine, and every failed reprobe resets the quarantine clock. See
   [Error Contract](ERRORS.md#circuit-breaker-and-completed-tool-errors).
-- A caller-attributed tool call must carry the downstream cancellation token. `timed_capability_call_with_timeout` takes `cancel: Option<&CancellationToken>` and abandons both the bulkhead wait and the RPC when it fires, letting the RPC's own guard tell the upstream to stop. `None` is correct only for fan-out/discovery passes, which have no downstream request to withdraw from. Do not add a parallel `*_cancellable` method — thread the token through the existing signature.
-- `biased;` in those `select!`s is load-bearing. The RPC future is lazy, so polling the token first means an already-cancelled caller never dispatches the request at all; without it tokio's random order writes the request out roughly half the time, executing a side effect for a caller that is already gone.
-- A cancelled call is NOT a circuit-breaker failure — the caller withdrew and the upstream is healthy — and it logs at INFO with `event = "cancelled"`, not the WARN `event = "error"`. Client disconnects are routine; upstream error rate is the primary is-my-gateway-sick signal and must not be buried under them. The no-breaker decision depends on the HTTP transport backstop exceeding the upstream deadline (`LabConfig::http_request_timeout`), so a wedged upstream still trips via `Timeout` before any caller withdraws.
-- Every caller-attributed upstream RPC must pass through the per-upstream bulkhead. Do not bypass `timed_capability_call` or the relay generation registration when adding tool, prompt, resource, or task paths. The documented exceptions are the fan-out aggregation passes — discovery (`pool/discover.rs`) and prompt/resource listing (`pool/prompts_list.rs`, `pool/resources_list.rs`) — which run under their own discovery concurrency/timeout bounds, keep deliberate partial-result semantics, and record per-upstream failures via the circuit breaker, `*_last_error`, and classified `warn!` logs instead.
+- A caller-attributed tool call must carry the downstream cancellation token. `timed_capability_call_with_timeout` takes `cancel: Option<&CancellationToken>` and abandons both the bulkhead wait and the RPC when it fires, letting the RPC's own guard tell the upstream to stop. `None` is correct only for fan-out/discovery passes, which have no downstream request to withdraw from. Do not add a parallel `*_cancellable` method: thread the token through the existing signature.
+- `biased;` in those `select!`s is load-bearing. The RPC future is lazy, so polling the token first means an already-cancelled caller never dispatches the request at all; without it tokio's random order writes the request out roughly half the time, running a side effect for a caller that is already gone.
+- A cancelled call is NOT a circuit-breaker failure (the caller withdrew and the upstream is healthy) and it logs at INFO with `event = "cancelled"`, not the WARN `event = "error"`. Client disconnects are routine; upstream error rate is the primary is-my-gateway-sick signal and must not be buried under them. The no-breaker decision depends on the HTTP transport backstop exceeding the upstream deadline (`LabConfig::http_request_timeout`), so a wedged upstream still trips through `Timeout` before any caller withdraws.
+- Every caller-attributed upstream RPC must pass through the per-upstream bulkhead. Do not bypass `timed_capability_call` or the relay generation registration when adding tool, prompt, resource, or task paths. The documented exceptions are the fan-out aggregation passes, discovery (`pool/discover.rs`) and prompt/resource listing (`pool/prompts_list.rs`, `pool/resources_list.rs`), which run under their own discovery concurrency/timeout bounds, keep deliberate partial-result semantics, and record per-upstream failures through the circuit breaker, `*_last_error`, and classified `warn!` logs instead.
 - **SEP-2243 tool-header recovery is exact and single-shot.** rmcp derives
   `Mcp-Param-*` mirrors from `x-mcp-header` annotations learned by `tools/list`
   on each transport. Pooled, OAuth-subject, and MRTR relay connections may hold
@@ -197,14 +199,14 @@ spans; baggage is never an authorization or routing input. See
   pre-dispatch signal that makes one replay safe. Recovery observability uses
   `action = "tool.header_mismatch"`, `tool.header_cache.refresh`, and
   `tool.header_cache.retry`; each event carries the upstream name and its
-  monotonic counter. `gateway.status` additionally exposes non-zero
+  monotonic counter. `gateway.status` also shows non-zero
   `header_recovery` counters per upstream. The regression test
   `relay_header_recovery_future_stays_structurally_boxed` enforces the durable
   invariant directly: the HeaderMismatch refresh/replay helper returns a
   `BoxFuture`, so unrelated growth in `call_tool_relayed` cannot weaken or
   spuriously trip the guard. Do not inline that recovery state back into the
   outer relay future.
-- OAuth credential mutation is an execution barrier, not merely a token-cache
+- OAuth credential mutation is a run barrier, not merely a token-cache
   update. Callback replacement, clear, a refresh the provider rejects, and shared-provider revocation
   must route through `pool/oauth_invalidation.rs` so initialized subject peers,
   OAuth relay peers, and task-retained peers are closed before success is
@@ -215,7 +217,7 @@ spans; baggage is never an authorization or routing input. See
 - **Exposure is enforced on discovery *and* on access.** `expose_tools`,
   `expose_resources`, and `expose_prompts` must each gate the listing path and
   the direct-access path (`tools/call`, `resources/read`, `prompts/get`,
-  `completion/complete`) on every routing variant — catalog-backed, OAuth
+  `completion/complete`) on every routing variant: catalog-backed, OAuth
   subject-scoped, and MRTR relay. Filtering only the list leaves the item
   reachable by name/URI, which is a bypass, not a restriction. Catalog-backed
   paths read the compiled policy off `UpstreamEntry`; subject-scoped and relay
@@ -231,7 +233,7 @@ spans; baggage is never an authorization or routing input. See
   protocol patterns against it downgrades and respawns healthy upstreams. The
   child-exit gate cannot cover this: a still-running child never sets it, and
   the exit is not observable at all when the handshake fails at the send step.
-  Full diagnostics remain correct for operator-facing errors, the fallback log
+  Full diagnostics remain correct for admin-facing errors, the fallback log
   line, and `cache_repair`, which is legitimately stderr-driven.
 
 ## Legacy sessions

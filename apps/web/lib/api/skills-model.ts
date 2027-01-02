@@ -90,23 +90,23 @@ export function skillsRowSummary(row: UpstreamSkillsRow): string {
     case 'error':
       return row.error ?? 'Unreachable'
     case 'disabled':
-      return 'Server disabled'
+      return 'Server is off'
     case 'unsupported':
       return 'Skills extension not advertised'
     case 'unknown':
-      return 'Skills support has not been observed yet'
+      return 'Labby has not checked yet whether it has skills'
     case 'untrusted':
-      return 'Skills supported, trust not enabled'
+      return 'Has skills, not trusted yet'
     case 'truncated':
-      return `${row.discovered_count} discovered — the catalog was cut short by a size budget`
+      return `${row.discovered_count} found. There are more than Labby can list`
     case 'excluded':
-      return `${row.discovered_count} discovered, ${row.excluded_count} rejected as unverifiable`
+      return `${row.discovered_count} found, ${row.excluded_count} turned down because they could not be checked`
     case 'empty':
       // Not the same as "has no skills": the spec says an empty listing is
       // never proof of that, and an unlisted skill can still be fetched by URI.
       return 'No skills listed (a server may still serve skills by URI)'
     case 'ok':
-      return `${row.exposed_count}/${row.discovered_count} exposed`
+      return `${row.exposed_count}/${row.discovered_count} shared`
   }
 }
 
@@ -173,36 +173,36 @@ export function filterSkillsRows(
 
 const REJECTION_HELP: Record<string, { label: string; guidance: string }> = {
   invalid_frontmatter: {
-    label: 'Invalid manifest frontmatter',
-    guidance: 'Update SKILL.md YAML to match SEP-2640: name and description are required strings; allowed-tools is a space-separated string; metadata values must be strings.',
+    label: 'The top of SKILL.md is not right',
+    guidance: 'Fix the top of SKILL.md: it needs a name and a description. allowed-tools is one line with spaces between the tools, and metadata holds only text.',
   },
   invalid_skill_uri: {
-    label: 'Invalid skill URI',
-    guidance: 'Serve the manifest from a canonical skill resource URI ending in /SKILL.md.',
+    label: "The skill's address is not right",
+    guidance: "The skill's address has to end in /SKILL.md.",
   },
   missing_manifest: {
-    label: 'Manifest missing',
+    label: 'The file list is missing',
     guidance: 'Publish a readable SKILL.md resource for the advertised skill URI.',
   },
   invalid_digest: {
-    label: 'Invalid resource digest',
-    guidance: 'Publish a supported content digest for every manifest resource.',
+    label: "A file's checksum is not right",
+    guidance: 'Give every file in the list a checksum.',
   },
   manifest_uri_out_of_namespace: {
-    label: 'Resource outside skill namespace',
-    guidance: 'Keep every manifest URI within the advertised skill directory and origin.',
+    label: "A file is outside the skill's folder",
+    guidance: "Keep every file inside the skill's own folder.",
   },
   manifest_missing_skill_md: {
-    label: 'SKILL.md missing from manifest',
-    guidance: 'Include the skill URI itself in the manifest with the digest of SKILL.md.',
+    label: 'SKILL.md is not in the file list',
+    guidance: 'Add SKILL.md itself to the file list, with its checksum.',
   },
   manifest_duplicate_uri: {
-    label: 'Duplicate manifest resource',
-    guidance: 'List every resource URI exactly once in the skill manifest.',
+    label: 'A file is listed twice',
+    guidance: 'List every file once.',
   },
   manifest_too_large: {
-    label: 'Manifest resource limit exceeded',
-    guidance: 'Reduce the skill package to at most 64 manifest resources.',
+    label: 'Too many files',
+    guidance: 'A skill can have at most 64 files.',
   },
 }
 
@@ -213,7 +213,7 @@ export function groupSkillRejections(rejected: UpstreamSkillRejection[]): Skills
     .map(([reason, items]) => ({
       reason,
       label: REJECTION_HELP[reason]?.label ?? reason.replaceAll('_', ' '),
-      guidance: REJECTION_HELP[reason]?.guidance ?? 'Review the validation detail and correct the upstream manifest before refreshing.',
+      guidance: REJECTION_HELP[reason]?.guidance ?? 'Read the details, fix the skill where it comes from, then refresh.',
       items,
     }))
     .sort((a, b) => b.items.length - a.items.length || a.label.localeCompare(b.label))

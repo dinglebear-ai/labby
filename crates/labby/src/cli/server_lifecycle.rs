@@ -19,13 +19,13 @@ const MAX_TARGETS: usize = 128;
 
 #[derive(Debug, Args)]
 pub struct Targets {
-    /// Explicit upstream names. Omitting names never means all servers.
+    /// Names of the servers. Leaving them out never means all of them.
     #[arg(num_args = 1.., required_unless_present = "all", conflicts_with = "all")]
     pub names: Vec<String>,
-    /// Select all visible servers; restart selects enabled servers only.
+    /// Choose all servers you can see; restart takes only the ones that are on.
     #[arg(long)]
     pub all: bool,
-    /// Inspect targets and show the proposed operation without changing them.
+    /// Show what would happen without changing anything.
     #[arg(long)]
     pub dry_run: bool,
 }
@@ -34,10 +34,10 @@ pub struct Targets {
 pub struct ToggleArgs {
     #[command(flatten)]
     pub targets: Targets,
-    /// Clean up old processes when disabling. Not valid when enabling.
+    /// Also clean up old processes when turning a server off. Not for turning one on.
     #[arg(long)]
     pub cleanup: bool,
-    /// Also stop processes that a leftover runtime started outside its own process group; requires --cleanup.
+    /// Also stop processes that an earlier run started outside its own group; needs --cleanup.
     #[arg(long, requires = "cleanup")]
     pub aggressive: bool,
 }
@@ -46,13 +46,13 @@ pub struct ToggleArgs {
 pub struct RestartArgs {
     #[command(flatten)]
     pub targets: Targets,
-    /// Bound completion per server (1ms to 5m), for example 30s.
+    /// How long to wait for each server (1ms to 5m), for example 30s.
     #[arg(long, default_value = "30s", value_parser = completion_timeout)]
     pub timeout: u64,
-    /// Return an accepted result without waiting for restart completion.
+    /// Do not wait until the restart is done.
     #[arg(long)]
     pub no_wait: bool,
-    /// Also stop processes that a leftover runtime started outside its own process group.
+    /// Also stop processes that an earlier run started outside its own group.
     #[arg(long)]
     pub aggressive: bool,
 }
@@ -105,22 +105,21 @@ impl Request {
 fn select_names(request: &Request, snapshot: &Value) -> Result<Vec<String>, ToolError> {
     let rows = snapshot.as_array().ok_or_else(|| ToolError::Sdk {
         sdk_kind: "decode_error".into(),
-        message:
-            "Gateway returned an invalid server inventory. No lifecycle operation was dispatched."
-                .into(),
+        message: "Labby's list of servers could not be read. Nothing was done.".into(),
     })?;
     let mut visible = BTreeMap::new();
     for row in rows {
         let name = row["name"].as_str().ok_or_else(|| ToolError::Sdk {
             sdk_kind: "decode_error".into(),
-            message:
-                "Gateway server inventory is missing a name. No lifecycle operation was dispatched."
-                    .into(),
+            message: "A server in the list has no name. Nothing was done.".into(),
         })?;
-        let enabled = row["enabled"].as_bool().ok_or_else(|| ToolError::Sdk { sdk_kind:"decode_error".into(),message:"Gateway server inventory is missing enabled state. No lifecycle operation was dispatched.".into() })?;
+        let enabled = row["enabled"].as_bool().ok_or_else(|| ToolError::Sdk {
+            sdk_kind: "decode_error".into(),
+            message: "The list does not say which servers are on. Nothing was done.".into(),
+        })?;
         if visible.insert(name.to_owned(), enabled).is_some() {
             return Err(crate::config::cli::invalid(
-                "Gateway returned duplicate server names. No lifecycle operation was dispatched.",
+                "Two servers have the same name. Nothing was done.",
             ));
         }
     }
@@ -136,14 +135,18 @@ fn select_names(request: &Request, snapshot: &Value) -> Result<Vec<String>, Tool
         let unique = targets.names.iter().collect::<BTreeSet<_>>();
         if unique.len() != targets.names.len() {
             return Err(crate::config::cli::invalid(
-                "Duplicate lifecycle target names are not allowed. Each server is changed at most once.",
+                "You named a server twice. Name each one once.",
             ));
         }
         for name in &targets.names {
-            let enabled = visible.get(name).ok_or_else(|| crate::config::cli::invalid(format!("Server `{name}` is not visible on the selected gateway. No lifecycle operation was dispatched.")))?;
+            let enabled = visible.get(name).ok_or_else(|| {
+                crate::config::cli::invalid(format!(
+                    "Server `{name}` is not on this Labby, or you can not see it. Nothing was done."
+                ))
+            })?;
             if restarting && !enabled {
                 return Err(crate::config::cli::invalid(format!(
-                    "Server `{name}` is disabled. Enable it explicitly before restarting. No lifecycle operation was dispatched."
+                    "Server `{name}` is off. Turn it on before you restart it. Nothing was done."
                 )));
             }
         }
@@ -151,7 +154,7 @@ fn select_names(request: &Request, snapshot: &Value) -> Result<Vec<String>, Tool
     };
     if names.is_empty() {
         return Err(crate::config::cli::invalid(
-            "No servers match the explicit lifecycle selection. No operation was dispatched.",
+            "No server matches. Nothing was done.",
         ));
     }
     if names.len() > MAX_TARGETS {
@@ -180,7 +183,7 @@ fn completion(request: &Request, value: &Value) -> Result<&'static str, ToolErro
         }
     };
     if gateway["config"]["enabled"].as_bool() != Some(expected_enabled) {
-        return Err(ToolError::Sdk { sdk_kind:"unexpected_response".into(),message:"Gateway did not confirm the requested enabled state. Inspect server status before retrying; no operation was replayed.".into() });
+        return Err(ToolError::Sdk { sdk_kind:"unexpected_response".into(),message:"Labby did not confirm the change. Check how the server is doing before you try again; nothing was sent twice.".into() });
     }
     Ok("completed")
 }
@@ -209,7 +212,7 @@ pub async fn run(
     if matches!(&request, Request::Enable(args) if args.cleanup || args.aggressive) {
         return Err(crate::config::cli::invalid("Cleanup is a disable operation; server enable does not accept --cleanup or --aggressive.").into());
     }
-    let live = crate::live_gateway::detect(config,"cli").await?.ok_or_else(|| ToolError::Sdk { sdk_kind:"daemon_unavailable".into(),message:"No authoritative gateway is reachable. No lifecycle operation was dispatched; local state was not used as a fallback.".into() })?
+    let live = crate::live_gateway::detect(config,"cli").await?.ok_or_else(|| ToolError::Sdk { sdk_kind:"daemon_unavailable".into(),message:"Labby did not answer, so nothing was done. Settings on this machine were not used instead.".into() })?
         .with_team_id(team_id.map(str::to_owned));
     let live = match &request {
         Request::Restart(args) => live.with_dispatch_timeout(
@@ -255,7 +258,7 @@ async fn run_selected(
             _ => Duration::from_secs(30),
         };
         let response = tokio::time::timeout(deadline,live.dispatch_action(action, request.params(name))).await
-            .unwrap_or_else(|_|Err(ToolError::Sdk { sdk_kind:"timeout".into(),message:"The lifecycle response deadline expired. The gateway may still be completing the operation. It was not replayed; inspect server status and correlated gateway logs before retrying.".into() }));
+            .unwrap_or_else(|_|Err(ToolError::Sdk { sdk_kind:"timeout".into(),message:"Labby took too long to answer and may still be working on it. It was not sent twice. Check how the server is doing, and the logs, before you try again.".into() }));
         let result = match response {
             Ok(value) => match completion(&request, &value) {
                 Ok(status) => json!({"name":name,"status":status,"result":value}),

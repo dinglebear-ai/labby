@@ -62,7 +62,7 @@ export function useDashboardMetrics(window: MetricsWindow) {
     try {
       const result = await fetch(controller.signal)
       if (controller.signal.aborted || epoch !== getBrowserSessionEpoch() || context !== getBrowserSessionContextIdentity() || base !== normalizeGatewayApiBase()) {
-        throw new DOMException('Metrics authority or API target changed', 'AbortError')
+        throw new DOMException('You signed in as someone else', 'AbortError')
       }
       return result
     } finally {

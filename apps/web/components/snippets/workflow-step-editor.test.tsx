@@ -124,7 +124,7 @@ test('duplicate steps coalesce automatic schemas and keep separate edited mappin
     await act(async () => remove.click())
     assert.match(
       view.container.textContent ?? '',
-      /unknown dependency "renamed"/,
+      /there is no step "renamed"/,
     )
     assert.equal(current.steps[0].mapping.host, '$steps.renamed.host')
   } finally {

@@ -660,6 +660,8 @@ jobs:
         run: bash scripts/check-version-sync.sh
       - name: Check Rust toolchain sync
         run: bash scripts/check-rust-toolchain-sync.sh
+      - name: Check that every copy of the colors is the same
+        run: python3 scripts/colors.py --check
       # cargo fmt never invokes rustc, so skip the full setup-rust-kache
       # composite (apt preflight + cache wiring) and install only rustfmt.
       # The fleet may expose read-only runner-global Rust homes, so retain the
@@ -993,6 +995,10 @@ jobs:
         run: cargo check -p labby-gateway --all-targets --locked
       - name: labby-access
         run: cargo check -p labby-access --all-targets --locked
+      - name: labby-core
+        run: |
+          cargo check -p labby-core --all-targets --locked
+          cargo check -p labby-core --features gateway,lab-admin --all-targets --locked
       - name: labby-output
         run: cargo check -p labby-output --all-targets --locked
       - name: labby-runtime

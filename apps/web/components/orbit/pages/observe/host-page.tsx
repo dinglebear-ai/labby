@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { Cpu, Download, HardDrive, MemoryStick, ServerCog, Trash2 } from 'lucide-react'
+import { Cpu, Download, HardDrive, MemoryStick, ServerCog, Trash2, type LucideIcon } from 'lucide-react'
 import { toast } from 'sonner'
 import { AppHeader } from '@/components/app-header'
 import { OrbitBadge, OrbitBanner, OrbitButton, OrbitCellName, OrbitPageHead, OrbitTable, type OrbitColumn, type OrbitTone } from '@/components/orbit/orbit-page'
@@ -18,7 +18,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { connectionAge, formatHostBytes, useOverviewRuntime } from '@/components/dashboard/runtime-panels'
 import { useGatewayMutations, useGateways } from '@/lib/hooks/use-gateways'
-import { describeGatewayOperationalState } from '@/lib/gateway-operational-state'
+import { SERVER_STATES, serverStatus, type ServerStatus } from '@/components/gateway/server-state'
 import type { Gateway } from '@/lib/types/gateway'
 import { getErrorMessage } from '@/lib/utils'
 
@@ -29,7 +29,7 @@ type ProcessRow = {
   pid?: number
   uptimeSeconds?: number
   stale?: number
-  state: { label: string; tone: OrbitTone }
+  state: { label: string; tone: OrbitTone; icon?: LucideIcon }
   gateway?: Gateway
 }
 
@@ -37,15 +37,10 @@ function percent(used: number | null | undefined, total: number | null | undefin
   return used != null && total ? (used / total) * 100 : null
 }
 
-/** One state per supervised stdio process, in the prototype's vocabulary. */
-export function processState(gateway: Gateway): { label: string; tone: OrbitTone } {
-  if ((gateway.status.likely_stale_count ?? 0) > 0) return { label: 'Stale', tone: 'warn' }
-  const state = describeGatewayOperationalState(gateway)
-  if (state.kind === 'disabled') return { label: 'Stopped', tone: 'neutral' }
-  if (state.kind === 'disconnected') return { label: 'Offline', tone: 'error' }
-  if (state.kind === 'healthy') return { label: 'Running', tone: 'success' }
-  if (state.kind === 'idle' || state.kind === 'discovering') return { label: 'Starting', tone: 'accent' }
-  return { label: 'Degraded', tone: 'warn' }
+/** The state of a server's process: the server's own, unless old processes were left running. */
+export function processState(gateway: Gateway): ServerStatus {
+  if ((gateway.status.likely_stale_count ?? 0) > 0) return { label: 'Needs attention', tone: SERVER_STATES['Needs attention'].tone, icon: SERVER_STATES['Needs attention'].icon }
+  return serverStatus(gateway)
 }
 
 function commandLine(gateway: Gateway): string {
@@ -71,7 +66,7 @@ export function HostPage() {
   const stdio = (gateways ?? []).filter((gateway) => gateway.transport === 'stdio')
   const staleGateways = stdio.filter((gateway) => (gateway.status.likely_stale_count ?? 0) > 0)
   const staleCount = staleGateways.reduce((total, gateway) => total + (gateway.status.likely_stale_count ?? 0), 0)
-  const degradedCount = stdio.filter((gateway) => ['Degraded', 'Offline'].includes(processState(gateway).label)).length
+  const degradedCount = stdio.filter((gateway) => ['Needs attention', 'Offline'].includes(processState(gateway).label)).length
 
   const rows: ProcessRow[] = [
     {
@@ -109,7 +104,7 @@ export function HostPage() {
       icon: <MemoryStick />,
       value: memory == null ? '—' : `${Math.round(memory)}%`,
       fill: memory ?? 0,
-      detail: metrics?.memory_used_bytes == null ? unavailable : `${formatHostBytes(metrics.memory_used_bytes)}${metrics.memory_total_bytes == null ? '' : ` of ${formatHostBytes(metrics.memory_total_bytes)}`}${metrics.memory_limit_is_cgroup ? ' · cgroup limit' : ''}`,
+      detail: metrics?.memory_used_bytes == null ? unavailable : `${formatHostBytes(metrics.memory_used_bytes)}${metrics.memory_total_bytes == null ? '' : ` of ${formatHostBytes(metrics.memory_total_bytes)}`}${metrics.memory_limit_is_cgroup ? ' · limit for Labby' : ''}`,
     },
     {
       label: 'Disk',
@@ -124,17 +119,17 @@ export function HostPage() {
       value: metrics?.child_process_count == null ? (gateways ? String(stdio.length) : '—') : String(metrics.child_process_count),
       fill: 100,
       warn: staleCount + degradedCount > 0,
-      detail: `${gateways ? `${staleCount} stale · ${degradedCount} degraded` : gatewaysError ? 'Server list unavailable' : 'Loading servers…'}${metrics?.child_rss_bytes != null ? ` · ${formatHostBytes(metrics.child_rss_bytes)} RSS` : ''}`,
+      detail: `${gateways ? `${staleCount} ${staleCount === 1 ? 'leftover' : 'leftovers'} · ${degradedCount} need attention` : gatewaysError ? 'Servers can’t be shown' : 'Loading servers…'}${metrics?.child_rss_bytes != null ? ` · ${formatHostBytes(metrics.child_rss_bytes)} memory` : ''}`,
     },
   ]
 
   const columns: OrbitColumn<ProcessRow>[] = [
     { id: 'process', label: 'Process', width: 'minmax(0, 1.4fr)', render: (row) => <OrbitCellName icon={<Cpu />} tone="protocol" mono>{row.name}{row.command && row.command !== row.name ? <span className="orbit-muted" title={row.command}> · {row.command}</span> : null}</OrbitCellName> },
-    { id: 'pid', label: 'PID', width: '.7fr', render: (row) => <span className="orbit-mono">{row.pid ?? '—'}</span> },
-    { id: 'uptime', label: 'Uptime', width: '.8fr', render: (row) => <span className="orbit-muted">{row.uptimeSeconds == null ? '—' : connectionAge(row.uptimeSeconds)}</span> },
+    { id: 'pid', label: 'Number', width: '.7fr', render: (row) => <span className="orbit-mono">{row.pid ?? '—'}</span> },
+    { id: 'uptime', label: 'Running for', width: '.8fr', render: (row) => <span className="orbit-muted">{row.uptimeSeconds == null ? '—' : connectionAge(row.uptimeSeconds)}</span> },
     // Per-process CPU is not sampled; the gateway reports likely-stale processes per server instead.
-    { id: 'stale', label: 'Stale', width: '.7fr', render: (row) => row.stale === undefined ? <span className="orbit-muted">—</span> : row.stale },
-    { id: 'state', label: 'State', width: '.8fr', render: (row) => <OrbitBadge tone={row.state.tone}>{row.state.label}</OrbitBadge> },
+    { id: 'stale', label: 'Leftovers', width: '.7fr', render: (row) => row.stale === undefined ? <span className="orbit-muted">—</span> : row.stale },
+    { id: 'state', label: 'State', width: '.8fr', render: (row) => <OrbitBadge tone={row.state.tone} icon={row.state.icon}>{row.state.label}</OrbitBadge> },
   ]
 
   const downloadSnapshot = () => {
@@ -157,27 +152,27 @@ export function HostPage() {
         const result = await cleanupGateway(gateway.id, false, false)
         killed += result.gateway_killed + result.local_killed + result.aggressive_killed
       } catch (error) {
-        failed.push(`${gateway.name}: ${getErrorMessage(error, 'cleanup failed')}`)
+        failed.push(`${gateway.name}: ${getErrorMessage(error, 'the clean-up did not work')}`)
       }
     }
     setCleaning(false)
     setConfirmCleanup(false)
-    if (failed.length) toast.error('Some stale processes were not cleaned up', { description: failed.join('\n') })
-    else toast.success(`Cleaned up ${killed} stale process${killed === 1 ? '' : 'es'}`)
+    if (failed.length) toast.error('Some leftover processes were not cleaned up', { description: failed.join('\n') })
+    else toast.success(`Cleaned up ${killed} leftover process${killed === 1 ? '' : 'es'}`)
   }
 
   return (
     <>
-      <AppHeader breadcrumbs={[{ label: 'Host' }]} />
+      <AppHeader breadcrumbs={[{ label: 'This machine' }]} />
       <div className="orbit-page" data-observe-page="host">
         <OrbitPageHead
           eyebrow="Observe"
-          title="Host"
-          sub="The gateway machine and every stdio process it supervises. Clean up stale ones."
+          title="This machine"
+          sub="The machine that runs Labby and every server process on it. Clean up leftovers here."
           actions={
             <>
-              <OrbitButton icon={<Download />} onClick={downloadSnapshot}>Diagnostics snapshot</OrbitButton>
-              <OrbitButton icon={<Trash2 />} disabled={staleGateways.length === 0 || cleaning} title={!gateways ? 'The server list has not been read' : staleGateways.length === 0 ? 'No stale processes reported' : undefined} onClick={() => setConfirmCleanup(true)}>Clean up stale</OrbitButton>
+              <OrbitButton icon={<Download />} onClick={downloadSnapshot}>Troubleshooting details</OrbitButton>
+              <OrbitButton icon={<Trash2 />} disabled={staleGateways.length === 0 || cleaning} title={!gateways ? 'The server list has not been read' : staleGateways.length === 0 ? 'No leftover processes' : undefined} onClick={() => setConfirmCleanup(true)}>Clean up leftovers</OrbitButton>
             </>
           }
         />
@@ -188,7 +183,7 @@ export function HostPage() {
           </OrbitBanner>
         ) : null}
 
-        <div className="observe-gauges" role="group" aria-label="Host resource metrics">
+        <div className="observe-gauges" role="group" aria-label="How busy the machine is">
           {gauges.map((gauge) => (
             <div key={gauge.label} className="observe-gauge">
               <div className="observe-tile-top"><span className="orbit-page-eyebrow">{gauge.label}</span>{gauge.icon}</div>
@@ -212,9 +207,9 @@ export function HostPage() {
       <AlertDialog open={confirmCleanup} onOpenChange={(open) => { if (!cleaning) setConfirmCleanup(open) }}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Clean up stale processes?</AlertDialogTitle>
+            <AlertDialogTitle>Clean up leftover processes?</AlertDialogTitle>
             <AlertDialogDescription>
-              {staleCount} likely-stale process{staleCount === 1 ? '' : 'es'} reported for {staleGateways.map((gateway) => gateway.name).join(', ')}. Labby kills the processes it associates with {staleGateways.length === 1 ? 'that server' : 'those servers'}, then reconnects {staleGateways.length === 1 ? 'it' : 'them'}.
+              {staleCount} leftover process{staleCount === 1 ? '' : 'es'} reported for {staleGateways.map((gateway) => gateway.name).join(', ')}. Labby kills the processes it associates with {staleGateways.length === 1 ? 'that server' : 'those servers'}, then reconnects {staleGateways.length === 1 ? 'it' : 'them'}.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

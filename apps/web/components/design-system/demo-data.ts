@@ -2,19 +2,19 @@
 export const auroraColorTokens = [
   {
     label: 'Aurora page background',
-    value: '#07131c',
+    value: '#0d1c2f',
     className: 'bg-aurora-page-bg',
     textClassName: 'text-aurora-text-primary',
   },
   {
     label: 'Aurora panel medium',
-    value: '#102330',
+    value: '#172b42',
     className: 'bg-aurora-panel-medium',
     textClassName: 'text-aurora-text-primary',
   },
   {
     label: 'Aurora control surface',
-    value: '#0c1a24',
+    value: '#132336',
     className: 'bg-aurora-control-surface',
     textClassName: 'text-aurora-text-primary',
   },
@@ -26,13 +26,13 @@ export const auroraColorTokens = [
   },
   {
     label: 'Aurora warn',
-    value: '#c6a36b',
+    value: '#e8c66b',
     className: 'bg-aurora-warn',
     textClassName: 'text-aurora-page-bg',
   },
   {
     label: 'Aurora error',
-    value: '#c78490',
+    value: '#ff8f7a',
     className: 'bg-aurora-error',
     textClassName: 'text-aurora-page-bg',
   },

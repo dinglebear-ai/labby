@@ -97,7 +97,7 @@ for (const [name, publicUrls] of [
       assert.equal(saves.length, 0)
       const text = document.body.textContent ?? ''
       assert.match(text, /LABBY_MCP_GATEWAY_URL/)
-      assert.match(text, /Protected routes/)
+      assert.match(text, /Protected addresses/)
       assert.doesNotMatch(text, /NEXT_PUBLIC/)
       await type('protected-public-path', '')
       await save()
@@ -148,7 +148,7 @@ test('a path never takes over a different route that already has the server name
       await type('protected-public-path', 'fresh')
       await save()
       assert.equal(saves.length, 0)
-      assert.match(document.querySelector('[role="alert"]')?.textContent ?? '', /route named tools already exists.*Protected routes page/)
+      assert.match(document.querySelector('[role="alert"]')?.textContent ?? '', /protected address named tools already exists.*Protected addresses page/)
     } finally { await cleanup() }
   }
 })

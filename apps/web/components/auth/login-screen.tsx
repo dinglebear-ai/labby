@@ -65,11 +65,11 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
     && (session.loginAvailable === undefined || session.bearerLoginAvailable === undefined)
 
   const introCopy = errorMessage
-    ? 'Labby could not verify your current session.'
+    ? 'Labby could not check whether you are signed in.'
     : bearerAvailable && loginAvailable
-      ? 'Use your configured sign-in provider or an operator bearer token.'
+      ? 'Sign in with your provider, or with the access token from setup.'
       : bearerAvailable
-        ? 'Local setup opens this page with a secure sign-in link. For manual operator access, enter your gateway bearer token.'
+        ? 'Local setup opens this page with a secure sign-in link. To sign in by hand, enter the access token from setup.'
         : 'Sign in to access your Labby workspace.'
 
   const bearerMessage = bearerError
@@ -91,7 +91,7 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
       }
     } catch (error) {
       if (attempt !== latestAttempt.current) return
-      setBearerError(error instanceof Error ? error.message : 'Labby rejected that bearer token.')
+      setBearerError(error instanceof Error ? error.message : 'Labby did not accept that access token.')
       setTokenRefused(error instanceof BearerTokenRefusedError)
     } finally {
       // The setup token is a long-lived operator credential; whether the
@@ -109,10 +109,10 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
           <LabbyIcon size={34} />
           <div className="min-w-0">
             <span className="block text-lg font-bold leading-none text-aurora-text-primary">Labby</span>
-            <span className="mt-1 block text-xs text-aurora-text-muted">Control Plane</span>
+            <span className="mt-1 block text-xs text-aurora-text-muted">Labby</span>
           </div>
         </div>
-        <p className={AURORA_MUTED_LABEL}>{errorMessage ? 'Authentication Error' : 'Authentication Required'}</p>
+        <p className={AURORA_MUTED_LABEL}>{errorMessage ? 'You could not sign in' : 'Sign in'}</p>
         <h1 className={cn(AURORA_DISPLAY_1, 'mt-2 text-aurora-text-primary')}>Sign in</h1>
         <p className="mt-2 text-sm leading-[1.5] text-aurora-text-muted">{introCopy}</p>
 
@@ -126,7 +126,7 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
         {bearerAvailable ? (
           <form className="mt-5" onSubmit={submitBearer}>
             <label className="block text-xs font-semibold text-aurora-text-muted" htmlFor="labby-bearer-token">
-              Operator bearer token
+              Access token
             </label>
             <input
               id="labby-bearer-token"
@@ -135,7 +135,7 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
               spellCheck={false}
               value={token}
               onChange={(event) => setToken(event.currentTarget.value)}
-              placeholder="Paste bearer token"
+              placeholder="Paste your token"
               aria-invalid={tokenRefused || undefined}
               aria-describedby={bearerError ? 'labby-bearer-error' : undefined}
               className="mt-2 h-11 w-full rounded-aurora-2 border border-aurora-border bg-aurora-raised px-3 font-mono text-sm text-aurora-text-primary outline-none transition focus:border-aurora-accent focus:ring-2 focus:ring-aurora-accent/20"
@@ -168,7 +168,7 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
 
         {methodsUnknown ? (
           <p role="status" className="mt-5 rounded-aurora-2 border border-aurora-border bg-aurora-raised px-3 py-2.5 text-xs leading-relaxed text-aurora-text-muted">
-            Could not determine which sign-in methods are available. Retry to check again.
+            Labby can’t tell how you can sign in. Try again.
           </p>
         ) : null}
 
@@ -180,7 +180,7 @@ export function LoginScreen({ errorMessage, requestId, returnTo }: LoginScreenPr
 
         {!authUnavailable && !methodsUnknown && !bearerAvailable && !loginAvailable ? (
           <p className="mt-5 rounded-aurora-2 border border-aurora-border bg-aurora-raised px-3 py-2.5 text-xs leading-relaxed text-aurora-text-muted">
-            This server has no interactive browser sign-in method available. Check the Labby server authentication configuration.
+            You can&apos;t sign in to this Labby from a browser yet. Check its sign-in settings.
           </p>
         ) : null}
       </div>

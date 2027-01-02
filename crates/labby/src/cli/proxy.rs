@@ -21,51 +21,53 @@ pub type ExitCode = std::process::ExitCode;
 /// Proxy a stdio MCP server to Streamable HTTP.
 #[derive(Debug, Args)]
 pub struct ProxyArgs {
-    /// Override the external port for this invocation.
+    /// Public port for this run.
     #[arg(long)]
     pub port: Option<u16>,
 
-    /// Override the configured auth policy.
+    /// How people sign in, for this run.
     #[arg(long, value_enum)]
     pub auth: Option<crate::proxy::config::ProxyAuthMode>,
 
-    /// One-run static bearer token; implies bearer auth.
+    /// Access token for this run.
     #[arg(long, env = "LABBY_PROXY_BEARER_TOKEN", hide_env_values = true)]
     pub bearer_token: Option<String>,
 
-    /// Read a one-run static bearer token from stdin; implies bearer auth.
+    /// Read the access token for this run from standard input.
     #[arg(long, conflicts_with = "bearer_token")]
     pub bearer_token_stdin: bool,
 
-    /// Override exposure to a local loopback URL.
+    /// Keep it on this machine only.
     #[arg(long, conflicts_with = "funnel")]
     pub local: bool,
 
-    /// Select OAuth and publish with Tailscale Funnel; preview callback if unconfigured.
+    /// Sign in with OAuth and publish it with Tailscale Funnel. Shows the callback address if it is
+    /// not set up.
     #[arg(long, conflicts_with = "local")]
     pub funnel: bool,
 
-    /// Print the Funnel MCP URL and Google callback without starting a proxy.
+    /// Print the public address and the Google callback without starting anything.
     #[arg(long, requires = "funnel", conflicts_with = "command")]
     pub print_google_callback: bool,
 
-    /// Load local or remote servers from a .mcp.json mcpServers object.
+    /// Use the servers of a .mcp.json file.
     #[arg(long, value_name = "PATH", conflicts_with_all = ["command", "print_google_callback"])]
     pub mcp_json: Option<PathBuf>,
 
-    /// Child working directory.
+    /// Folder the program runs in.
     #[arg(long)]
     pub cwd: Option<PathBuf>,
 
-    /// Explicit child environment entry; repeatable.
+    /// Environment variable for the program; repeat for more.
     #[arg(long = "env", value_name = "NAME=VALUE")]
     pub env: Vec<String>,
 
-    /// Inherit one ambient environment variable; repeatable.
+    /// Pass on one of your environment variables; repeat for more.
     #[arg(long = "inherit-env", value_name = "NAME")]
     pub inherit_env: Vec<String>,
 
-    /// Child program and arguments; otherwise discover .mcp.json in Labby home or beside the binary.
+    /// The program and its arguments. Otherwise .mcp.json in Labby's folder or next to the program
+    /// is used.
     #[arg(trailing_var_arg = true)]
     pub command: Vec<OsString>,
 }
@@ -685,7 +687,7 @@ pub async fn run(args: ProxyArgs, config: &LabConfig, format: OutputFormat) -> R
             crate::proxy::config::ProxyAuthMode::None => "None",
         };
         Ok(Some(format!(
-            "MCP proxy ready\n\n  Server   configured upstream command\n  URL      {public_url}\n  Exposure {exposure_label}\n  Auth     {auth_label}\n\nPress Ctrl+C to stop.\n"
+            "MCP proxy ready\n\n  Server   your server\n  URL      {public_url}\n  Exposure {exposure_label}\n  Auth     {auth_label}\n\nPress Ctrl+C to stop.\n"
         )))
     };
     let ready_output = ready_text.and_then(|text| match text {

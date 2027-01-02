@@ -11,7 +11,7 @@ export interface WorkflowPreview { valid: boolean; errors: string[]; waves: stri
 export function validateWorkflow(plan: WorkflowPlan): WorkflowValidation {
   const errors: string[] = []
   const dependencies: Record<string, string[]> = Object.create(null)
-  if (plan?.version !== 1 || !Array.isArray(plan.steps) || !plan.steps.length || plan.steps.length > 128) return { valid: false, errors: ['Workflow version 1 requires 1–128 steps.'], waves: [], dependencies }
+  if (plan?.version !== 1 || !Array.isArray(plan.steps) || !plan.steps.length || plan.steps.length > 128) return { valid: false, errors: ['A snippet has 1 to 128 steps.'], waves: [], dependencies }
   const ids = new Set<string>()
   for (const step of plan.steps) {
     if (!step || typeof step.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(step.id) || !safeSegment(step.id)) { errors.push('Each step requires a safe id of 1–64 letters, numbers, underscores or hyphens.'); continue }
@@ -20,16 +20,16 @@ export function validateWorkflow(plan: WorkflowPlan): WorkflowValidation {
   }
   for (const step of plan.steps) {
     if (!step || typeof step.id !== 'string') continue
-    if (typeof step.tool !== 'string' || !/^[^\s:]+::[^\s:]+$/.test(step.tool) || step.tool.length > 1024) errors.push(`${step.id}: tool must be an exact upstream::tool identifier.`)
+    if (typeof step.tool !== 'string' || !/^[^\s:]+::[^\s:]+$/.test(step.tool) || step.tool.length > 1024) errors.push(`${step.id}: write the tool as server::tool.`)
     const deps = new Set<string>()
     if (!Array.isArray(step.dependsOn) || !step.dependsOn.every((id) => typeof id === 'string')) errors.push(`${step.id}: dependsOn must be an array of step ids.`)
     else for (const id of step.dependsOn) deps.add(id)
     try {
-      if (!step.mapping || Array.isArray(step.mapping) || typeof step.mapping !== 'object') throw new Error('Mapping must be a JSON object.')
+      if (!step.mapping || Array.isArray(step.mapping) || typeof step.mapping !== 'object') throw new Error('The inputs have to be a JSON object.')
       walkMapping(step.mapping, (selector, expression) => { if (selector.stepId) deps.add(selector.stepId); return expression })
-    } catch (error) { errors.push(`${step.id}: ${error instanceof Error ? error.message : 'Invalid mapping.'}`) }
+    } catch (error) { errors.push(`${step.id}: ${error instanceof Error ? error.message : "This value can't be passed on."}`) }
     for (const id of deps) {
-      if (!ids.has(id)) errors.push(`${step.id}: unknown dependency "${id}".`)
+      if (!ids.has(id)) errors.push(`${step.id}: there is no step "${id}".`)
       if (id === step.id) errors.push(`${step.id}: a step cannot depend on itself.`)
     }
     dependencies[step.id] = [...deps].sort()
@@ -38,7 +38,7 @@ export function validateWorkflow(plan: WorkflowPlan): WorkflowValidation {
   const completed = new Set<string>()
   while (completed.size < ids.size) {
     const wave = plan.steps.filter((step) => step && ids.has(step.id) && !completed.has(step.id) && dependencies[step.id]?.every((id) => completed.has(id))).map((step) => step.id)
-    if (!wave.length) { if (!errors.length) errors.push('Workflow contains a dependency cycle.'); break }
+    if (!wave.length) { if (!errors.length) errors.push('These steps wait for each other, so none can start.'); break }
     waves.push(wave)
     for (const id of wave) completed.add(id)
   }
@@ -56,7 +56,7 @@ export function previewWorkflow(plan: WorkflowPlan, input: Record<string, unknow
     }) as Record<string, unknown>
     return { id: step.id, tool: step.tool, params: redactWorkflowValue(params, schemas[step.id]) as Record<string, unknown>, unresolved: [...new Set(unresolved)], dependsOn: validation.dependencies[step.id], wave: validation.waves.findIndex((wave) => wave.includes(step.id)) }
   }) : []
-  return { ...validation, steps, note: 'Static mapping preview only. Output references resolve during execution; failed prerequisites skip dependent steps.' }
+  return { ...validation, steps, note: 'This is only a preview. Values are filled in when it runs. When a step fails, the steps that need it are skipped.' }
 }
 
 /** Generates a saved snippet arrow using deferred, failure-isolated wave batches. */

@@ -1,11 +1,13 @@
 ---
 title: "Google Credential Broker"
 created: "2026-08-04"
-updated: "2026-09-16"
+updated: "2027-01-02"
 status: "implemented"
 ---
 
 # Google Credential Broker
+
+You sign in to Google once, and Labby uses that one sign-in for itself and for Google's MCP servers such as Drive, Gmail and Calendar. This page describes how that works and how the sign-in is kept safe.
 
 This document is the canonical specification, security contract, data model,
 configuration contract, API contract, and implementation guide for Labby's
@@ -91,7 +93,7 @@ The broker MUST:
 10. serialize refreshes targeting the same shared credential;
 11. invalidate rejected credentials generation-safely;
 12. preserve dedicated OAuth as the default;
-13. expose redacted status for scope, client, and account diagnosis;
+13. show redacted status for scope, client, and account diagnosis;
 14. require an explicit destructive operation for shared revocation.
 
 ## Non-Goals
@@ -100,7 +102,7 @@ The broker does not:
 
 - make one token valid for a different OAuth client ID;
 - bypass consent, administrator policy, or API authorization;
-- expose provider refresh tokens to MCP servers;
+- reveal provider refresh tokens to MCP servers;
 - merge unrelated Google accounts;
 - implement service accounts or domain-wide delegation;
 - convert Google tokens into generic non-Google credentials;
@@ -921,7 +923,7 @@ separate maintenance operation. Cutover does not delete them automatically.
 - parallel refreshes rotate one central generation;
 - terminal and stale invalidation behave safely;
 - dependent inbound grants are revoked;
-- status exposes scope upgrade safely;
+- status shows scope upgrade safely;
 - ordinary clear is rejected;
 - shared revoke requires confirmation and returns counts.
 

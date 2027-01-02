@@ -14,10 +14,10 @@ export function BrandMark() {
   return (
     <div className="orbit-brand" data-brand>
       <Link href="/" aria-label="Labby home" className="orbit-brand-mark">
-        <LabbyIcon size={34} />
+        <LabbyIcon size={32} />
       </Link>
       <div className="orbit-brand-text">
-        <Link href="/" className="orbit-brand-name" aria-label="labby">lab<span>by</span></Link>
+        <Link href="/" className="orbit-brand-name" aria-label="labby">labby</Link>
         <WorkspaceSwitcher variant="brand" suffix={space?.label ?? (pathname.startsWith('/settings') ? 'Settings' : undefined)} />
       </div>
     </div>

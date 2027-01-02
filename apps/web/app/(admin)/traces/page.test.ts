@@ -10,11 +10,11 @@ test('the /traces route renders the Orbit Traces page', () => {
 })
 
 test('Traces follows the prototype head, toolbar chips and waterfall table', () => {
-  assert.match(source, /eyebrow="Observe"\s+title="Traces"\s+sub="Correlated request flows from client to server and back, with every span\."/)
+  assert.match(source, /eyebrow="Observe"\s+title="Requests"\s+sub="Follow one request from the app to the server and back, step by step."/)
   assert.match(source, /placeholder="Filter traces"/)
   assert.match(source, /\{ id: 'slow', label: 'Slow'/)
   assert.match(source, /\{ id: 'errors', label: 'Errors'/)
-  for (const header of ['Trace', 'Surface', 'Waterfall', 'Events', 'Duration']) assert.match(source, new RegExp(`<span role="columnheader">${header}</span>`))
+  for (const header of ['Request', 'Came in through', 'Waterfall', 'Events', 'Duration']) assert.match(source, new RegExp(`<span role="columnheader">${header}</span>`))
   assert.match(source, /<TraceWaterfall trace=\{trace\} scaleMs=\{scaleMs\} \/>/)
   assert.doesNotMatch(source, /ConsoleHero|DashboardPanel/)
 })
@@ -29,5 +29,5 @@ test('Traces keeps the bounded collection contract, URL handoff and native row e
   assert.match(source, /<details key=\{trace\.id\} role="row">/)
   assert.match(source, /<summary className="orbit-tr"/)
   assert.match(source, /trace\.events\.map\(\(event, index\)/)
-  assert.match(source, /Retained traces require the lab:admin scope\./)
+  assert.match(source, /Only an admin can see requests./)
 })

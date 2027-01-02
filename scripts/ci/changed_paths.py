@@ -115,7 +115,6 @@ RUST_TEST_INPUTS = {
     "apps/web/lib/api/skill-library-client.ts",
     "apps/web/lib/api/snippets-client.ts",
     "apps/web/lib/stash/client.ts",
-    "apps/web/public/icon-dark-32x32.png",
     "docs/access-control/MIGRATION.md",
     "docs/access-control/authority-matrix-v1.json",
     "docs/contracts/integration-identity-v1.schema.json",

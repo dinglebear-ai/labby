@@ -1,12 +1,13 @@
 ---
 title: "Technology and Rust Build"
 created: "2026-07-30"
-updated: "2026-09-29"
+updated: "2027-01-02"
 ---
 
 # Technology and Rust Build
 
-This document is the canonical technology and Rust build reference for Labby.
+This page lists the tools, versions and build settings that Labby's Rust code uses.
+
 For operational deployment details, see [OPERATIONS.md](./OPERATIONS.md).
 
 ## Workspace Baseline
@@ -72,24 +73,25 @@ references are retired rather than treated as a supported surface.
 
 The current Rust workspace is composed of:
 
-- `labby` — product binary and surface composition
-- `labby-access` — accounts, Teams, roles, Product credentials, and their store
-- `labby-agent-host` — AHP host driving ACP coding agents under the owner's accounts
-- `labby-auth` — inbound and upstream OAuth/authentication primitives
-- `labby-browser` — surface-neutral browser bridge runtime and persistence
-- `labby-codemode` — Code Mode runtime contracts and snippet support
-- `labby-gateway` — surface-neutral gateway, upstream MCP, relay, and discovery runtime
-- `labby-model` — development-only pure lifecycle model; never a product dependency
-- `labby-openapi` — OpenAPI parsing/projection and hardened outbound execution
-- `labby-output` — terminal output for the command line
-- `labby-primitives` — leaf metadata and security primitives
-- `labby-runtime` — reusable runtime/config/skills contracts
-- `labby-web` — embedded static web assets and resolution helpers
-- `labby-winjob` — Windows process containment and verified filesystem primitives
-- `labby-js-heap` — memory limit of the Code Mode engine
-- `xtask` — repository automation
+- `labby`: product binary and surface composition
+- `labby-access`: accounts, Teams, roles, Product credentials, and their store
+- `labby-agent-host`: AHP host driving ACP coding agents under the owner's accounts
+- `labby-auth`: inbound and upstream OAuth/authentication primitives
+- `labby-browser`: surface-neutral browser bridge runtime and persistence
+- `labby-codemode`: Code Mode runtime contracts and snippet support
+- `labby-gateway`: surface-neutral gateway, upstream MCP, relay, and discovery runtime
+- `labby-model`: development-only pure lifecycle model; never a product dependency
+- `labby-openapi`: OpenAPI parsing/projection and hardened outbound execution
+- `labby-core`: settings, installation paths, and shared helpers
+- `labby-output`: terminal output for the command line
+- `labby-primitives`: leaf metadata and security primitives
+- `labby-runtime`: reusable runtime/config/skills contracts
+- `labby-web`: embedded static web assets and resolution helpers
+- `labby-winjob`: Windows process containment and verified filesystem primitives
+- `labby-js-heap`: memory limit of the Code Mode engine
+- `xtask`: repository automation
 
-The root workspace has 16 members. The binary should compose these crates; leaf/shared crates should not reach back into product surface code. `tools/verification` is explicitly excluded and has its own workspace and lockfile. See [Development Workflow](./dev/DEVELOPMENT.md) for package-specific gates.
+The root workspace has 17 members. The binary should compose these crates; leaf/shared crates should not reach back into product surface code. `tools/verification` is explicitly excluded and has its own workspace and lockfile. See [Development Workflow](./dev/DEVELOPMENT.md) for package-specific gates.
 
 ## Feature Gating
 

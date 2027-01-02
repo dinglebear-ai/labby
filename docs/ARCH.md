@@ -1,12 +1,14 @@
 ---
 title: "Architecture"
 created: "2026-07-30"
-updated: "2026-12-23"
+updated: "2027-01-02"
 ---
 
 # Architecture
 
-`labby` is a Rust MCP gateway and operator control plane split between reusable runtime crates, shared product dispatch, and thin surface adapters. In addition to gateway, Code Mode, auth, and the direct stdio proxy, the current product owns access/Projects, Artifacts, Agents/Tasks, the browser lifecycle, and operator services. The [generated service catalog](./generated/service-catalog.md) and [service index](./services/README.md) are authoritative for exact registration and platform/feature exposure.
+This page shows how Labby's code is put together: which part does what, and which part may use which. Read it before you move code or add a feature.
+
+`labby` is a Rust MCP gateway and control plane split between reusable runtime crates, shared product dispatch, and thin surface adapters. In addition to gateway, Code Mode, auth, and the direct stdio proxy, the current product owns access/Projects, Artifacts, Agents/Tasks, the browser lifecycle, and admin services. The [generated service catalog](./generated/service-catalog.md) and [service index](./services/README.md) are authoritative for exact registration and platform/feature exposure.
 
 ## Core Shape
 
@@ -79,6 +81,15 @@ needs more stays in `crates/labby/src/access`, next to the re-exports that the
 product uses: the gateway's action rules, project loadout
 contexts, and the offline migration command.
 
+### `crates/labby-core`
+
+`labby-core` is what the rest of Labby stands on: `config.toml` and `.env`,
+where an installation keeps its files, and small helpers that every service
+uses. It knows the names of Labby's own services, because settings name them,
+but none of their code. Labby re-exports it as `labby::config`,
+`labby::installation`, and `labby::dispatch::helpers`. Following changes to the
+settings while Labby runs stays in `labby`, since it acts on running services.
+
 ### `crates/labby-output`
 
 `labby-output` is how the command line writes to a terminal: results, the
@@ -138,7 +149,7 @@ can keep `unsafe_code = "forbid"` elsewhere.
 - config loading
 - output rendering
 - install/uninstall flows
-- doctor and operator workflows
+- doctor and admin workflows
 - foreground direct stdio proxy orchestration, loopback HTTP, Tailscale Serve,
   and ephemeral OAuth lease supervision
 - product-local dispatch and config-store adapters
@@ -170,7 +181,7 @@ Per-service layout in `labby` typically includes:
 
 - `src/dispatch/<service>.rs` plus `src/dispatch/<service>/`
 - `src/cli/<service>.rs`
-- `src/api/services/<service>.rs` when the service is exposed over HTTP
+- `src/api/services/<service>.rs` when the service is offered over HTTP
 
 ## Shared Contracts
 
@@ -182,7 +193,7 @@ The architecture is anchored around a few cross-cutting contracts:
   doctor checks
 
 These contracts keep service modules consistent and make CLI, MCP, HTTP, web,
-and operator tooling compose cleanly.
+and admin tooling compose cleanly.
 
 ### ID Newtypes
 
@@ -194,7 +205,7 @@ Service identifiers must use service-local newtypes rather than raw integers eve
 
 ## Runtime Surfaces
 
-The same service logic is exposed through the product surfaces that the service
+The same service logic is offered through the product surfaces that the service
 opts into:
 
 - CLI: `labby <service-or-command> ...`
@@ -203,7 +214,7 @@ opts into:
 - HTTP API and Labby web UI: `labby serve`
 
 `labby proxy` is deliberately different: it is a CLI-only foreground product
-runtime for one explicitly selected child. Its HTTP endpoint exposes the
+runtime for one explicitly selected child. Its HTTP endpoint offers the
 child's MCP surface directly and does not register a `proxy` MCP tool or
 `/v1/proxy` action route. OAuth lease management goes through the existing
 admin-authenticated `gateway` action surface on a live daemon.
@@ -239,9 +250,9 @@ Normal request flow:
 1. Load config in `labby`
 2. Construct the correct SDK client or product-local subsystem
 3. Dispatch through the shared `crates/labby/src/dispatch` layer
-4. Invoke the owning runtime or SDK client, preserving its auth, timeout, response-budget, and error contracts; retry/backoff belongs to the operation owner
+4. Call the owning runtime or SDK client, preserving its auth, timeout, response-budget, and error contracts; retry/backoff belongs to the operation owner
 5. Return typed or surface-neutral data to the caller surface
-6. Render via CLI, MCP envelope, API envelope, or web view
+6. Render through CLI, MCP envelope, API envelope, or web view
 
 Direct proxy flow:
 
@@ -253,7 +264,7 @@ Direct proxy flow:
 6. On Ctrl+C or component failure, clean owned HTTP, Tailscale mapping, lease, and process
    resources without touching aggregate gateway state.
 
-See [guides/STDIO_MCP_PROXY.md](./guides/STDIO_MCP_PROXY.md) for the operator
+See [guides/STDIO_MCP_PROXY.md](./guides/STDIO_MCP_PROXY.md) for the admin
 contract and [contracts/stdio-mcp-proxy.md](./contracts/stdio-mcp-proxy.md) for
 the stable wire and CLI vocabulary.
 
@@ -287,7 +298,7 @@ supports:
 
 - stable vocabulary in the lowest reusable crate that needs it
 - one shared dispatch entry in `crates/labby/src/dispatch`
-- CLI, MCP, API, and web adapters only when the service exposes those surfaces
+- CLI, MCP, API, and web adapters only when the service offers those surfaces
 - one `PluginMeta` when it participates in generated env/service metadata
 - one health-check implementation when it models a remotely configured service
 

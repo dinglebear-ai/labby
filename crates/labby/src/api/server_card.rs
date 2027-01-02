@@ -73,7 +73,7 @@ pub(crate) fn labby_card_identity(title: &str) -> Value {
             "source": "github",
             "id": LABBY_REPOSITORY_ID,
         },
-        "icons": [crate::mcp::native_metadata::server_icon()],
+        "icons": crate::mcp::native_metadata::server_icons(),
     })
 }
 

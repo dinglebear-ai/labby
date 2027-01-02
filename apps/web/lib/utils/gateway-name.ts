@@ -15,7 +15,7 @@ const GATEWAY_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/
  * Returns `null` when valid, or a human-readable error message when invalid.
  */
 export function validateGatewayName(value: string): string | null {
-  if (!value) return 'Gateway name is required'
+  if (!value) return 'Enter a name'
   if (!GATEWAY_NAME_PATTERN.test(value))
     return 'Must start with a letter or digit and contain only letters, digits, underscores, or hyphens (max 64 chars)'
   return null

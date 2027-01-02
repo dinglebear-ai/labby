@@ -1,7 +1,7 @@
 //! Ephemeral stdio MCP proxy runtime.
 
 pub mod command;
-pub mod config;
+pub use labby_core::proxy_config as config;
 #[cfg(feature = "gateway")]
 pub mod mcp_json;
 #[cfg(feature = "gateway")]

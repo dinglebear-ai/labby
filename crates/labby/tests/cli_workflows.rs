@@ -974,7 +974,7 @@ async fn explicit_remote_target_is_rejected_for_local_host_operations() {
         error["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("local")
+            .contains("this machine only")
     );
     assert_eq!(error["error"]["side_effects"], "none_expected");
 }

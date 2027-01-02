@@ -22,7 +22,7 @@ export function testResultFromProbe(
       discovered_tools: runtime.tool_count,
       discovered_resources: runtime.resource_count,
       discovered_prompts: runtime.prompt_count,
-      error: detail ?? 'Gateway probe completed, but no usable MCP capabilities were discovered.',
+      error: detail ?? 'The server answers, but it has nothing that agents can use.',
     }
   }
 
@@ -38,7 +38,7 @@ export function testResultFromProbe(
       discovered_prompts: runtime.prompt_count,
       detail:
         detail ??
-        'The gateway connected successfully, but one or more optional MCP capabilities could not be discovered.',
+        'The server is connected, but Labby could not read everything it has.',
     }
   }
 

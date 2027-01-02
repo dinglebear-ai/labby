@@ -57,7 +57,7 @@ import { Switch } from '@/components/ui/switch'
 import * as TabsPrimitive from '@radix-ui/react-tabs'
 import { Tabs, TabsContent } from '@/components/ui/tabs'
 import { OrbitBanner, OrbitButton, OrbitCard, OrbitPageHead } from '@/components/orbit/orbit-page'
-import { serverStatus } from '@/components/gateway/servers-orbit-table'
+import { serverStatus } from '@/components/gateway/server-state'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { ToolExposureTable } from '@/components/gateway/tool-exposure-table'
@@ -271,7 +271,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
       <DetailState
         crumb="Missing Server"
         title="No server selected"
-        message="Open this page from the server list or provide a server id in the URL query string."
+        message="Open this page from the list of servers."
         onBack={() => router.push('/gateways')}
       />
     )
@@ -290,7 +290,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
         toast.error(result.error || result.message)
       }
     } catch (error) {
-      toast.error(getErrorMessage(error, 'Failed to test server'))
+      toast.error(getErrorMessage(error, 'The test could not run'))
     }
   }
 
@@ -300,14 +300,14 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
     try {
       const result = await reloadGateway(gateway.id)
       if (result.success) {
-        toast.success(`Server reloaded: ${result.new_tool_count} tools discovered`)
+        toast.success(`Server reloaded: ${result.new_tool_count} tools found`)
       } else if (result.pending) {
         toast.info(result.message)
       } else {
         toast.error(result.message)
       }
     } catch (error) {
-      toast.error(getErrorMessage(error, 'Failed to reload server'))
+      toast.error(getErrorMessage(error, 'The server could not be reloaded'))
     } finally {
       setIsReloading(false)
     }
@@ -316,9 +316,9 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
   const handleCopyConfig = async () => {
     try {
       await navigator.clipboard.writeText(clientConfigJson)
-      toast.success('Configuration copied to clipboard')
+      toast.success('Settings copied')
     } catch {
-      toast.error('Failed to copy configuration to clipboard')
+      toast.error('The settings could not be copied')
     }
   }
 
@@ -342,10 +342,10 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
     if (!gateway) return
     try {
       await removeGateway(gateway.id)
-      toast.success('Server removed successfully')
+      toast.success('Server removed')
       router.push('/gateways')
     } catch (error) {
-      toast.error(getErrorMessage(error, 'Failed to remove server'))
+      toast.error(getErrorMessage(error, 'The server could not be removed'))
     }
   }
 
@@ -358,9 +358,9 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
     if (!gateway) return
     try {
       await enableGateway(gateway.id)
-      toast.success('Server enabled. Catalog change sent to clients.')
+      toast.success('The server is on. Connected apps were told.')
     } catch (error) {
-      toast.error(getErrorMessage(error, 'Failed to update server state'))
+      toast.error(getErrorMessage(error, 'The server could not be changed'))
     }
   }
 
@@ -369,9 +369,9 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
 
     try {
       await disableGateway(gateway.id)
-      toast.success('Server disabled. Catalog change sent and runtime cleanup requested.')
+      toast.success('The server is off. Connected apps were told, and its processes are being stopped.')
     } catch (error) {
-      toast.error(getErrorMessage(error, 'Failed to update server state'))
+      toast.error(getErrorMessage(error, 'The server could not be changed'))
     }
   }
 
@@ -392,7 +392,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
     return (
       <DetailState
         crumb="Error"
-        title="Failed to load server"
+        title="The server could not be loaded"
         message={error?.message || 'Server not found'}
         onBack={() => router.push('/gateways')}
       />
@@ -439,18 +439,18 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
       if (dryRun) {
         toast.success(
           aggressive
-            ? `Aggressive runtime cleanup preview completed. ${totalMatched} processes matched.`
-            : `Runtime cleanup preview completed. ${totalMatched} processes matched.`,
+            ? `Checked what a full clean-up would stop. ${totalMatched} processes found.`
+            : `Checked what a clean-up would stop. ${totalMatched} processes found.`,
         )
       } else {
         toast.success(
           aggressive
-            ? `Aggressive runtime cleanup completed. ${totalKilled} processes terminated.`
-            : `Runtime cleanup completed. ${totalKilled} processes terminated.`,
+            ? `Full clean-up done. ${totalKilled} processes stopped.`
+            : `Clean-up done. ${totalKilled} processes stopped.`,
         )
       }
     } catch (error) {
-      toast.error(getErrorMessage(error, 'Failed to clean up runtime'))
+      toast.error(getErrorMessage(error, 'The leftovers could not be cleaned up'))
     } finally {
       setIsCleaningRuntime(false)
       setIsAggressiveCleanup(previousAggressive)
@@ -493,13 +493,13 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
     try {
       const policy = buildExposurePolicyFromDraft(allToolNames, draftSelectedToolNames)
       await setExposurePolicy(gateway.id, policy)
-      toast.success('Tool exposure updated successfully')
+      toast.success('Tools saved')
       if (!stillOpen()) return
       setManageToolsMode(false)
       setSelectedRowToolNames([])
     } catch (error) {
-      const message = getErrorMessage(error, 'Failed to update tool exposure')
-      if (stillOpen()) setExposureSaveError(`Could not save these exposure changes. Your draft is still local. ${message}`)
+      const message = getErrorMessage(error, 'The tools could not be saved')
+      if (stillOpen()) setExposureSaveError(`These changes could not be saved. They are still here. ${message}`)
       toast.error(message)
     } finally {
       setIsSavingExposure(false)
@@ -513,9 +513,9 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
           proxy_resources: enabled,
         },
       })
-      toast.success(enabled ? 'Resource exposure enabled' : 'Resource exposure disabled')
+      toast.success(enabled ? 'Resources are shared' : 'Resources are not shared')
     } catch (error) {
-      toast.error(getErrorMessage(error, 'Failed to update resource exposure'))
+      toast.error(getErrorMessage(error, 'The resources could not be changed'))
     }
   }
 
@@ -526,9 +526,9 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
           proxy_prompts: enabled,
         },
       })
-      toast.success(enabled ? 'Prompt exposure enabled' : 'Prompt exposure disabled')
+      toast.success(enabled ? 'Prompts are shared' : 'Prompts are not shared')
     } catch (error) {
-      toast.error(getErrorMessage(error, 'Failed to update prompt exposure'))
+      toast.error(getErrorMessage(error, 'The prompts could not be changed'))
     }
   }
 
@@ -539,9 +539,9 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
           proxy_skills: enabled,
         },
       })
-      toast.success(enabled ? 'Agent Skills trusted and enabled' : 'Agent Skills disabled')
+      toast.success(enabled ? 'Skills are trusted and shared' : 'Skills are not shared')
     } catch (error) {
-      toast.error(getErrorMessage(error, 'Failed to update Agent Skills trust'))
+      toast.error(getErrorMessage(error, 'The skills could not be changed'))
     }
   }
 
@@ -553,7 +553,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
       const probe = await upstreamOauthApi.probe(gateway.config.url, undefined, gateway.name)
       if (!probe.oauth_discovered || !probe.upstream) {
         authTab?.close()
-        toast.error('This server does not advertise an OAuth authorization flow.')
+        toast.error("You don't need to sign in to this server.")
         return
       }
       const { authorization_url } = await upstreamOauthApi.start(probe.upstream)
@@ -562,10 +562,10 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
         return
       }
       authTab.location.href = authorization_url
-      toast.success('OAuth authorization opened in a new tab.')
+      toast.success('Sign-in opened in a new tab.')
     } catch (error) {
       authTab?.close()
-      toast.error(getErrorMessage(error, 'Failed to start OAuth authorization'))
+      toast.error(getErrorMessage(error, 'The sign-in could not start'))
     } finally {
       setIsStartingOauth(false)
     }
@@ -575,7 +575,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
   const headerActions = (
     <>
       {gateway.transport === 'http' && gateway.config.oauth_enabled ? (
-        <OrbitButton icon={isStartingOauth ? <Loader2 className="animate-spin" /> : <KeyRound />} onClick={handleOauthReconnect} disabled={isStartingOauth} aria-label="Refresh OAuth authorization" title="Refresh OAuth authorization">OAuth</OrbitButton>
+        <OrbitButton icon={isStartingOauth ? <Loader2 className="animate-spin" /> : <KeyRound />} onClick={handleOauthReconnect} disabled={isStartingOauth} aria-label="Sign in again" title="Sign in again">OAuth</OrbitButton>
       ) : null}
       <OrbitButton icon={isTesting ? <Loader2 className="animate-spin" /> : <Zap />} onClick={handleTest} disabled={isTesting || !isEnabledForActions} aria-label="Test server" title="Test connection">Test</OrbitButton>
       <OrbitButton icon={<RefreshCw className={isReloading ? 'animate-spin' : undefined} />} onClick={handleReload} disabled={isReloading || !isEnabledForActions} aria-label="Reload server" title="Reload server">Reload</OrbitButton>
@@ -587,9 +587,9 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-48">
           <DropdownMenuItem onSelect={() => setActiveTab('logs')}><AlignLeft />View in Logs</DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => router.push(`/create?gateway=${encodeURIComponent(gateway.id)}&intent=generate-skill`)} title="Generate SKILL.md from this server's schema" className="text-aurora-accent-pink focus:text-aurora-accent-pink"><Sparkles className="text-aurora-accent-pink" />Generate skill</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => router.push(`/create?gateway=${encodeURIComponent(gateway.id)}&intent=generate-skill`)} title="Write a SKILL.md from this server's tools" className="text-aurora-accent-pink focus:text-aurora-accent-pink"><Sparkles className="text-aurora-accent-pink" />Generate skill</DropdownMenuItem>
           <DropdownMenuItem onSelect={() => setActiveTab('settings')}><Settings />Server settings</DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => void handleCopyConfig()}><Copy />Copy client config</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => void handleCopyConfig()}><Copy />Copy settings for your app</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
     </>
@@ -621,28 +621,28 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
           { label: 'Command', value: gateway.config.command || DETAIL_NO_DATA },
           { label: 'Args', value: gateway.config.args?.join(' ') || DETAIL_NO_DATA },
           {
-            label: 'PID / PGID',
+            label: 'Process number',
             value: `${gateway.status.pid ?? DETAIL_NO_DATA} / ${gateway.status.pgid ?? DETAIL_NO_DATA}`,
           },
           { label: 'Uptime', value: runtimeAgeLabel?.replace(' old', '') ?? DETAIL_NO_DATA },
           {
-            label: 'Runtime snapshot',
+            label: 'Process details',
             value: gateway.status.runtime_state_path ?? DETAIL_NO_DATA,
           },
         ]
       : [
-          { label: 'Endpoint', value: gateway.config.url || DETAIL_NO_DATA },
+          { label: 'Address', value: gateway.config.url || DETAIL_NO_DATA },
           { label: 'Origin', value: httpOrigin },
           {
-            label: 'Auth',
+            label: 'Sign-in',
             value: gateway.config.oauth_enabled
               ? 'OAuth'
               : gateway.config.bearer_token_env
-                ? `Bearer · ${gateway.config.bearer_token_env}`
+                ? `Access token · ${gateway.config.bearer_token_env}`
                 : 'None',
           },
           {
-            label: 'Runtime snapshot',
+            label: 'Process details',
             value: gateway.status.runtime_state_path ?? DETAIL_NO_DATA,
           },
         ]
@@ -654,7 +654,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
     { label: 'protocolVersion', value: gateway.status.protocol_version ?? DETAIL_NO_DATA },
     {
       label: 'Health',
-      value: <div className="space-y-2"><span>{operationalStatus.label} · {gatewayRecoverySummary(operationalStatus, gateway)}</span>{operationalStatus.needsAttention ? <><Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>Review connection settings</Button><details className="text-left"><summary className="cursor-pointer rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aurora-accent-primary">Technical diagnostics</summary><p className="mt-2 whitespace-pre-wrap break-words text-xs text-aurora-text-muted">{operationalStatus.reason}</p></details></> : null}</div>,
+      value: <div className="space-y-2"><span>{operationalStatus.label} · {gatewayRecoverySummary(operationalStatus, gateway)}</span>{operationalStatus.needsAttention ? <><Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>Review connection settings</Button><details className="text-left"><summary className="cursor-pointer rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aurora-accent-primary">Technical details</summary><p className="mt-2 whitespace-pre-wrap break-words text-xs text-aurora-text-muted">{operationalStatus.reason}</p></details></> : null}</div>,
     },
     { label: 'origin', value: gateway.status.origin ?? 'server-managed' },
     {
@@ -691,16 +691,16 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
   const authLabel = gateway.config.oauth_enabled
     ? 'OAuth'
     : gateway.config.bearer_token_env
-      ? `Bearer · ${gateway.config.bearer_token_env}`
-      : 'No auth'
+      ? `Access token · ${gateway.config.bearer_token_env}`
+      : 'No sign-in'
   const statusBadge = serverStatus(gateway)
   const toolsValue = capabilityValue(gateway.status, 'tools')
   const routeCount = protectedRoutes.filter((route) => route.upstream === gateway.id || route.upstream === gateway.name).length
   const catalogCount = gateway.status.capability_observation && ['tools', 'resources', 'prompts'].some(kind => capabilityValue(gateway.status, kind as 'tools' | 'resources' | 'prompts').state !== 'known')
     ? '…' : ['tools', 'resources', 'prompts'].reduce((sum, kind) => sum + (capabilityValue(gateway.status, kind as 'tools' | 'resources' | 'prompts').discovered ?? 0), 0)
   const connectionFields: Array<{ label: string; value: ReactNode; mono?: boolean }> = [
-    ...runtimeFactRows.map((row) => ({ ...row, mono: ['Endpoint', 'Command', 'Args', 'Origin', 'Runtime snapshot'].includes(row.label) })),
-    { label: 'Transport', value: <>{transportLabel}{capabilityScopeLabel(gateway.status) ? ` · ${capabilityScopeLabel(gateway.status)}` : ''}</> },
+    ...runtimeFactRows.map((row) => ({ ...row, mono: ['Address', 'Command', 'Args', 'Origin', 'Process details'].includes(row.label) })),
+    { label: 'Connection type', value: <>{transportLabel}{capabilityScopeLabel(gateway.status) ? ` · ${capabilityScopeLabel(gateway.status)}` : ''}</> },
     { label: 'Server version', value: gateway.status.server_name ? `${gateway.status.server_name} ${gateway.status.server_version ?? DETAIL_NO_DATA}` : gateway.status.server_version ?? DETAIL_NO_DATA },
     { label: 'Protocol', value: gateway.status.protocol_version ?? DETAIL_NO_DATA, mono: true },
     { label: 'Health', value: serverMetadataRows.find((row) => row.label === 'Health')?.value },
@@ -709,9 +709,9 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
     { value: 'overview', label: 'Overview' },
     { value: 'catalog', label: 'Catalog', count: catalogCount },
     { value: 'activity', label: 'Activity', count: usage.data?.filtered },
-    { value: 'routes', label: 'Routes', count: routeCount },
+    { value: 'routes', label: 'Addresses', count: routeCount },
     { value: 'config', label: 'Variables' },
-    { value: 'runtime', label: 'Runtime' },
+    { value: 'runtime', label: 'Process' },
     { value: 'logs', label: 'Logs' },
   ]
 
@@ -734,10 +734,10 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                     await navigator.clipboard.writeText(endpointDisplay)
                     toast.success('Copied to clipboard')
                   } catch {
-                    toast.error('Failed to copy to clipboard')
+                    toast.error('It could not be copied')
                   }
                 }}
-                aria-label={gateway.transport === 'http' ? 'Copy HTTP target' : 'Copy command'}
+                aria-label={gateway.transport === 'http' ? 'Copy address' : 'Copy command'}
                 title={endpointDisplay}
               >
                 {gateway.transport === 'http' ? <Globe size={13} aria-hidden="true" /> : <Terminal size={13} aria-hidden="true" />}
@@ -747,7 +747,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
               <span>{authLabel}</span>
             </span>
           }
-          badge={{ tone: statusBadge.tone, label: statusBadge.label, pulse: statusBadge.label === 'Discovering' }}
+          badge={statusBadge}
           actions={headerActions}
         />
 
@@ -756,11 +756,11 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
             title="Connection status may be out of date."
             action={<OrbitButton disabled={isValidating} onClick={() => { void refreshGateway().catch(() => undefined) }}>{isValidating ? 'Refreshing connection status…' : 'Retry connection status'}</OrbitButton>}
           >
-            Showing the last successful server snapshot. {getErrorMessage(error, 'The latest status refresh failed.')}
+            Showing what Labby last read from the server. {getErrorMessage(error, 'The latest status refresh failed.')}
           </OrbitBanner>
         ) : null}
         {!isEnabled ? (
-          <OrbitBanner title="Server disabled.">This server is excluded from the active catalog. Clients should no longer see its tools, resources, or prompts until you re-enable it.</OrbitBanner>
+          <OrbitBanner title="This server is off.">Your apps don&apos;t see its tools, resources or prompts until you turn it on again.</OrbitBanner>
         ) : null}
         {operationalStatus.kind === 'degraded' ? (
           <OrbitBanner title={`${operationalStatus.label}.`} action={<OrbitButton onClick={() => setEditOpen(true)}>Review connection settings</OrbitButton>}>{gatewayRecoverySummary(operationalStatus, gateway)}</OrbitBanner>
@@ -784,29 +784,29 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
           <TabsContent value="overview">
             <div className="flex flex-col gap-4">
               <div className="gw-stats">
-                <div className="gw-mini" title="Retained upstream calls · last 24h">
+                <div className="gw-mini" title="Calls · last 24 hours">
                   <span className="gw-eyebrow">Calls · 24 h</span>
                   <span className="gw-metric">{usage.data?.filtered ?? DETAIL_NO_DATA}</span>
                   <span className="gw-meta">{usage.data ? `${usage.data.analytics.failed} failed` : 'last 24 h'}</span>
                 </div>
-                <div className="gw-mini" title="Median retained call duration over the last 24 hours">
-                  <span className="gw-eyebrow">p50</span>
+                <div className="gw-mini" title="Half of the calls in the last 24 hours were answered within this time">
+                  <span className="gw-eyebrow">Usual time</span>
                   <span className="gw-metric">{usageMetrics.data ? `${usageMetrics.data.p50_elapsed_ms} ms` : DETAIL_NO_DATA}</span>
                   <span className="gw-meta">last 24 h</span>
                 </div>
-                <div className="gw-mini" title="95th-percentile retained call duration over the last 24 hours">
-                  <span className="gw-eyebrow">p95</span>
+                <div className="gw-mini" title="95% of the calls in the last 24 hours were answered within this time">
+                  <span className="gw-eyebrow">Slow calls</span>
                   <span className="gw-metric">{usageMetrics.data ? `${usageMetrics.data.p95_elapsed_ms} ms` : DETAIL_NO_DATA}</span>
                   <span className="gw-meta">last 24 h</span>
                 </div>
-                <button type="button" className="gw-mini" onClick={() => setActiveTab('catalog')} aria-label="Open catalog" title={capabilityDescription(gateway.status, 'tools')}>
+                <button type="button" className="gw-mini" onClick={() => setActiveTab('catalog')} aria-label="Open the list" title={capabilityDescription(gateway.status, 'tools')}>
                   <span className="gw-eyebrow">Tools</span>
                   <span className="gw-metric">{capabilityLabel(gateway.status, 'tools')}</span>
                   <span className="gw-meta">
                     {(['resources', 'prompts', 'skills'] as const).map((kind, index) => (
                       <span key={kind}>{index > 0 ? ' · ' : ''}<span>{kind === 'resources' ? 'Resources' : kind === 'prompts' ? 'Prompts' : 'Skills'}</span> {capabilityLabel(gateway.status, kind)}</span>
                     ))}
-                    {toolsValue.state === 'known' && (toolsValue.exposed ?? 0) === 0 && (toolsValue.discovered ?? 0) > 0 ? <span className="text-aurora-accent-pink"> · Enable</span> : null}
+                    {toolsValue.state === 'known' && (toolsValue.exposed ?? 0) === 0 && (toolsValue.discovered ?? 0) > 0 ? <span className="text-aurora-accent-pink"> · Turn on</span> : null}
                   </span>
                 </button>
               </div>
@@ -917,16 +917,16 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                     <Wrench className="size-4 text-aurora-text-muted" />
                     <h2 className="text-lg font-semibold">Tools</h2>
                   </div>
-                  {gateway.status.capability_observation && displayedTools.length === 0 && capabilityValue(gateway.status, 'tools').state !== 'known' ? <p role="status" className="text-xs text-aurora-text-muted">{capabilityLabel(gateway.status, 'tools')}. Refresh discovery to load tools.</p> : null}
+                  {gateway.status.capability_observation && displayedTools.length === 0 && capabilityValue(gateway.status, 'tools').state !== 'known' ? <p role="status" className="text-xs text-aurora-text-muted">{capabilityLabel(gateway.status, 'tools')}. Refresh to load the tools.</p> : null}
                   {manageToolsMode && exposureChangedRemotely ? (
                     <Alert variant="warn" className="mb-4">
                       <AlertTriangle />
-                      <AlertTitle>Tool catalog or exposure changed while you were editing</AlertTitle>
-                      <AlertDescription>Your draft is preserved. Review the current catalog before saving, or cancel to use the latest server exposure.</AlertDescription>
+                      <AlertTitle>The tools changed while you were editing</AlertTitle>
+                      <AlertDescription>Your changes are still here. Look at the tools again before you save, or cancel to use the saved ones.</AlertDescription>
                     </Alert>
                   ) : null}
                   <ToolExposureTable
-                    emptyLabel={capabilityValue(gateway.status, 'tools').state !== 'known' ? capabilityLabel(gateway.status, 'tools') : capabilityValue(gateway.status, 'tools').discovered ? 'Catalog entries are unavailable. Refresh discovery.' : 'No tools discovered'}
+                    emptyLabel={capabilityValue(gateway.status, 'tools').state !== 'known' ? capabilityLabel(gateway.status, 'tools') : capabilityValue(gateway.status, 'tools').discovered ? 'This list is not available. Refresh to try again.' : 'No tools yet'}
                     tools={displayedTools}
                     exposureLabel={exposureSummary.label}
                     exposeAll={exposeAllTools}
@@ -955,11 +955,11 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
               {inventoryFilter === 'resources' ? (
                 <PrimitiveExposureTable
                   key={`${gateway.id}:resources`}
-                  title="Discovered MCP Resources"
-                  description="Search and manage which upstream resources are exposed through this server."
+                  title="Resources"
+                  description="Choose which of this server’s resources your agents can see."
                   searchPlaceholder="Search resources"
                   manageLabel="Manage resources"
-                  emptyLabel={capabilityValue(gateway.status, 'resources').state !== 'known' ? capabilityLabel(gateway.status, 'resources') : capabilityValue(gateway.status, 'resources').discovered ? 'Catalog entries are unavailable. Refresh discovery.' : 'No resources discovered'}
+                  emptyLabel={capabilityValue(gateway.status, 'resources').state !== 'known' ? capabilityLabel(gateway.status, 'resources') : capabilityValue(gateway.status, 'resources').discovered ? 'This list is not available. Refresh to try again.' : 'No resources yet'}
                   exposureEnabled={resourceExposureEnabled}
                   icon={FileText}
                   items={gateway.discovery.resources.map((resource) => ({
@@ -978,9 +978,9 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                           expose_resources: selectedNames,
                         },
                       })
-                      toast.success('Resource exposure updated.')
+                      toast.success('Resources saved.')
                     } catch (error) {
-                      toast.error(getErrorMessage(error, 'Failed to update resource exposure'))
+                      toast.error(getErrorMessage(error, 'The resources could not be changed'))
                       throw error
                     }
                   }}
@@ -990,11 +990,11 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
               {inventoryFilter === 'prompts' ? (
                 <PrimitiveExposureTable
                   key={`${gateway.id}:prompts`}
-                  title="Discovered MCP Prompts"
-                  description="Search and manage which upstream prompts are exposed through this server."
+                  title="Prompts"
+                  description="Choose which of this server’s prompts your agents can see."
                   searchPlaceholder="Search prompts"
                   manageLabel="Manage prompts"
-                  emptyLabel={capabilityValue(gateway.status, 'prompts').state !== 'known' ? capabilityLabel(gateway.status, 'prompts') : capabilityValue(gateway.status, 'prompts').discovered ? 'Catalog entries are unavailable. Refresh discovery.' : 'No prompts discovered'}
+                  emptyLabel={capabilityValue(gateway.status, 'prompts').state !== 'known' ? capabilityLabel(gateway.status, 'prompts') : capabilityValue(gateway.status, 'prompts').discovered ? 'This list is not available. Refresh to try again.' : 'No prompts yet'}
                   exposureEnabled={promptExposureEnabled}
                   icon={MessageSquare}
                   items={gateway.discovery.prompts.map((prompt) => ({
@@ -1015,9 +1015,9 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                           expose_prompts: selectedNames,
                         },
                       })
-                      toast.success('Prompt exposure updated.')
+                      toast.success('Prompts saved.')
                     } catch (error) {
-                      toast.error(getErrorMessage(error, 'Failed to update prompt exposure'))
+                      toast.error(getErrorMessage(error, 'The prompts could not be changed'))
                       throw error
                     }
                   }}
@@ -1026,7 +1026,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
               {inventoryFilter === 'ui-resources' ? (
                 <DetailCard padding="18px 20px">
                   <div className="flex items-center gap-2"><Braces className="size-4 text-aurora-accent-primary"/><h2 className="text-lg font-semibold">UI Resources</h2></div>
-                  <p className="mt-2 text-sm text-aurora-text-muted">{gateway.config.proxy_apps ? 'UI resource proxying is enabled, but no individual UI resources were returned.' : 'Nothing of this type discovered.'}</p>
+                  <p className="mt-2 text-sm text-aurora-text-muted">{gateway.config.proxy_apps ? 'Sharing cards is on, but this server has no cards.' : 'Nothing of this kind was found.'}</p>
                 </DetailCard>
               ) : null}
             </div> : null}
@@ -1035,7 +1035,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                 {toolCheckOpen ? <FirstToolCheck server={gateway.name} endpoint={toolCheckEndpoint} /> : (
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <p className="text-sm text-aurora-text-muted">Approve one read-only tool call to confirm this server works. It completes the first-use step.</p>
-                    <Button variant="outline" onClick={() => setToolCheckOpen(true)}>Verify a tool call</Button>
+                    <Button variant="outline" onClick={() => setToolCheckOpen(true)}>Try a tool</Button>
                   </div>
                 )}
               </DetailCard>
@@ -1049,9 +1049,9 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                 <div className="flex gap-2"><Button variant="outline" size="sm" className="h-[26px] rounded-lg px-2 text-[11px]" title="Values are hidden; use Edit server to replace variables" disabled>Revert</Button><Button size="sm" className="h-[26px] rounded-lg px-2 text-[11px]" title="Values are hidden; use Edit server to replace variables" disabled>Save &amp; Restart</Button></div>
               </div>
               <div className="gateway-env-editor h-[380px]" style={{ background: 'var(--gw1-0_62)' }}>
-                <EnvTextSurface path={`${gateway.name}/.env`} value={envDraft || '# Environment values are not returned by the gateway API.\n# Use Edit server to replace variables safely.'} mode="view" language="dotenv" embedded showToolbar={false}/>
+                <EnvTextSurface path={`${gateway.name}/.env`} value={envDraft || '# Labby never shows the values here.\n# Use Edit server to replace variables safely.'} mode="view" language="dotenv" embedded showToolbar={false}/>
               </div>
-              <div className="flex h-8 items-center justify-between border-t border-aurora-border-subtle px-4 text-[10px] text-aurora-text-muted"><span>Values hidden</span><span>Secrets stay on the gateway; this view never interprets hidden values as empty.</span></div>
+              <div className="flex h-8 items-center justify-between border-t border-aurora-border-subtle px-4 text-[10px] text-aurora-text-muted"><span>Values hidden</span><span>Secrets stay in Labby. A hidden value is not an empty one.</span></div>
             </DetailCard>
           </TabsContent>
 
@@ -1071,7 +1071,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
               <div>
                 <h2 className="text-lg font-semibold">Server settings</h2>
                 <p className="mt-1 text-sm text-aurora-text-muted">
-                  Control server availability, exposure of MCP resources and prompts, and individual lab surface toggles.
+                  Turn the server on or off, and choose what apps can see of it.
                 </p>
               </div>
 
@@ -1093,31 +1093,31 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                 <DetailInset style={{ padding: 16 }}>
                   <div className="flex items-center gap-2">
                     <Settings className="size-4 text-aurora-text-muted" />
-                    <h3 className="text-sm font-semibold text-aurora-text-primary">Exposure surfaces</h3>
+                    <h3 className="text-sm font-semibold text-aurora-text-primary">What apps can see</h3>
                   </div>
                   <div className="mt-4 space-y-3">
                     <SettingRow
-                      title="Expose resources"
-                      description="Allow discovered MCP resources to be exposed through this server."
+                      title="Share resources"
+                      description="Let agents use the resources this server has."
                       checked={resourceExposureEnabled}
                       onCheckedChange={handleProxyResourcesToggle}
                     />
                     <SettingRow
-                      title="Expose prompts"
-                      description="Allow discovered MCP prompts to be exposed through this server."
+                      title="Share prompts"
+                      description="Let agents use the prompts this server has."
                       checked={promptExposureEnabled}
                       onCheckedChange={handleProxyPromptsToggle}
                     />
                     <SettingRow
-                      title="Trust Agent Skills"
-                      description="Opt in to aggregating Skills from this upstream. Skill instructions can direct agent behavior."
+                      title="Trust its skills"
+                      description="Also share the skills this server has. Agents follow what skills say, so only do this for servers you trust."
                       checked={skillExposureEnabled}
                       onCheckedChange={handleProxySkillsToggle}
                     />
                     <div className="rounded-lg border bg-aurora-control-surface/10 p-4">
                       <div className="flex flex-wrap items-center gap-2">
                         <BookOpen className="size-4 text-aurora-text-muted" />
-                        <p className="text-sm font-semibold text-aurora-text-primary">Skill exposure patterns</p>
+                        <p className="text-sm font-semibold text-aurora-text-primary">Skills to share</p>
                         <Badge variant="outline">{skillSupportLabel}</Badge>
                         <Badge variant={skillExposureEnabled ? 'secondary' : 'outline'}>
                           {skillExposureEnabled ? 'trusted' : 'not trusted'}
@@ -1134,11 +1134,11 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                       </div>
                       <p className="mt-1 text-sm text-aurora-text-muted">
                         {gateway.config.expose_skills == null
-                          ? 'All validated skills are eligible for exposure.'
+                          ? 'Every skill that passed the check can be shared.'
                           : gateway.config.expose_skills.length === 0
-                            ? 'No skills are currently exposed.'
-                            : `${gateway.config.expose_skills.length} exposure pattern${gateway.config.expose_skills.length === 1 ? '' : 's'} configured.`}
-                        {' '}Use the Skills catalog to manage individual skills; wildcard patterns remain available in Edit Server.
+                            ? 'No skills are shared right now.'
+                            : `${gateway.config.expose_skills.length} rule${gateway.config.expose_skills.length === 1 ? '' : 's'} for which skills to share.`}
+                        {' '}Choose single skills on the Skills page. For rules with *, use Edit server.
                       </p>
                     </div>
                   </div>
@@ -1150,10 +1150,9 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
           <TabsContent value="runtime">
             <DetailCard padding="16px 20px 18px" className="space-y-5">
               <div>
-                <h2 className="text-lg font-semibold">Runtime details</h2>
+                <h2 className="text-lg font-semibold">Process details</h2>
                 <p className="text-sm text-aurora-text-muted mt-1">
-                  Live process metadata comes from the active server pool. If the server restarted, orphaned upstream
-                  processes are reconciled from the persisted runtime snapshot and shown here as stale runtime state.
+                  These are the processes Labby is running for this server. When Labby restarts, processes that were left behind show up here too.
                 </p>
               </div>
 
@@ -1162,25 +1161,25 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                   icon={<Network size={11} />}
                   label="Connection"
                   value={gateway.status.connected ? 'Connected' : 'Not connected'}
-                  sub={gateway.enabled ?? false ? 'Server enabled' : 'Server disabled'}
+                  sub={gateway.enabled ?? false ? 'Server is on' : 'Server is off'}
                 />
                 <DetailStatCard
                   icon={<Cpu size={11} />}
                   label="Process"
-                  value={gateway.status.pid ? `pid ${gateway.status.pid}` : 'No active pid'}
-                  sub={gateway.status.pgid ? `pgid ${gateway.status.pgid}` : 'No process group recorded'}
+                  value={gateway.status.pid ? `pid ${gateway.status.pid}` : 'Not running'}
+                  sub={gateway.status.pgid ? `pgid ${gateway.status.pgid}` : 'No process known'}
                 />
                 <DetailStatCard
                   icon={<Clock size={11} />}
                   label="Process age"
                   value={runtimeAgeLabel ?? 'Unknown'}
-                  sub="upstream process start time"
+                  sub="when the server's process started"
                 />
                 <DetailStatCard
                   icon={<AlertTriangle size={11} />}
-                  label="Stale processes"
+                  label="Leftover processes"
                   value={gateway.status.likely_stale_count ?? 0}
-                  sub="orphaned runtimes after reconciliation"
+                  sub="left behind by an earlier start"
                 />
               </div>
 
@@ -1193,9 +1192,9 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
               <div className="space-y-3">
                 <div className="flex items-center gap-2">
                   <Activity className="size-4 text-aurora-text-muted" />
-                  <h3 className="text-sm font-semibold text-aurora-text-primary">Live telemetry</h3>
+                  <h3 className="text-sm font-semibold text-aurora-text-primary">Live numbers</h3>
                   <span className="text-xs text-aurora-text-muted">
-                    Not reported by the gateway API yet
+                    Labby does not report this yet
                   </span>
                 </div>
                 <div style={DETAIL_STAT_GRID_STYLE}>
@@ -1204,45 +1203,45 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                     label="CPU"
                     value={DETAIL_NO_DATA}
                     sub="proxy share"
-                    title="CPU — gateway time spent proxying this server. Not reported by the gateway API."
+                    title="Processor time for this server. Labby does not report it yet."
                   />
                   <DetailStatCard
                     icon={<MemoryStick size={11} />}
                     label="RAM"
                     value={DETAIL_NO_DATA}
                     sub="buffers + session state"
-                    title="Memory. Not reported by the gateway API."
+                    title="Memory. Labby does not report it yet."
                   />
                   <DetailStatCard
                     icon={<HardDrive size={11} />}
                     label="Storage"
                     value={DETAIL_NO_DATA}
-                    sub="runtime · logs + cache"
-                    title="Disk used by runtime snapshots, logs, and cache for this server. Not reported by the gateway API."
+                    sub="logs and cache"
+                    title="Disk space this server uses. Labby does not report it yet."
                   />
                   <DetailStatCard
                     icon={<Network size={11} />}
                     label="Network"
                     value={DETAIL_NO_DATA}
-                    sub="ingress / egress"
-                    title="Network — ingress / egress through the gateway. Not reported by the gateway API."
+                    sub="in / out"
+                    title="Network traffic in and out. Labby does not report it yet."
                   />
                 </div>
                 <div style={DETAIL_PANEL_GRID_STYLE}>
                   <DetailMiniList
                     label="Clients · 24h"
                     rows={(usageMetrics.data?.top_actors ?? []).map((actor) => ({ name: actor.actor, value: actor.calls }))}
-                    title="Retained calls by client identity"
+                    title="Calls by app"
                   />
                   <DetailMiniList
                     label="Top tools · 24h"
                     rows={(usageMetrics.data?.top_tools ?? []).map((tool) => ({ name: tool.tool, value: tool.calls }))}
-                    title="Retained calls by upstream tool"
+                    title="Calls by tool"
                   />
                   <DetailMiniList
                     label="Calls · 24h"
                     rows={usageMetrics.data ? [{ name: 'Total', value: usageMetrics.data.total_calls }, { name: 'Errors', value: usageMetrics.data.error_calls }] : []}
-                    title="Retained call volume over the last 24 hours"
+                    title="Number of calls in the last 24 hours"
                   />
                 </div>
               </div>
@@ -1259,7 +1258,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                   ) : (
                     <RefreshCw className="size-4 mr-2" />
                   )}
-                  Cleanup runtime
+                  Clean up processes
                 </Button>
                 <Button
                   variant="outline"
@@ -1272,7 +1271,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                   ) : (
                     <Search className="size-4 mr-2" />
                   )}
-                  Preview cleanup
+                  See what a clean-up would stop
                 </Button>
                 <Button
                   variant="outline"
@@ -1285,7 +1284,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                   ) : (
                     <AlertTriangle className="size-4 mr-2" />
                   )}
-                  Aggressive cleanup
+                  Full clean-up
                 </Button>
                 <Button
                   variant="outline"
@@ -1298,14 +1297,14 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
                   ) : (
                     <Search className="size-4 mr-2" />
                   )}
-                  Preview aggressive cleanup
+                  See what a full clean-up would stop
                 </Button>
               </div>
 
               {/*
                 Mock: the detail Overview tab pairs a transport-conditional
                 "Process & Storage" / "Connection & Network" card with a
-                "Server Metadata" card, both in the same panel-medium chrome
+                "About this server" card, both in the same panel-medium chrome
                 with an uppercase header band and baseline-aligned rows. Ported
                 here with our fields; catalog exposure is not repeated, it now
                 lives in the header strip.
@@ -1313,7 +1312,7 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
               <div className="gw-kv-grid">
                 {[
                   { title: gateway.transport === 'stdio' ? 'Process & storage' : 'Connection & network', rows: runtimeFactRows },
-                  { title: 'Server metadata', rows: serverMetadataRows },
+                  { title: 'About this server', rows: serverMetadataRows },
                 ].map((card) => (
                   <OrbitCard key={card.title} title={<span className="gw-eyebrow">{card.title}</span>}>
                     <div className="gw-fields">{card.rows.map((row) => <div key={row.label} className="gw-field"><span>{row.label}</span><span>{row.value}</span></div>)}</div>
@@ -1322,9 +1321,9 @@ export function ServerDetailPage({ gatewayId }: GatewayDetailContentProps) {
               </div>
 
               <ul className="space-y-2 text-sm text-aurora-text-muted">
-                <li>Active runtime metadata is recorded when the server spawns stdio upstreams.</li>
-                <li>Runtime snapshots are written to disk beside the server config and survive server restarts.</li>
-                <li>Dead PIDs are pruned during runtime reconciliation; surviving non-current PIDs count as stale runtime state.</li>
+                <li>Labby writes down the processes it starts for a server.</li>
+                <li>The list is saved on disk, so it is still there after a restart.</li>
+                <li>Processes that ended are taken off the list. Older ones that still run count as leftovers.</li>
               </ul>
             </DetailCard>
           </TabsContent>

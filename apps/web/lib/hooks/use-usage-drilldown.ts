@@ -43,7 +43,7 @@ function assertUsageRequestContextCurrent(context: UsageRequestContext) {
     || context.identity !== getBrowserSessionContextIdentity()
     || context.base !== normalizeGatewayApiBase()
   ) {
-    throw new DOMException('Authority or API target changed', 'AbortError')
+    throw new DOMException('You signed in as someone else', 'AbortError')
   }
 }
 

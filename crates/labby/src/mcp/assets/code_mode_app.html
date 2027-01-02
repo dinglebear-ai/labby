@@ -5,21 +5,21 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Lab Code Mode Inspector</title>
 <style>
-:root{color-scheme:dark;--aurora-page-bg:#07131c;--aurora-panel-strong:#13293a;--aurora-panel-strong-top:#173245;--aurora-control-surface:#0c1a24;--aurora-border-default:#1d3d4e;--aurora-border-strong:#24536c;--aurora-text-primary:#e6f4fb;--aurora-text-muted:#a7bcc9;--aurora-accent-primary:#29b6f6;--aurora-accent-strong:#67cbfa;--aurora-accent-deep:#1c7fac;--aurora-success:#7dd3c7;--aurora-warn:#c6a36b;--aurora-error:#c78490;--aurora-hover-bg:#17364b;--aurora-shadow-medium:0 12px 24px rgba(0,0,0,.18);--aurora-highlight-strong:inset 0 1px 0 rgba(255,255,255,.05);color:var(--aurora-text-primary);font-family:Inter,"Segoe UI",system-ui,sans-serif}
+:root{color-scheme:dark;--aurora-page-bg:#0d1c2f;--aurora-panel-strong:#1b304c;--aurora-panel-strong-top:#1f3857;--aurora-control-surface:#132336;--aurora-border-default:#2c4a69;--aurora-border-strong:#3a5f85;--aurora-text-primary:#edf5fc;--aurora-text-muted:#bbcde0;--aurora-accent-primary:#29b6f6;--aurora-accent-strong:#67cbfa;--aurora-accent-deep:#2f7fb5;--aurora-success:#7dd3c7;--aurora-warn:#e8c66b;--aurora-error:#ff8f7a;--aurora-hover-bg:#1f3b5d;--aurora-shadow-medium:0 12px 24px rgba(0,0,0,.18);--aurora-highlight-strong:inset 0 1px 0 rgba(255,255,255,.05);color:var(--aurora-text-primary);font-family:"IBM Plex Sans",Inter,"Segoe UI",system-ui,sans-serif}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
-html.light{color-scheme:light;--aurora-page-bg:#f0f6f8;--aurora-panel-strong:#edf4f7;--aurora-panel-strong-top:#e4eff3;--aurora-control-surface:#e8f2f5;--aurora-border-default:#c5dae2;--aurora-border-strong:#9fbfcc;--aurora-text-primary:#162126;--aurora-text-muted:#4a6872;--aurora-accent-primary:#026398;--aurora-accent-strong:#015a8d;--aurora-accent-deep:#01579b;--aurora-success:#256a5c;--aurora-warn:#775a11;--aurora-error:#9c3545;--aurora-hover-bg:#dcedf2;--aurora-shadow-medium:0 12px 24px rgba(0,0,0,.08);--aurora-highlight-strong:inset 0 1px 0 rgba(255,255,255,.9)}
+html.light{color-scheme:light;--aurora-page-bg:#e6f2fb;--aurora-panel-strong:#f3f9fe;--aurora-panel-strong-top:#d8eaf9;--aurora-control-surface:#ddedfa;--aurora-border-default:#bed5e9;--aurora-border-strong:#94b6d7;--aurora-text-primary:#171e25;--aurora-text-muted:#445767;--aurora-accent-primary:#025f92;--aurora-accent-strong:#025a8c;--aurora-accent-deep:#01579b;--aurora-success:#205f52;--aurora-warn:#6c510e;--aurora-error:#a8231b;--aurora-hover-bg:#d0e7f8;--aurora-shadow-medium:0 12px 24px rgba(0,0,0,.08);--aurora-highlight-strong:inset 0 1px 0 rgba(255,255,255,.9)}
 html{margin:0;padding:0;width:100%;min-height:0;height:auto;overflow:hidden;background:transparent}
 html.light body{background:transparent}
 .codewrap{position:relative}
 .copybtn{position:absolute;top:5px;right:5px;display:flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border-radius:5px;border:1px solid transparent;background:transparent;color:var(--aurora-text-muted);cursor:pointer;transition:color .15s ease-out,border-color .15s ease-out}
 .copybtn:hover{color:var(--aurora-text-primary);border-color:var(--aurora-border-strong)}
 .copybtn .ok-icon{color:var(--aurora-success)}
-.trunc{font-size:9px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--aurora-warn);flex:none;margin-left:6px}
-.md{display:grid;gap:6px;font-size:11px;line-height:1.55;color:var(--aurora-text-muted)}
+.trunc{font-size:12px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--aurora-warn);flex:none;margin-left:6px}
+.md{display:grid;gap:6px;font-size:12px;line-height:1.55;color:var(--aurora-text-muted)}
 .md h4{margin:0;font-size:12px;font-weight:700;color:var(--aurora-text-primary)}
 .md ul{margin:0;padding-left:16px}
-.md code{padding:0 4px;border-radius:4px;font-family:"JetBrains Mono",ui-monospace,monospace;font-size:10.5px;color:var(--aurora-text-primary);background:color-mix(in srgb,var(--aurora-page-bg) 55%,var(--aurora-control-surface))}
+.md code{padding:0 4px;border-radius:4px;font-family:"JetBrains Mono",ui-monospace,monospace;font-size:12px;color:var(--aurora-text-primary);background:color-mix(in srgb,var(--aurora-page-bg) 55%,var(--aurora-control-surface))}
 #content{max-height:300px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--aurora-border-strong) transparent}
 #content::-webkit-scrollbar{width:6px}
 #content::-webkit-scrollbar-track{background:transparent}
@@ -39,30 +39,30 @@ body{display:block;margin:0;padding:0;width:100%;min-height:0;height:auto;overfl
 .toolbar{display:flex;align-items:center;gap:6px;padding:7px}
 .head-tools-panel .foot{border-top:1px solid color-mix(in srgb,var(--aurora-border-default) 50%,var(--aurora-page-bg));padding:7px;background:transparent}
 .toolbar-group{display:flex;align-items:center;gap:3px}
-.search{width:130px;min-width:80px;height:24px;border-radius:6px;border:1px solid color-mix(in srgb,var(--aurora-border-default) 65%,transparent);background:color-mix(in srgb,var(--aurora-page-bg) 38%,var(--aurora-control-surface));color:var(--aurora-text-primary);font:inherit;font-size:11px;padding:0 8px;outline:none}
+.search{width:130px;min-width:80px;height:24px;border-radius:6px;border:1px solid color-mix(in srgb,var(--aurora-border-default) 65%,transparent);background:color-mix(in srgb,var(--aurora-page-bg) 38%,var(--aurora-control-surface));color:var(--aurora-text-primary);font:inherit;font-size:12px;padding:0 8px;outline:none}
 .search:focus{border-color:color-mix(in srgb,var(--aurora-accent-primary) 60%,var(--aurora-border-strong));box-shadow:0 0 0 1px rgba(41,182,246,.22)}
 .search::placeholder{color:var(--aurora-text-muted)}
-.toolmsg{font-size:10.5px;color:var(--aurora-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:160px}
+.toolmsg{font-size:12px;color:var(--aurora-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:160px}
 .toolmsg.ok{color:var(--aurora-success)}
 .toolmsg.err{color:var(--aurora-error)}
 .mark{width:15px;height:15px;flex:none;color:var(--aurora-accent-strong)}
 .head-title{font-size:12.5px;font-weight:700;white-space:nowrap}
-.head-sub{font-size:11px;font-weight:500;font-variant-numeric:tabular-nums;color:var(--aurora-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.head-sub{font-size:12px;font-weight:500;font-variant-numeric:tabular-nums;color:var(--aurora-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .head-lock{display:flex;align-items:center;justify-content:center;color:var(--aurora-text-muted);flex:none}
 .spacer{flex:1}
 .dot{display:inline-block;width:5px;height:5px;border-radius:999px;flex:none;background:currentColor;box-shadow:0 0 4px currentColor}
 .ok{color:var(--aurora-success)}
 .err{color:var(--aurora-error)}
 .info{color:var(--aurora-accent-primary)}
-.errkind{font-size:10px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--aurora-error)}
-.ms{font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--aurora-text-muted);white-space:nowrap}
-.badge{display:inline-flex;align-items:center;border:1px solid var(--aurora-border-strong);border-radius:6px;background:var(--aurora-control-surface);padding:2px 6px;color:var(--aurora-text-muted);font-size:9.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;white-space:nowrap}
+.errkind{font-size:12px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--aurora-error)}
+.ms{font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--aurora-text-muted);white-space:nowrap}
+.badge{display:inline-flex;align-items:center;border:1px solid var(--aurora-border-strong);border-radius:6px;background:var(--aurora-control-surface);padding:2px 6px;color:var(--aurora-text-muted);font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;white-space:nowrap}
 .badge.connected{border-color:rgba(125,211,199,.52);background:color-mix(in srgb,var(--aurora-success) 10%,transparent);color:var(--aurora-success)}
 .section{border-top:1px solid color-mix(in srgb,var(--aurora-border-default) 35%,transparent)}
 .section:first-child{border-top:none}
 .section-head{display:flex;align-items:center;gap:7px;padding:6px 10px 4px;background:color-mix(in srgb,var(--aurora-page-bg) 13%,transparent)}
-.section-title{font-size:9.5px;font-weight:800;letter-spacing:.13em;text-transform:uppercase;color:var(--aurora-text-muted)}
-.section-meta{font-size:10.5px;color:var(--aurora-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.section-title{font-size:12px;font-weight:800;letter-spacing:.13em;text-transform:uppercase;color:var(--aurora-text-muted)}
+.section-meta{font-size:12px;color:var(--aurora-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .call{border-top:1px solid color-mix(in srgb,var(--aurora-border-default) 25%,transparent)}
 .call:first-child{border-top:none}
 .call.failed{background:color-mix(in srgb,var(--aurora-error) 8%,transparent)}
@@ -76,26 +76,26 @@ body{display:block;margin:0;padding:0;width:100%;min-height:0;height:auto;overfl
 .row.wide{grid-template-columns:14px minmax(0,auto) minmax(30px,1fr) 22px 13px}
 .st{display:flex;align-items:center;justify-content:center}
 .name{display:flex;align-items:baseline;gap:6px;min-width:0}
-.up{font-size:10px;font-weight:600;color:var(--aurora-text-muted);letter-spacing:.04em;text-transform:uppercase;flex:none}
+.up{font-size:12px;font-weight:600;color:var(--aurora-text-muted);letter-spacing:.04em;text-transform:uppercase;flex:none}
 .tool{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--aurora-text-primary)}
-.action-label{font-size:11px;font-weight:650;color:var(--aurora-accent-strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.action-label{font-size:12px;font-weight:650;color:var(--aurora-accent-strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .action-label::before{content:"·";margin-right:6px;color:var(--aurora-text-muted)}
-.action-desc{font-size:10.5px;color:var(--aurora-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.action-desc{font-size:12px;color:var(--aurora-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .track{position:relative;height:4px;border-radius:999px;background:color-mix(in srgb,var(--aurora-border-default) 34%,transparent)}
 .bar{position:absolute;inset:0 auto 0 0;border-radius:999px;min-width:4px;background:linear-gradient(90deg,var(--aurora-accent-deep),var(--aurora-accent-primary))}
 .bar.err{background:linear-gradient(90deg,color-mix(in srgb,var(--aurora-error) 70%,var(--aurora-page-bg)),var(--aurora-error))}
 .row .ms{text-align:right}
-.row-error{font-size:9px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--aurora-error);white-space:nowrap}
+.row-error{font-size:12px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--aurora-error);white-space:nowrap}
 .row-actions{display:flex;align-items:center;gap:2px}
 .chev{display:flex;align-items:center;justify-content:center;color:var(--aurora-text-muted);transition:transform .15s ease-out}
 details[open]>.row .chev{transform:rotate(90deg)}
 .sub{display:grid;gap:5px;padding:2px 12px 8px 34px}
-.errline{font-size:11px;color:var(--aurora-error)}
-.notice{display:flex;align-items:flex-start;gap:7px;padding:7px 9px;border-radius:7px;border:1px solid color-mix(in srgb,var(--aurora-border-default) 52%,transparent);background:color-mix(in srgb,var(--aurora-page-bg) 32%,transparent);font-size:11px;line-height:1.45;color:var(--aurora-text-muted)}
+.errline{font-size:12px;color:var(--aurora-error)}
+.notice{display:flex;align-items:flex-start;gap:7px;padding:7px 9px;border-radius:7px;border:1px solid color-mix(in srgb,var(--aurora-border-default) 52%,transparent);background:color-mix(in srgb,var(--aurora-page-bg) 32%,transparent);font-size:12px;line-height:1.45;color:var(--aurora-text-muted)}
 .notice.warn{border-color:color-mix(in srgb,var(--aurora-warn) 45%,transparent);background:color-mix(in srgb,var(--aurora-warn) 9%,transparent);color:var(--aurora-warn)}
 .notice.empty-reason{border-color:color-mix(in srgb,var(--aurora-accent-primary) 32%,transparent)}
 .call-meta{display:flex;flex-wrap:wrap;gap:5px}
-.meta-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 6px;border-radius:999px;background:color-mix(in srgb,var(--aurora-page-bg) 42%,transparent);border:1px solid color-mix(in srgb,var(--aurora-border-default) 46%,transparent);font-size:10px;color:var(--aurora-text-muted)}
+.meta-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 6px;border-radius:999px;background:color-mix(in srgb,var(--aurora-page-bg) 42%,transparent);border:1px solid color-mix(in srgb,var(--aurora-border-default) 46%,transparent);font-size:12px;color:var(--aurora-text-muted)}
 .mcp-ui-strip{display:grid;gap:6px;padding:7px 12px 8px 34px;border-top:1px solid color-mix(in srgb,var(--aurora-border-default) 30%,transparent);background:color-mix(in srgb,var(--aurora-accent-primary) 5%,transparent)}
 .mcp-ui-head{display:flex;align-items:center;gap:7px;min-width:0}
 .mcp-ui-uri{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:11px "JetBrains Mono",ui-monospace,monospace;color:var(--aurora-text-muted)}
@@ -112,33 +112,33 @@ details[open]>.row .chev{transform:rotate(90deg)}
 .iconbtn.primary{color:var(--aurora-accent-strong);border-color:color-mix(in srgb,var(--aurora-accent-primary) 22%,transparent)}
 .iconbtn:disabled{opacity:.42;cursor:not-allowed}
 .viewbar{display:inline-flex;align-items:center;gap:2px;width:max-content;padding:2px;border-radius:7px;border:1px solid color-mix(in srgb,var(--aurora-border-default) 55%,transparent);background:color-mix(in srgb,var(--aurora-page-bg) 35%,transparent)}
-.viewtab{border:0;border-radius:5px;background:transparent;color:var(--aurora-text-muted);font:inherit;font-size:10px;font-weight:700;padding:3px 7px;cursor:pointer}
+.viewtab{border:0;border-radius:5px;background:transparent;color:var(--aurora-text-muted);font:inherit;font-size:12px;font-weight:700;padding:3px 7px;cursor:pointer}
 .viewtab[aria-pressed="true"]{background:color-mix(in srgb,var(--aurora-accent-primary) 13%,var(--aurora-control-surface));color:var(--aurora-text-primary);box-shadow:0 0 0 1px rgba(41,182,246,.18)}
 .viewpanel{display:block}
-.kv-label,.meta-label{font-size:10px;font-weight:700;letter-spacing:.11em;text-transform:uppercase;color:var(--aurora-text-muted)}
-.meta-val{font-size:11px;color:var(--aurora-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
-pre{margin:0;padding:8px 10px;font-family:"JetBrains Mono",ui-monospace,monospace;font-size:11px;line-height:1.55;color:var(--aurora-text-primary);white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto;max-height:150px;border-radius:8px;background:color-mix(in srgb,var(--aurora-page-bg) 55%,var(--aurora-control-surface));border:1px solid color-mix(in srgb,var(--aurora-border-default) 50%,var(--aurora-page-bg))}
+.kv-label,.meta-label{font-size:12px;font-weight:700;letter-spacing:.11em;text-transform:uppercase;color:var(--aurora-text-muted)}
+.meta-val{font-size:12px;color:var(--aurora-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+pre{margin:0;padding:8px 10px;font-family:"JetBrains Mono",ui-monospace,monospace;font-size:12px;line-height:1.55;color:var(--aurora-text-primary);white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto;max-height:150px;border-radius:8px;background:color-mix(in srgb,var(--aurora-page-bg) 55%,var(--aurora-control-surface));border:1px solid color-mix(in srgb,var(--aurora-border-default) 50%,var(--aurora-page-bg))}
 mark{border-radius:3px;background:color-mix(in srgb,var(--aurora-accent-primary) 34%,transparent);color:var(--aurora-text-primary);padding:0 1px}
 .empty{margin:0;padding:14px 12px;font-size:12px;color:var(--aurora-text-muted);text-align:center}
-.histnote{display:flex;align-items:center;gap:7px;padding:7px 12px;font-size:11px;color:var(--aurora-text-muted);border-top:1px solid color-mix(in srgb,var(--aurora-border-default) 30%,transparent)}
+.histnote{display:flex;align-items:center;gap:7px;padding:7px 12px;font-size:12px;color:var(--aurora-text-muted);border-top:1px solid color-mix(in srgb,var(--aurora-border-default) 30%,transparent)}
 .mrow{display:grid;grid-template-columns:14px minmax(0,1fr) 13px;align-items:center;gap:8px;padding:5px 12px;cursor:pointer;list-style:none}
 .mrow::-webkit-details-marker{display:none}
 .mrow:hover{background:color-mix(in srgb,var(--aurora-accent-primary) 5%,transparent)}
 details[open]>.mrow .chev{transform:rotate(90deg)}
-.m-detail{font-size:11px;line-height:1.5;color:var(--aurora-text-muted)}
-.m-meta{font-size:10.5px;color:var(--aurora-text-muted)}
+.m-detail{font-size:12px;line-height:1.5;color:var(--aurora-text-muted)}
+.m-meta{font-size:12px;color:var(--aurora-text-muted)}
 .m-main{display:flex;align-items:baseline;gap:6px;min-width:0}
 .m-name{font-size:12px;font-weight:600;flex:none;color:var(--aurora-text-primary)}
-.m-desc{font-size:11px;color:var(--aurora-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.m-desc{font-size:12px;color:var(--aurora-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .dump{border-radius:0;border:none;max-height:260px}
-.foot-label{font-size:9.5px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--aurora-text-muted)}
+.foot-label{font-size:12px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--aurora-text-muted)}
 .chips{display:flex;align-items:center;gap:6px;min-width:0;overflow-x:auto;scrollbar-width:none}
-.foot-meta{font-size:10.5px;color:var(--aurora-text-muted);white-space:nowrap;font-variant-numeric:tabular-nums}
-.runchip{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:999px;font:inherit;font-size:10.5px;font-weight:600;color:var(--aurora-text-muted);background:var(--aurora-control-surface);border:1px solid color-mix(in srgb,var(--aurora-border-default) 55%,var(--aurora-page-bg));cursor:pointer;white-space:nowrap;transition:border-color .15s ease-out,color .15s ease-out}
+.foot-meta{font-size:12px;color:var(--aurora-text-muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.runchip{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:999px;font:inherit;font-size:12px;font-weight:600;color:var(--aurora-text-muted);background:var(--aurora-control-surface);border:1px solid color-mix(in srgb,var(--aurora-border-default) 55%,var(--aurora-page-bg));cursor:pointer;white-space:nowrap;transition:border-color .15s ease-out,color .15s ease-out}
 .runchip:hover{border-color:var(--aurora-border-strong);color:var(--aurora-text-primary)}
 .runchip.sel{color:var(--aurora-text-primary);border-color:color-mix(in srgb,var(--aurora-accent-primary) 55%,var(--aurora-border-strong));box-shadow:0 0 0 1px rgba(41,182,246,.24);background:color-mix(in srgb,var(--aurora-accent-primary) 8%,var(--aurora-control-surface))}
-.runchip-meta{font-size:9.5px;color:var(--aurora-text-muted);font-weight:500}
-@media(max-width:560px){.widget{border-radius:8px}.head{gap:6px;padding:6px 7px}.widget.minimized .head{padding-block:5px}.head-title{font-size:11.5px}.head-sub{max-width:32vw!important;font-size:10px}.head-lock{display:none}.badge{padding:2px 5px;font-size:8.5px}.head-tools-panel{width:min(300px,calc(100vw - 12px));right:-22px}.toolbar{gap:4px;padding:6px}.search{width:110px}.toolmsg{display:none}#content{max-height:260px}.section-head{padding:5px 7px 3px}.row{grid-template-columns:12px minmax(0,1fr) auto 13px;gap:6px;padding:6px 7px}.row .track,.row .row-actions,.action-desc{display:none}.row.wide{grid-template-columns:12px auto minmax(0,1fr) 13px}.row.wide>.iconbtn{display:none}.up{font-size:9px}.tool{font-size:11px}.ms{font-size:10px}.sub{padding:2px 8px 7px 26px}.mcp-ui-strip{padding:6px 8px 7px 26px}.mcp-ui-frame{height:168px}.external-mcp-head{padding:6px 8px}.external-mcp-body{min-height:180px}.external-mcp-frame{min-height:260px;height:min(520px,68vh)}.foot{padding:5px 8px}.foot-label{display:none}.runchip{padding:2px 6px;font-size:9.5px}}
+.runchip-meta{font-size:12px;color:var(--aurora-text-muted);font-weight:500}
+@media(max-width:560px){.widget{border-radius:8px}.head{gap:6px;padding:6px 7px}.widget.minimized .head{padding-block:5px}.head-title{font-size:12px}.head-sub{max-width:32vw!important;font-size:12px}.head-lock{display:none}.badge{padding:2px 5px;font-size:12px}.head-tools-panel{width:min(300px,calc(100vw - 12px));right:-22px}.toolbar{gap:4px;padding:6px}.search{width:110px}.toolmsg{display:none}#content{max-height:260px}.section-head{padding:5px 7px 3px}.row{grid-template-columns:12px minmax(0,1fr) auto 13px;gap:6px;padding:6px 7px}.row .track,.row .row-actions,.action-desc{display:none}.row.wide{grid-template-columns:12px auto minmax(0,1fr) 13px}.row.wide>.iconbtn{display:none}.up{font-size:12px}.tool{font-size:12px}.ms{font-size:12px}.sub{padding:2px 8px 7px 26px}.mcp-ui-strip{padding:6px 8px 7px 26px}.mcp-ui-frame{height:168px}.external-mcp-head{padding:6px 8px}.external-mcp-body{min-height:180px}.external-mcp-frame{min-height:260px;height:min(520px,68vh)}.foot{padding:5px 8px}.foot-label{display:none}.runchip{padding:2px 6px;font-size:12px}}
 @media(max-width:360px){.head-sub{display:none}.row .ms{display:none}.row{grid-template-columns:12px minmax(0,1fr) 13px}.mcp-ui-strip{padding-left:8px}.sub{padding-left:8px}.head-tools-panel{right:-28px}}
 @media(prefers-reduced-motion:reduce){.copybtn,.chev,.runchip{transition:none}}
 </style>
@@ -147,27 +147,27 @@ details[open]>.mrow .chev{transform:rotate(90deg)}
 <main class="widget minimized">
 <div class="head">
 <svg class="mark" aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M12 3v18M3 12h18M6.7 6.7l10.6 10.6M17.3 6.7 6.7 17.3" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/></svg>
-<span class="head-title">Execute</span>
+<span class="head-title">Code Mode</span>
 <span id="headstatus"></span>
-<span class="head-sub" id="headsub">waiting for a tool result</span>
+<span class="head-sub" id="headsub">waiting for the script</span>
 <span class="spacer"></span>
 <span class="badge" id="state">waiting</span>
 <details class="head-tools">
-<summary class="iconbtn" aria-label="Inspector tools" title="Inspector tools"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></summary>
+<summary class="iconbtn" aria-label="More" title="More"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></summary>
 <div class="head-tools-panel">
 <div class="toolbar" id="toolbar" hidden>
 <div class="toolbar-group">
 <button type="button" class="iconbtn" data-row-mode="expand" aria-label="Expand all" title="Expand all"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m7 8 5-5 5 5"/><path d="m7 16 5 5 5-5"/></svg></button>
 <button type="button" class="iconbtn" data-row-mode="collapse" aria-label="Collapse all" title="Collapse all"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m7 14 5 5 5-5"/><path d="m7 10 5-5 5 5"/></svg></button>
 </div>
-<input class="search" id="resultSearch" type="search" autocomplete="off" spellcheck="false" placeholder="Find result">
+<input class="search" id="resultSearch" type="search" autocomplete="off" spellcheck="false" placeholder="Find in the answer">
 <span class="spacer"></span>
 <span class="toolmsg" id="toolmsg"></span>
-<button type="button" class="iconbtn" id="copyReplay" aria-label="Copy replay snippet" title="Copy replay snippet"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-2"/><path d="M8 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2"/><path d="M8 5h6"/><path d="m15 9 4 4-4 4"/><path d="M11 13h8"/></svg></button>
-<button type="button" class="iconbtn primary" id="saveSnippet" aria-label="Save snippet" title="Save snippet"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-8H7v8"/><path d="M7 3v5h8"/></svg></button>
+<button type="button" class="iconbtn" id="copyReplay" aria-label="Copy the script" title="Copy the script"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-2"/><path d="M8 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2"/><path d="M8 5h6"/><path d="m15 9 4 4-4 4"/><path d="M11 13h8"/></svg></button>
+<button type="button" class="iconbtn primary" id="saveSnippet" aria-label="Save as a snippet" title="Save as a snippet"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-8H7v8"/><path d="M7 3v5h8"/></svg></button>
 </div>
 <div class="foot" id="foot" hidden>
-<span class="foot-label" id="footlabel">Session</span>
+<span class="foot-label" id="footlabel">Runs</span>
 <span class="chips" id="chips"></span>
 <span class="spacer"></span>
 <span class="foot-meta" id="footmeta"></span>
@@ -175,17 +175,17 @@ details[open]>.mrow .chev{transform:rotate(90deg)}
 </div>
 </details>
 <span class="head-lock" role="img" aria-label="Read only" title="Read only"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="11" x="5" y="11" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span>
-<button type="button" class="iconbtn" id="minimizeToggle" aria-label="Restore inspector" aria-pressed="true" title="Restore inspector">
+<button type="button" class="iconbtn" id="minimizeToggle" aria-label="Show details" aria-pressed="true" title="Show details">
 <svg class="minimize-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" hidden><path d="m7 14 5-5 5 5"/></svg>
 <svg class="restore-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m7 10 5 5 5-5"/></svg>
 </button>
 </div>
-<div id="content"><p class="empty">Run codemode_ui to populate the inspector.</p></div>
+<div id="content"><p class="empty">Run a script, and you see here what it did.</p></div>
 </main>
 <section class="external-mcp-app" id="externalMcpApp" hidden>
 <div class="external-mcp-head">
 <span class="st info"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 22H18a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v4"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M2 15h10"/><path d="m9 18 3-3-3-3"/></svg></span>
-<span class="badge">MCP App</span>
+<span class="badge">App</span>
 <span class="external-mcp-uri" id="externalMcpUri"></span>
 <span class="badge external-mcp-status" id="externalMcpStatus"></span>
 </div>
@@ -341,8 +341,8 @@ function scheduleResize(){
 function updateMinimizeButton(){
   if(!minimizeToggle)return;
   minimizeToggle.setAttribute("aria-pressed",minimized?"true":"false");
-  minimizeToggle.setAttribute("aria-label",minimized?"Restore inspector":"Minimize inspector");
-  minimizeToggle.title=minimized?"Restore inspector":"Minimize inspector";
+  minimizeToggle.setAttribute("aria-label",minimized?"Show details":"Hide details");
+  minimizeToggle.title=minimized?"Show details":"Hide details";
   const minIcon=minimizeToggle.querySelector(".minimize-icon");
   const restoreIcon=minimizeToggle.querySelector(".restore-icon");
   if(minIcon)minIcon.hidden=minimized;
@@ -570,12 +570,12 @@ async function saveSnippet(){
   try{
     await callSnippetsTool(args);
     if(seq!==saveSeq)return;
-    saveState={kind:"saved",message:"Saved snippet"};
+    saveState={kind:"saved",message:"Saved"};
     showSaveStateMessage();
   }catch(_){
     if(seq!==saveSeq)return;
     await copyText(promoteSnippetCommand(args),saveSnippetButton);
-    saveState={kind:"error",message:"Copied save command"};
+    saveState={kind:"error",message:"Copied a command that saves it"};
     showSaveStateMessage();
   }finally{
     if(seq===saveSeq)paintToolbar(currentRun());
@@ -771,13 +771,13 @@ function showExternalMcpApp(ui){
       }
       if(externalMcpStatus)externalMcpStatus.textContent="ready";
     }else{
-      if(externalMcpStatus)externalMcpStatus.textContent="unavailable";
+      if(externalMcpStatus)externalMcpStatus.textContent="can’t be shown";
       setExternalMcpMessage("MCP UI resource did not return HTML.");
     }
   }).catch(()=>{
     if(token!==activeMcpUiLoadToken)return;
-    if(externalMcpStatus)externalMcpStatus.textContent="unavailable";
-    setExternalMcpMessage("Failed to load MCP UI resource.");
+    if(externalMcpStatus)externalMcpStatus.textContent="can’t be shown";
+    setExternalMcpMessage("This app could not be loaded.");
   }).finally(()=>{
     if(token===activeMcpUiLoadToken)scheduleResize();
   });
@@ -785,24 +785,24 @@ function showExternalMcpApp(ui){
 function emptyReason(t){
   if(!t||!Object.prototype.hasOwnProperty.call(t,"result"))return "";
   const result=t.result;
-  if(Array.isArray(result)&&result.length===0)return "The tool returned an empty array. Check filters, query text, auth scope, or whether the upstream simply had no matching records.";
-  if(result&&typeof result==="object"&&!Array.isArray(result)&&Object.keys(result).length===0)return "The tool returned an empty object. The call succeeded, but there were no fields to inspect.";
+  if(Array.isArray(result)&&result.length===0)return "The answer is an empty list. Check what was searched for, and whether you may see it. There may also be nothing that fits.";
+  if(result&&typeof result==="object"&&!Array.isArray(result)&&Object.keys(result).length===0)return "It worked, but the answer is empty.";
   const d=discoveryResult(t);
-  if(d&&d.total===0)return d.hint||"No catalog matches were returned for this search.";
+  if(d&&d.total===0)return d.hint||"Nothing found. Try other words.";
   return "";
 }
 function truncationNotice(t){
   const shaping=t&&t.result_shaping;
   if(shaping&&shaping.truncated===true){
-    const original=shaping.original_size_bytes?`${shaping.original_size_bytes} B original`:"original result";
-    const kept=shaping.shaped_size_bytes?`${shaping.shaped_size_bytes} B kept`:"truncated";
-    return `Result was truncated (${original}, ${kept}). Return a smaller projection or write the full payload to an artifact.`;
+    const original=shaping.original_size_bytes?`${shaping.original_size_bytes} B original`:"whole answer";
+    const kept=shaping.shaped_size_bytes?`${shaping.shaped_size_bytes} B kept`:"cut short";
+    return `The answer was cut short (${original}, ${kept}). Ask for less, or have the script save all of it as an artifact.`;
   }
   const result=t&&t.result;
   if(result&&typeof result==="object"&&result.truncated===true){
-    return `Result was truncated before display${result.original_size?` (${result.original_size} B original)`:""}. Narrow the query or return a smaller object.`;
+    return `The answer was cut short before display${result.original_size?` (${result.original_size} B original)`:""}. Ask for less, and it fits.`;
   }
-  if(t&&t.result_shape&&t.result_shape.truncated===true)return "Result shape metadata reports truncation.";
+  if(t&&t.result_shape&&t.result_shape.truncated===true)return "This is only a part of the answer.";
   return "";
 }
 function historyDelta(run){
@@ -910,11 +910,11 @@ function callRow(call,timing,autoOpen,key){
   const errBadge=!ok&&call.error_kind?`<span class="row-error">${esc(call.error_kind)}</span>`:"";
   const actionLabel=action?`<span class="action-label">${esc(action)}</span>`:"";
   const actionDesc=description?`<span class="action-desc">${esc(description)}</span>`:"";
-  const rowActions=`<span class="row-actions">${copyButton("Copy replay snippet",copyReplaySnippet(call))}${copyButton("Copy tool id",id)}</span>`;
+  const rowActions=`<span class="row-actions">${copyButton("Copy the script",copyReplaySnippet(call))}${copyButton("Copy tool id",id)}</span>`;
   const summary=`${status}<span class="name"><span class="up">${esc(f.upstream)}</span><span class="tool">${esc(f.tool)}</span>${actionLabel}${actionDesc}${errBadge}</span><span class="track"><span class="bar${ok?"":" err"}" style="left:${left.toFixed(1)}%;width:${width.toFixed(1)}%"></span></span><span class="ms">${esc(fmtMs(call.elapsed_ms))}</span>${rowActions}`;
   const err=!ok&&call.error_kind?`<div class="errline">${esc(call.error_kind)}</div>`:"";
-  const meta=`<div class="call-meta"><span class="meta-pill">Invocation ${esc(invocation)}</span><span class="meta-pill">Resolved ${esc(id)}</span>${action?`<span class="meta-pill">Action ${esc(action)}</span>`:""}</div>`;
-  const params=call.params!==undefined&&call.params!==null?`<div class="kv-label">Redacted params</div>${codeBlock(json(call.params))}`:"";
+  const meta=`<div class="call-meta"><span class="meta-pill">Call ${esc(invocation)}</span><span class="meta-pill">Tool ${esc(id)}</span>${action?`<span class="meta-pill">Action ${esc(action)}</span>`:""}</div>`;
+  const params=call.params!==undefined&&call.params!==null?`<div class="kv-label">What was sent, without secrets</div>${codeBlock(json(call.params))}`:"";
   return `<details class="${callClass}"${autoOpen?" open":""} data-row-key="${esc(key)}"><summary class="${rowClass}">${summary}<span class="chev">${CHEV}</span></summary><div class="sub">${err}${meta}${params}</div></details>`;
 }
 const TERMINAL_ICON='<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>';
@@ -938,15 +938,15 @@ function resultRow(t){
   const prettyText=doc!==null?doc:json(t.result);
   const rawText=rawJson(t.result);
   const matches=searchCount(prettyText,resultQuery);
-  const searchNote=resultQuery?`<div class="notice">${matches?`${matches} result match${matches===1?"":"es"} for "${esc(resultQuery)}"`:`No result matches for "${esc(resultQuery)}"`}</div>`:"";
+  const searchNote=resultQuery?`<div class="notice">${matches?`${matches} result match${matches===1?"":"es"} for "${esc(resultQuery)}"`:`Nothing found for "${esc(resultQuery)}"`}</div>`:"";
   const empty=emptyReason(t);
   const emptyNote=empty?`<div class="notice empty-reason">${esc(empty)}</div>`:"";
   const trunc=truncationNotice(t);
   const truncNote=trunc?`<div class="notice warn truncationNotice">${esc(trunc)}</div>`:"";
   const pretty=doc!==null?`<div class="md">${mdHtml(doc)}</div>`:codeBlockHtml(highlightText(prettyText,resultQuery),prettyText);
-  const shape=`<div class="md"><p>${inlineMd(detail||"No shape metadata.")}</p></div>${codeBlock(json(t.result_shape||{}))}`;
-  const body=`${truncNote}${emptyNote}${searchNote}<div class="viewbar">${viewTab("pretty","Pretty")}${viewTab("raw","Raw")}${viewTab("shape","Shape")}</div>${viewPanel("pretty",pretty)}${viewPanel("raw",codeBlockHtml(highlightText(rawText,resultQuery),rawText))}${viewPanel("shape",shape)}`;
-  return `<details class="call"${resultQuery?" open":""} data-row-key="result"><summary class="row wide"><span class="st info">${RETURN_ICON}</span><span class="meta-label">Result</span><span class="meta-val">${esc(detail)}${truncated}</span><button type="button" class="iconbtn rowcopy" data-copy-result="raw" aria-label="Copy result" title="Copy result">${COPY_ICON}</button><span class="chev">${CHEV}</span></summary><div class="sub">${body}</div></details>`;
+  const shape=`<div class="md"><p>${inlineMd(detail||"Nothing is known about its form.")}</p></div>${codeBlock(json(t.result_shape||{}))}`;
+  const body=`${truncNote}${emptyNote}${searchNote}<div class="viewbar">${viewTab("pretty","Tidy")}${viewTab("raw","Raw")}${viewTab("shape","Form")}</div>${viewPanel("pretty",pretty)}${viewPanel("raw",codeBlockHtml(highlightText(rawText,resultQuery),rawText))}${viewPanel("shape",shape)}`;
+  return `<details class="call"${resultQuery?" open":""} data-row-key="result"><summary class="row wide"><span class="st info">${RETURN_ICON}</span><span class="meta-label">Answer</span><span class="meta-val">${esc(detail)}${truncated}</span><button type="button" class="iconbtn rowcopy" data-copy-result="raw" aria-label="Copy result" title="Copy result">${COPY_ICON}</button><span class="chev">${CHEV}</span></summary><div class="sub">${body}</div></details>`;
 }
 const FILE_ICON='<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 22H18a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v4"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M2 15h10"/><path d="m9 18 3-3-3-3"/></svg>';
 function artifactsRow(t){
@@ -975,7 +975,7 @@ function paintFoot(current){
   }
   if(live&&liveSeq===undefined){
     const ok=(live.calls||[]).every(c=>c.ok===true);
-    parts.push(`<button type="button" class="runchip${selected==="live"?" sel":""}" data-target="live"><span class="dot ${ok?"ok":"err"}"></span><span>Run live</span><span class="runchip-meta">${ok?"success":"failed"}</span></button>`);
+    parts.push(`<button type="button" class="runchip${selected==="live"?" sel":""}" data-target="live"><span class="dot ${ok?"ok":"err"}"></span><span>Newest run</span><span class="runchip-meta">${ok?"success":"failed"}</span></button>`);
   }
   const meta=[];
   if(selected==="live"&&live&&num(live.logs_count)>0){
@@ -1022,9 +1022,9 @@ function paint(){
   const run=t||entry||null;
   if(!run){
     expandedRows=null;
-    headSub.textContent="waiting for a tool result";
+    headSub.textContent="waiting for the script";
     headStatus.innerHTML="";
-    content.innerHTML='<p class="empty">Run codemode to populate the inspector.</p>';
+    content.innerHTML='<p class="empty">Run a script, and you see here what it did.</p>';
     clearExternalMcpApp();
     paintFoot(null);
     paintToolbar(null);
@@ -1051,11 +1051,11 @@ function paint(){
   const firstFailed=calls.findIndex(c=>c.ok!==true);
   const callRows=calls.map((c,i)=>callRow(c,timing,i===firstFailed,callRowKey(c))).join("");
   let html=callRows?section("Calls",callRows,`${calls.length} total`):"";
-  if(discovery)html+=section("Catalog",discoveryRows(discovery),`${discovery.hits.length} shown`);
-  if(t)html+=section("Request",inputRow());
-  if(t)html+=section("Response",resultRow(t));
+  if(discovery)html+=section("Found",discoveryRows(discovery),`${discovery.hits.length} shown`);
+  if(t)html+=section("Script",inputRow());
+  if(t)html+=section("Answer",resultRow(t));
   if(t)html+=section("Artifacts",artifactsRow(t));
-  if(entry)html+=section("History",`<div class="histnote">${HISTORY_ICON}<span>Result not retained in history — params and call outcomes only.</span></div>`);
+  if(entry)html+=section("History",`<div class="histnote">${HISTORY_ICON}<span>The answer of an older run is not kept. You see only what it called and how that went.</span></div>`);
   content.innerHTML=html;
   restoreExpandedRows(openRows);
   showExternalMcpApp(activeCallUi(calls));
@@ -1192,12 +1192,12 @@ if (window.openai) {
     const hasKey = globals && Object.prototype.hasOwnProperty.call(globals, "toolOutput");
     const out = hasKey ? globals.toolOutput : (window.openai && window.openai.toolOutput);
     if (out != null) {
-      // Recognized trace -> connected; non-null-but-unparseable -> "malformed"
+      // Recognized trace -> connected; non-null-but-unparseable -> "can’t be read"
       // (parity with the React inspector's bridge warning) rather than passing
       // off a raw JSON blob as a healthy render.
       const recognized = render(out);
       hydrated = true;
-      setState(recognized ? "connected" : "malformed", recognized);
+      setState(recognized ? "connected" : "can’t be read", recognized);
     } else if (hasKey) {
       // Host explicitly cleared the result — reflect "no data" instead of
       // leaving a stale trace labeled connected.
@@ -1236,12 +1236,12 @@ if (window.openai) {
     paint();
   };
   app.ontoolresult = (result) => {
-    // Recognized trace -> connected; non-null-but-unrecognized -> "malformed"
+    // Recognized trace -> connected; non-null-but-unrecognized -> "can’t be read"
     // (parity with the OpenAI branch / React inspector) rather than passing a
     // raw JSON dump off as a healthy render.
     const recognized = render(result && result.structuredContent ? result.structuredContent : result);
     hydrated = true;
-    setState(recognized ? "connected" : "malformed", recognized);
+    setState(recognized ? "connected" : "can’t be read", recognized);
   };
   // Do NOT claim "connected" up front — the handshake has not resolved yet and
   // no trace has arrived. Show "connecting" until either the postMessage

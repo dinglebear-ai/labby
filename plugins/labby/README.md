@@ -1,9 +1,18 @@
-# Labby client plugins
+# Labby's skills for Claude and Codex
 
-The canonical skills live in `.apm/skills/`. Self-contained packages for Claude and Codex are checked in under `plugins/labby/claude/` and `plugins/labby/codex/`. Each contains a portable Agent Plugins `plugin.json`, the skill files, and any client-native project files APM can generate. The `.claude-plugin/` manifest at this directory provides the usage skills to existing Claude marketplace consumers; the separate `plugins/install-labby` package owns guided installation and HTTP MCP client configuration.
+This folder holds the six skills that teach agents to use Labby, and the packages made from them.
 
-Install a client package directly with a client that supports Agent Plugins 1.0. File-based clients can copy that package's native skill directory and merge its MCP configuration into their existing settings. See each package's README before copying settings. Regenerate checked-in packages with `python3 scripts/generate-native-plugins.py` and verify them with `--check`.
+- `.apm/skills/` has the skills. Edit them only here.
+- `claude/` and `codex/` are complete packages: a `plugin.json`, the skills and the files the app looks for. Each has a README that says how to install it.
+- `.claude-plugin/` is for people who get the plugin from the Claude marketplace.
 
-Other clients can still connect to Labby over MCP; they have no ready-made package here.
+To install Labby or connect Claude over HTTP, use the plugin in `plugins/install-labby` instead. Other apps can connect to Labby over MCP, but have no package here.
 
-Labby server configuration remains owned by the Labby binary, Settings UI, and setup CLI. These packages ship no Claude Code lifecycle hooks.
+These packages contain no Claude Code hooks, and never change your Labby's settings. Do that in Labby's settings page or with `labby setup`.
+
+After you change a skill, make the packages again and check them:
+
+```bash
+python3 scripts/generate-native-plugins.py
+python3 scripts/generate-native-plugins.py --check
+```

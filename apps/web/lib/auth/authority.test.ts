@@ -66,7 +66,7 @@ test('malformed authority projections are rejected instead of partially trusted'
     { ...payload, capabilities: ['scope.read', 7] },
     { ...payload, teams: [{ id: 'team-a', role: 'owner' }] },
     { ...payload, owner: { kind: 'unknown', id: 'x' } },
-  ]) assert.throws(() => parseAuthoritySnapshot(broken), /Malformed authority response/)
+  ]) assert.throws(() => parseAuthoritySnapshot(broken), /Labby gave an answer this page can't read/)
 })
 
 test('optional selector errors name the offending field', () => {
@@ -94,7 +94,7 @@ test('context invalidation aborts old requests but preserves the current generat
   const current = beginAuthorityRequest(snapshot, 11)
   invalidateAuthorityRequests(11)
   assert.equal(old.signal.aborted, true)
-  assert.equal(old.signal.reason instanceof DOMException ? old.signal.reason.message : undefined, 'Authority or project context changed')
+  assert.equal(old.signal.reason instanceof DOMException ? old.signal.reason.message : undefined, 'You switched account or project')
   assert.equal(current.signal.aborted, false)
   old.finish()
   current.finish()

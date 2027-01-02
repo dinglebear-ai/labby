@@ -41,8 +41,8 @@ export function LogsPage() {
       <OrbitPageHead
         eyebrow="Observe"
         title="Logs"
-        sub="Live control-plane and upstream events."
-        badge={following ? { tone: 'accent', label: 'Polling · 5s', pulse: true } : { tone: 'warn', label: 'Paused' }}
+        sub="What Labby and your servers are doing, live."
+        badge={following ? { tone: 'accent', label: 'New lines every 5 s', pulse: true } : { tone: 'warn', label: 'Paused' }}
       />
 
       <form className="orbit-toolbar" onSubmit={(event) => { event.preventDefault(); void load() }}>
@@ -74,8 +74,8 @@ export function LogsPage() {
             </SelectTrigger>
             <SelectContent align="start" sideOffset={1} className="max-h-80 w-[220px] rounded-xl border-aurora-border-default bg-[linear-gradient(180deg,var(--aurora-panel-strong-top),var(--aurora-panel-strong))] text-aurora-text-primary shadow-aurora-strong">
               {['ALL', ...new Set([...sourceOptions, ...(source === 'ALL' ? [] : [source])])].map((item) => (
-                <SelectItem key={item} value={item} textValue={item === 'ALL' ? 'Gateway (all)' : item} className="rounded-lg text-xs data-[state=checked]:bg-aurora-selected-bg data-[state=checked]:text-aurora-accent-strong">
-                  <span className="truncate">{item === 'ALL' ? 'Gateway (all)' : item}</span>
+                <SelectItem key={item} value={item} textValue={item === 'ALL' ? 'Labby (everything)' : item} className="rounded-lg text-xs data-[state=checked]:bg-aurora-selected-bg data-[state=checked]:text-aurora-accent-strong">
+                  <span className="truncate">{item === 'ALL' ? 'Labby (everything)' : item}</span>
                 </SelectItem>
               ))}
             </SelectContent>
@@ -164,9 +164,9 @@ export function LogsPage() {
         </div>
         <footer className="observe-log-foot">
           <span className={cn('orbit-dot', following ? 'orbit-dot-success' : 'orbit-dot-warn')} aria-hidden="true" />
-          <span>{following ? 'Polling every 5s' : 'Paused'} · {sourceLabel} · {observedSources} observed source{observedSources === 1 ? '' : 's'} · {sourceFacetLabel.toLowerCase()}</span>
+          <span>{following ? 'New lines every 5 s' : 'Paused'} · {sourceLabel} · {observedSources} source{observedSources === 1 ? '' : 's'} · {sourceFacetLabel.toLowerCase()}</span>
           <span style={{ marginLeft: 'auto' }}>
-            {entries.length}/{meta.matched} lines · <span className={failures ? 'text-aurora-error' : ''}>{failures} errors</span> · {meta.scanned} scanned{meta.malformed ? ` · ${meta.malformed} malformed` : ''}{meta.truncated ? ' · truncated' : ''}
+            {entries.length}/{meta.matched} lines · <span className={failures ? 'text-aurora-error' : ''}>{failures} errors</span> · {meta.scanned} read{meta.malformed ? ` · ${meta.malformed} unreadable` : ''}{meta.truncated ? ' · cut short' : ''}
           </span>
         </footer>
       </section>

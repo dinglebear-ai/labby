@@ -44,7 +44,7 @@ for (const primitive of ['resources', 'prompts']) test(`${primitive}: typing int
     // A real server policy revision replaces the draft baseline.
     await view.rerender(React.createElement(Harness, { exposed: false }))
     await click(`Manage ${primitive}`)
-    await click('Expose')
+    await click('Share')
     await click('Save changes')
     assert.deepEqual(saves, [['beta'], ['alpha']])
     await click(`Manage ${primitive}`)
@@ -53,9 +53,9 @@ for (const primitive of ['resources', 'prompts']) test(`${primitive}: typing int
     await search('beta')
     await selectVisible()
     await search('')
-    await click('Expose selected')
-    assert.deepEqual([...view.container.querySelectorAll('tbody tr')].map(row => row.textContent?.includes('Exposed')), [true, false])
-    await click('Expose')
+    await click('Share selected')
+    assert.deepEqual([...view.container.querySelectorAll('tbody tr')].map(row => row.textContent?.includes('Shared')), [true, false])
+    await click('Share')
     await click('Save changes')
     assert.deepEqual(saves.at(-1), null)
   } finally {
@@ -92,7 +92,7 @@ test('resource URI identities keep duplicate display names independently selecta
     assert.equal(rows.length, 2)
     assert.ok(rows.every((row) => row.textContent?.includes('README')))
     assert.ok(rows[0].textContent?.includes('Hidden'))
-    assert.ok(rows[1].textContent?.includes('Exposed'))
+    assert.ok(rows[1].textContent?.includes('Shared'))
     await click('Save changes')
     assert.deepEqual(saves, [['file:///second']])
   } finally {

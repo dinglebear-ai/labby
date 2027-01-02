@@ -12,7 +12,7 @@ and HTTP implementation stays here.
 | Public API and state ownership | [Crate README](README.md), [registry](src/registry.rs) |
 | Extraction and dispatch | [Converter](src/convert.rs), [dispatch](src/dispatch.rs) |
 | Transport and stable errors | [HTTP guards](src/http.rs), [error mapping](src/error.rs) |
-| Product configuration resolution | [Host config](../labby/src/config.rs) |
+| Product configuration resolution | [Host config](../labby-core/src/config.rs) |
 
 ## Hard rules
 

@@ -1,12 +1,12 @@
 ---
 title: "Dispatch"
 created: "2026-07-30"
-updated: "2026-07-30"
+updated: "2027-01-02"
 ---
 
 # Dispatch
 
-This document is the canonical dispatch-layer contract for Labby.
+The command line, MCP, the HTTP API and the web console all run the same code for the same action. This page explains how that is arranged, and the rules that keep it that way.
 
 It defines:
 
@@ -19,7 +19,7 @@ It defines:
 
 ## Goal
 
-Every service operation must have one shared execution path regardless of which product surface invokes it.
+Every service operation must have one shared execution path regardless of which product surface calls it.
 
 The contract is:
 
@@ -55,7 +55,7 @@ It owns:
 - param metadata and validation
 - destructive-op metadata
 - client and instance resolution
-- invoking the owning runtime or SDK client
+- calling the owning runtime or SDK client
 - surface-neutral results
 - surface-neutral dispatch errors
 
@@ -94,7 +94,7 @@ dispatch still owns parameter validation and action metadata; CLI confirmation
 uses the shared destructive classification. Generated CLI help is therefore a
 separate projection from the action catalog, not a catalog-generated CLI.
 
-The CLI does not need to expose machine-oriented `action + params` syntax to humans in order to consume the shared schema.
+The CLI does not need to offer machine-oriented `action + params` syntax to humans to consume the shared schema.
 
 #### MCP
 
@@ -121,7 +121,7 @@ API owns:
 
 API does not own shared operation semantics.
 
-API must use the shared operation schema for validation. When API documentation is exposed, it must derive from that same shared schema.
+API must use the shared operation schema for validation. When API documentation is offered, it must derive from that same shared schema.
 
 ## Allowed Dependency Direction
 
@@ -151,8 +151,8 @@ unlisted `dispatch::<a> → dispatch::<b>` import appears.
 
 The executable allowlist is authoritative and includes, for example:
 
-- **`setup → doctor`** — the Bootstrap orchestrator exception.
-  `setup.draft.commit` invokes `doctor::dispatch("audit.full", _)` to gate the
+- **`setup → doctor`**: the Bootstrap orchestrator exception.
+  `setup.draft.commit` calls `doctor::dispatch("audit.full", _)` to gate the
   merge of `.env.draft` into `.env` on a clean health audit. The direction is
   strictly one-way: setup may depend on doctor; doctor must never depend on
   setup.
@@ -162,7 +162,7 @@ The executable allowlist is authoritative and includes, for example:
   composition edges; do not treat this summary as its complete inventory.
 
 Surface adapters (CLI/MCP/HTTP) must not chain dispatch calls across services
-themselves — composite orchestration belongs in the shared dispatch layer so all
+themselves: composite orchestration belongs in the shared dispatch layer so all
 three surfaces share identical semantics. To add a new cross-service edge, add
 the `(consumer, target)` pair to `ALLOWED_EDGES` with a one-line rationale and
 explain it in the same PR.
@@ -179,7 +179,7 @@ That catalog owns:
 - destructive flag and independent admin requirement
 - result description
 
-Operation names must remain stable and machine-oriented. Dotted names such as `movie.get` or `sites.list` are appropriate for shared internal identity even when the CLI exposes a different typed syntax.
+Operation names must remain stable and machine-oriented. Dotted names such as `movie.get` or `sites.list` are appropriate for shared internal identity even when the CLI offers a different typed syntax.
 
 ## Shared Operation Schema
 
@@ -237,11 +237,11 @@ They must not redefine it independently.
 
 `dispatch` returns `Result<Value, ToolError>` directly.
 
-**Design decision (2026-04-09):** A separate `DispatchError` type was considered and rejected. Both `dispatch/` and the surface adapters live in the same `labby` crate — there is no structural enforcement benefit to a parallel error vocabulary. A `DispatchError → ToolError` mapping layer adds a catch-all arm trap (any unmatched variant silently becomes `internal_error`) with no architectural gain. `ToolError` already has the correct vocabulary: `UnknownAction`, `MissingParam`, `InvalidParam`, `UnknownInstance`, `Sdk`. Using it directly keeps the error path exhaustively checked by the compiler at every call site.
+**Design decision (2026-04-09):** A separate `DispatchError` type was considered and rejected. Both `dispatch/` and the surface adapters live in the same `labby` crate: there is no structural enforcement benefit to a parallel error vocabulary. A `DispatchError → ToolError` mapping layer adds a catch-all arm trap (any unmatched variant silently becomes `internal_error`) with no architectural gain. `ToolError` already has the correct vocabulary: `UnknownAction`, `MissingParam`, `InvalidParam`, `UnknownInstance`, `Sdk`. Using it directly keeps the error path exhaustively checked by the compiler at every call site.
 
 Those errors may represent:
 
-- shared SDK failures (`ToolError::Sdk { sdk_kind, message }` — passthrough from `ApiError::kind()`)
+- shared SDK failures (`ToolError::Sdk { sdk_kind, message }`: passthrough from `ApiError::kind()`)
 - missing or invalid params (`ToolError::MissingParam`, `ToolError::InvalidParam`)
 - unknown operations (`ToolError::UnknownAction`)
 - unknown instances (`ToolError::UnknownInstance`)
@@ -270,7 +270,7 @@ Longer term, the dispatch layer may grow a more typed result wrapper if needed, 
 
 The important rule is:
 
-- surfaces must not re-execute operation logic to reshape results
+- surfaces must not re-run operation logic to reshape results
 
 The canonical serialization rules remain defined by [design/SERIALIZATION.md](../design/SERIALIZATION.md).
 
@@ -304,7 +304,7 @@ MCP defaults to the machine-facing router projection.
 
 Rules:
 
-- router mode exposes one tool per service with `action + params`
+- router mode offers one tool per service with `action + params`
 - atomic and combined projections derive flat per-action tools from the same
   `ActionSpec`; `permanent_tools.rs` owns descriptor construction
 - `help` and `schema` are projections of the shared operation schema

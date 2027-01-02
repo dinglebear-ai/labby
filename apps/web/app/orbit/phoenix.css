@@ -466,13 +466,12 @@
   flex: none;
   border: 0;
   border-radius: 8px;
-  background: var(--aurora-accent-pink);
-  color: #1a0a0d;
+  background: var(--primary);
+  color: var(--primary-foreground);
   cursor: pointer;
 }
 
 .phoenix-composer-bar > .phoenix-meta { margin-right: auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.light .phoenix-send { color: #ffffff; }
 .phoenix-send:disabled { opacity: 0.5; cursor: not-allowed; }
 .phoenix-send[data-variant='steer'] { background: var(--aurora-control-surface); border: 1px solid var(--aurora-accent-primary); color: var(--aurora-accent-strong); }
 

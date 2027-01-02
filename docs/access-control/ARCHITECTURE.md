@@ -1,11 +1,13 @@
 ---
 title: "Access Control Architecture"
 created: "2026-08-22"
-updated: "2026-12-23"
+updated: "2027-01-02"
 status: "design"
 ---
 
 # Access Control Architecture
+
+This page describes which parts of Labby decide who may do what, and how they work together. Most of it is a plan. The section on lock order describes code that exists.
 
 ## Current-code grounding
 
@@ -143,7 +145,7 @@ Gateway integration consumes an EffectiveWorkspace or a compiled workspace filte
 - filter tools/resources/prompts/skills;
 - preserve Loadout capability gates;
 - constrain Code Mode catalog/search;
-- re-authorize direct invocation; and
+- re-authorize direct calls; and
 - select only an opaque runtime-binding reference valid for the active Project.
 
 The current Loadout/route-scope model is therefore a natural enforcement adapter. EffectiveWorkspace narrows it; it never broadens it.
@@ -253,7 +255,7 @@ This filtered catalog feeds MCP list operations, Code Mode search, web command p
 
 ### Direct invocation
 
-Direct invocation repeats authorization using target identity and requested action. It may reuse a cached workspace only when the policy epoch and catalog generation are still current.
+A direct call repeats authorization using target identity and requested action. It may reuse a cached workspace only when the policy epoch and catalog generation are still current.
 
 This prevents a stale list result or manually constructed tool call from bypassing revocation.
 
@@ -328,7 +330,7 @@ Feature rollout should proceed in stages:
 1. domain and persistence with no enforcement;
 2. shadow resolution/explanation telemetry in local logs without secret/name leakage;
 3. principal-scoped catalog filtering behind an opt-in flag;
-4. direct-invocation enforcement;
+4. direct-call enforcement;
 5. Project runtime binding enforcement;
 6. Artifact distribution/personal-Labby transfer;
 7. default-on multi-user behavior only after migration/adversarial gates pass.

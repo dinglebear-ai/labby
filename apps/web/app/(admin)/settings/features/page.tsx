@@ -49,7 +49,7 @@ export default function FeaturesPage(): React.ReactElement {
       {settings ? (
         <SettingsScalarSection
           title="Features"
-          description="Turn gateway capabilities on or off. Each field explains what changes for users and whether a restart is required."
+          description="Turn parts of Labby on or off. Each one says what changes and whether Labby has to restart."
           section="features"
           state={settings}
           fields={fields}

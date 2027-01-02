@@ -179,7 +179,7 @@ test('installation and unbound project workspaces fail explicitly instead of rea
   ]) {
     authenticateWith(authority)
     for (const call of [() => listFiles(), () => getStats(), () => downloadFile('file-1'), () => uploadFile(new File(['x'], 'x.txt')), () => deleteFile('file-1')]) {
-      await assert.rejects(call(), (error: unknown) => error instanceof StashError && error.kind === STASH_WORKSPACE_UNSUPPORTED && error.status === 0 && /Switch to a Personal or Team workspace/.test(error.message))
+      await assert.rejects(call(), (error: unknown) => error instanceof StashError && error.kind === STASH_WORKSPACE_UNSUPPORTED && error.status === 0 && /Switch to your own space or to a team/.test(error.message))
     }
   }
   assert.equal(fetched, 0, 'no request may be sent for an unsupported workspace')

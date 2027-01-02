@@ -1,41 +1,51 @@
 # Brand Assets
 
-Rendered brand assets for `labby`, plus the source needed to regenerate them.
+Here are Labby's logo files, and what you need to draw them again.
 
 | File | What | Consumed by |
 |---|---|---|
-| `labby-banner.png` | 880x180 README header banner | root `README.md`, and Community Applications via `unraid/ca/labby.xml` |
-| `social-preview.png` (in `.github/`) | 1280x640 GitHub social preview card | uploaded by hand — see below |
+| `icon.svg` | The mark on its tile, the source for every other size | Unraid plugin and packaging metadata, which reference this stable path |
+| `icon-512.png` | The same at 512 pixels | the MCP registry entry, `server.json` |
+| `labby-banner.svg` | 880x180 README header banner, letters as outlines | source of the PNG |
+| `labby-banner.png` | The banner at 2x | root `README.md` and the npm package's README |
+| `social-preview.png` (in `.github/`) | 1280x640 GitHub social preview card | uploaded by hand, see below |
 | `social-preview.template.html` | Source for the card above | `render-social-preview.sh` |
 | `render-social-preview.sh` | Renders the card to `.github/social-preview.png` | run by hand |
 
-The 460x460 Community Applications avatar mark lives alongside these assets as
-`icon.svg`; the Unraid plugin and packaging metadata reference that stable path.
+The mark also lives in `apps/web/public/` and `apps/web/app/favicon.ico` (browser
+tabs and home screens), `apps/web/components/labby-icon.tsx` (the web UI) and
+`crates/labby/src/mcp/assets/icons/` (the icon MCP clients show).
 
 ## The mark
 
-These assets use the dinglebear-ai **4A Cell Matrix** mark system: a 3x3 dot
-field on a 64-unit box, cells at 14 / 32 / 50 on both axes. A lit cell is
-r=6.4 in cyan `#29b6f6`, a dim cell is r=3.4 in `#24536c`, and exactly one
-role cell per mark is r=6.4 in the product hue. Ground is `#07131c`.
+The mark is called **Crossing**: a white line and a blue line that meet around a
+pink dot. The lines carry things, and the dot is where you act.
 
-Labby's registered pattern is lit cells (col,row) `0,0 · 0,1 · 0,2 · 1,1 · 2,1`
-with the role cell at `2,1` in rose `#f9a8c4`. Wordmark is Manrope 800 at
-`-0.042em`, base ink `#e8f4fb` with a cyan `#29b6f6` suffix — `lab` + `by`.
+It is drawn on a 64-unit box. The lines are 10 wide with round ends, the dot has
+a radius of 7.5, and the tile's corners have a radius of 14.
 
-**Do not improvise new marks here.** The system of record — the pattern
-register for every repo, plus lockups, badges, mono variants, favicons, and
-avatars — is the Claude Design project *"Axon, Labby, Cortex Logo System"*
-(`brand/README.md`). Pull from there, and register any new pattern there
-first so two repos never collide on the same cell arrangement.
+| Part | Path or place | Color |
+|---|---|---|
+| Tile | full box | `#0f2a3d` |
+| White line | `M14 25v14a11 11 0 0 0 11 11h14` | `#eaf6fc` |
+| Blue line | `M25 14h14a11 11 0 0 1 11 11v14` | `#29b6f6` |
+| Dot | center 32, 32 | `#f9a8c4` |
 
-## Why these are PNGs and not SVGs
+At 24px and below, use the heavier drawing of `apps/web/public/icon.svg`. Its
+lines are 12 wide and its gaps fall on whole pixels at 16px.
 
-The lockups and badges set live Manrope 800 text with tuned letter-spacing.
-Manrope is not installed on the fleet, so an SVG with live text falls back to a
-generic sans and the metrics drift — wrong weight, wrong tracking, misaligned
-against the mark. Every asset here is rendered at 2x with the font embedded, so
-it carries no font dependency for any viewer.
+- Keep a quarter of the mark's width free on every side.
+- Don't turn, outline, recolor or shade it, and don't add a glow.
+- The colors stay the same in every theme. On a busy or colored ground, use the tile.
+- The wordmark is `labby` in Manrope 800 at `-0.042em`, in one ink. In text, write Labby.
+
+Labby no longer uses the 4A Cell Matrix marks that Axon and Cortex share.
+
+## Why the wordmark is outlined
+
+Manrope is not installed everywhere, and an SVG with live text falls back to a
+generic sans. The banner's letters are therefore outlines. The social preview
+has more text, so it is a PNG rendered with the font embedded.
 
 ## Regenerating the social preview
 
@@ -61,7 +71,7 @@ its `@font-face` block is the substitution point and must survive edits.
 The font is pinned to a `google/fonts` **commit SHA** and its SHA-256 is
 verified before use; a mismatch aborts without writing anything. This is not
 ceremony. `curl -fL` only rejects 4xx/5xx, so any 200 response that is not a
-font — an LFS pointer, a captive portal, a redirect to HTML — would otherwise
+font (an LFS pointer, a captive portal, a redirect to HTML) would otherwise
 be embedded and rendered in a fallback sans, producing a card that looks
 plausible, passes every check in the script, and gets committed and uploaded
 unnoticed. That is precisely the failure this whole PNG-not-SVG approach exists
@@ -75,15 +85,15 @@ identical bytes across environments. The recorded render used Chrome 151,
 not a currently enforced browser version. Review the image as well as its
 hash after browser, platform, or Pillow changes.
 
-## Uploading the social preview — this part is manual
+## Uploading the social preview: this part is manual
 
 **Committing `.github/social-preview.png` does not change what GitHub serves.**
 Nothing in CI reads that file. GitHub serves the social preview from an image
 uploaded through the web UI, and there is no API or workflow that can set it.
 
-After regenerating, upload it at **Settings → General → Social preview**, which
+After regenerating, upload it at **Settings**, **General**, **Social preview**, which
 requires repository admin. Until then, link unfurls keep showing whatever was
-uploaded last — potentially an image with long-outdated branding.
+uploaded last, possibly an image with long-outdated branding.
 
 The file is kept in the repository anyway so the current card is versioned,
 reviewable, and regenerable, rather than existing only inside GitHub's settings.

@@ -14,11 +14,11 @@ import type { GatewayLoadout, GatewayLoadoutInput } from '@/lib/types/gateway'
 import { getErrorMessage } from '@/lib/utils'
 
 export const LOADOUT_CAPABILITIES = [
-  ['expose_tools', 'Tools', 'Direct MCP tool discovery and invocation.', Wrench],
+  ['expose_tools', 'Tools', 'Find and use tools directly.', Wrench],
   ['expose_resources', 'Resources', 'MCP resources and templates. Required by Agent Skills.', FileText],
-  ['expose_prompts', 'Prompts', 'MCP prompt discovery and retrieval.', MessageSquare],
-  ['expose_skills', 'Skills', 'Agent Skills discovery, retrieval, and manifest-bound files.', BookOpen],
-  ['expose_code_mode', 'Code Mode', 'Curated gateway discovery and execution surface.', Code2],
+  ['expose_prompts', 'Prompts', 'Find and use the prompts of your servers.', MessageSquare],
+  ['expose_skills', 'Skills', 'Find and read skills and their files.', BookOpen],
+  ['expose_code_mode', 'Code Mode', 'Find and run the tools of your servers.', Code2],
 ] as const
 
 type CapabilityKey = (typeof LOADOUT_CAPABILITIES)[number][0]
@@ -91,26 +91,26 @@ export function LoadoutFormDialog({ open, loadout, gatewayOptions, gatewayOption
 
   return <Dialog open={open} onOpenChange={next => !saving && onOpenChange(next)}>
     <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-[760px]">
-      <DialogHeader><DialogTitle>{loadout ? 'Edit Loadout' : 'New Loadout'}</DialogTitle><DialogDescription>Curate a portable bundle for agents and harnesses. You can export it through APM, publish it in Labby, or optionally host it behind a Labby route.</DialogDescription></DialogHeader>
+      <DialogHeader><DialogTitle>{loadout ? 'Edit Loadout' : 'New Loadout'}</DialogTitle><DialogDescription>Put together a set for your agents. You can export it through APM, publish it in Labby, or give it its own address.</DialogDescription></DialogHeader>
       <div className="space-y-5 py-2">
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field><FieldLabel htmlFor="loadout-name">Name</FieldLabel><Input id="loadout-name" value={draft.name} onChange={e => setDraft(c => ({ ...c, name: e.target.value }))} placeholder="operations" /><FieldDescription>Portable identity used by APM, Labby, and optional route targets.</FieldDescription></Field>
-          <Field><FieldLabel htmlFor="loadout-description">Description</FieldLabel><Textarea id="loadout-description" rows={3} value={draft.description ?? ''} onChange={e => setDraft(c => ({ ...c, description: e.target.value || null }))} placeholder="Operations-focused projection" /></Field>
+          <Field><FieldLabel htmlFor="loadout-name">Name</FieldLabel><Input id="loadout-name" value={draft.name} onChange={e => setDraft(c => ({ ...c, name: e.target.value }))} placeholder="operations" /><FieldDescription>The name used in Labby, in exports and for its address.</FieldDescription></Field>
+          <Field><FieldLabel htmlFor="loadout-description">Description</FieldLabel><Textarea id="loadout-description" rows={3} value={draft.description ?? ''} onChange={e => setDraft(c => ({ ...c, description: e.target.value || null }))} placeholder="Tools for looking after servers" /></Field>
         </div>
         <div className="grid gap-4 lg:grid-cols-2">
           <div className="space-y-2">
-            <SelectionGroup title="MCP servers and tools" description="Bundle these servers; their allowed tools follow each server's exposure policy." options={gatewayOptions} selected={draft.upstreams} onChange={upstreams => setDraft(c => ({ ...c, upstreams }))} />
-            {gatewayOptionsLoading && <p className="text-sm text-aurora-text-muted">Loading gateway options…</p>}
+            <SelectionGroup title="MCP servers and tools" description="Put these servers in it. Only the tools that each server shares are included." options={gatewayOptions} selected={draft.upstreams} onChange={upstreams => setDraft(c => ({ ...c, upstreams }))} />
+            {gatewayOptionsLoading && <p className="text-sm text-aurora-text-muted">Loading choices…</p>}
             {gatewayOptionsError && <p className="text-sm text-destructive">{gatewayOptionsError}</p>}
           </div>
-          <SelectionGroup title="Lab plugins" description="Bundle built-in Labby service plugins with this portable Loadout." options={serviceOptions} selected={draft.services} onChange={services => setDraft(c => ({ ...c, services }))} />
+          <SelectionGroup title="Labby's own tools" description="Put tools that come with Labby in it." options={serviceOptions} selected={draft.services} onChange={services => setDraft(c => ({ ...c, services }))} />
         </div>
         <div className="grid gap-3 lg:grid-cols-2">{LOADOUT_CAPABILITIES.map(([key, label, description, Icon]) => <Field key={key} orientation="horizontal" className="rounded-lg border bg-aurora-control-surface/10 p-3"><Icon className="size-4 shrink-0 text-aurora-text-muted" /><FieldContent><FieldTitle>{label}</FieldTitle><FieldDescription>{description}</FieldDescription></FieldContent><Switch aria-label={label} checked={draft[key]} onCheckedChange={value => cap(key, value)} /></Field>)}</div>
-        {skillsNeedResources && <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">Agent Skills require Resources because skill files are read through MCP resources. Enable Resources or disable Skills.</div>}
-        {enabledCount === 0 && <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">Enable at least one capability category.</div>}
+        {skillsNeedResources && <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">Skills need Resources, because their files are read that way. Turn on Resources, or turn off Skills.</div>}
+        {enabledCount === 0 && <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">Turn on at least one kind of feature.</div>}
         {error && <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">{error}</div>}
       </div>
-      <DialogFooter><Button variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>Cancel</Button><Button disabled={!canSave} onClick={async () => { setSaving(true); setError(null); try { await onSave(loadout?.name ?? null, { name: draft.name.trim(), description: draft.description?.trim() || null, upstreams: uniq(draft.upstreams), services: uniq(draft.services), expose_tools: draft.expose_tools, expose_resources: draft.expose_resources, expose_prompts: draft.expose_prompts, expose_skills: draft.expose_skills, expose_code_mode: draft.expose_code_mode, ...heldItems(draft) }); onOpenChange(false) } catch (e) { setError(getErrorMessage(e, 'Failed to save Loadout')) } finally { setSaving(false) } }}>{saving && <Loader2 className="size-4 animate-spin" />}{loadout ? 'Save changes' : 'Create Loadout'}</Button></DialogFooter>
+      <DialogFooter><Button variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>Cancel</Button><Button disabled={!canSave} onClick={async () => { setSaving(true); setError(null); try { await onSave(loadout?.name ?? null, { name: draft.name.trim(), description: draft.description?.trim() || null, upstreams: uniq(draft.upstreams), services: uniq(draft.services), expose_tools: draft.expose_tools, expose_resources: draft.expose_resources, expose_prompts: draft.expose_prompts, expose_skills: draft.expose_skills, expose_code_mode: draft.expose_code_mode, ...heldItems(draft) }); onOpenChange(false) } catch (e) { setError(getErrorMessage(e, 'The Loadout could not be saved')) } finally { setSaving(false) } }}>{saving && <Loader2 className="size-4 animate-spin" />}{loadout ? 'Save changes' : 'Create Loadout'}</Button></DialogFooter>
     </DialogContent>
   </Dialog>
 }

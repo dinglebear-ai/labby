@@ -5,7 +5,8 @@ import { Maximize, Minimize } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 type Lane = 'telemetry' | 'insights'
-type Card = { id: string; content: ReactNode; wide?: boolean; rail?: boolean }
+/** `id` is saved in the browser with the layout, so it never changes. `label` is what people hear when it isn't the same. */
+type Card = { id: string; label?: string; content: ReactNode; wide?: boolean; rail?: boolean }
 export type OverviewLayout = { order: string[]; widths: Record<string, boolean>; lanes: Record<string, Lane> }
 type DropTarget = { id: string | null; lane: Lane; after: boolean }
 type Drag = { id: string; x: number; y: number }
@@ -318,7 +319,7 @@ export function ReorderableOverview({ cards }: { cards: Card[] }) {
               ref={node => { if (node) cardNodes.current.set(id, node); else cardNodes.current.delete(id) }}
               data-overview-card={id}
               tabIndex={0}
-              aria-label={`Reorder ${id}`}
+              aria-label={`Reorder ${card.label ?? id}`}
               onPointerDown={event => pointerDown(event, id)}
               onPointerMove={pointerMove}
               onPointerUp={pointerUp}

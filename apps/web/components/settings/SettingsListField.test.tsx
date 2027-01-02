@@ -100,7 +100,7 @@ test('a refused save keeps the lines as typed, and correcting them saves', async
     await page.type('\n\nnas.lan/, \n')
     await save()
     assert.equal(sent.length, 0)
-    assert.match(page.view.container.textContent ?? '', /Wildcards and URLs are not allowed/)
+    assert.match(page.view.container.textContent ?? '', /No \* and no whole web address/)
     assert.equal(page.area().value, 'labby.example.com\n\nnas.lan/, \n')
 
     await page.replace('labby.example.com\n\nnas.lan, \n')

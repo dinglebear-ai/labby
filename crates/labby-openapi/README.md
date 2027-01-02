@@ -1,5 +1,7 @@
 # labby-openapi
 
+This crate lets an agent call an ordinary web API that is described by an OpenAPI file, within the limits that you set.
+
 `labby-openapi` turns operator-selected JSON OpenAPI documents into allowlisted
 operations for Code Mode's `openapi` provider. It owns operation extraction,
 bounded spec loading, an immutable registry, and hardened outbound HTTP.
@@ -33,7 +35,7 @@ or `oauth_upstream` reference. There is no base URL inferred from `servers[]`.
 The spec location and operation base URL are separate authorities and each
 remote URL passes the owning HTTPS checks.
 
-The product's [`load_openapi_provider_config`](../labby/src/config.rs) validates
+The product's [`load_openapi_provider_config`](../labby-core/src/config.rs) validates
 unique/unambiguous labels, reserved namespaces, an explicit parseable base URL,
 exactly one spec source, and mutually exclusive static/OAuth auth. It resolves
 static credentials through the host's credential environment. Embedders that
@@ -55,7 +57,7 @@ no operations. IDs remain raw keys, including their case and punctuation.
 
 This is a focused dispatch extractor, not a complete OpenAPI/schema interpreter.
 It does not resolve `$ref`, interpret `servers[]`, derive complete request
-schemas, or execute a third-party OpenAPI client. YAML is not a supported input.
+schemas, or run a third-party OpenAPI client. YAML is not a supported input.
 Parameters follow the gateway's flat-object dispatch convention described below,
 rather than OpenAPI's full serialization and security-scheme vocabulary.
 
@@ -79,7 +81,7 @@ For an executable dispatch, construct `OpenApiProviderConfig`, call
 `OpenApiRegistry::load(config, per_spec_timeout).await`, report `warnings()`, and
 build the fallible `http::build_dispatch_client()`. Reuse that registry/client
 pair with `dispatch_openapi_call(&registry, &client, label, operation_id, params)`.
-The public dispatch key exposed by Code Mode is
+The public dispatch key offered by Code Mode is
 `openapi::<label>.<operationId>`; Rust dispatch receives label and ID separately.
 README code fences are explanatory and are not Rustdoc doctests.
 
@@ -231,7 +233,7 @@ just to enable the form.
 
 In Add Server, select OpenAPI and enter the name, an existing absolute
 gateway-host JSON spec path under that directory, the public HTTPS API base
-URL, and the exact operation IDs to expose. Writes are off unless explicitly
+URL, and the exact operation IDs to offer. Writes are off unless explicitly
 enabled. Select **Add server** to validate the form and register the server
 as an ordinary stdio upstream. Labby tests the connection after the server is
 saved. Stopping that check does not remove the server; you can test it again

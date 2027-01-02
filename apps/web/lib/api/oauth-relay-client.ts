@@ -62,7 +62,7 @@ function call<T>(action: string, params: object = {}, signal?: AbortSignal): Pro
     action,
     params,
     signal,
-    serviceLabel: 'OAuth relay',
+    serviceLabel: 'Sign-in helper',
     url: oauthRelayActionUrl(),
     createError: (message, status, code, param) => new OauthRelayApiError(message, status, code, param),
   })

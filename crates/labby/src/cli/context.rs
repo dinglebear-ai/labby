@@ -20,27 +20,27 @@ pub struct ContextArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum ContextCommand {
-    /// List saved destinations without connecting to them.
+    /// List saved addresses without connecting to them.
     List,
-    /// Read one context, or the selected context when NAME is omitted.
+    /// Show one saved address, or the one in use when NAME is left out.
     Get { name: Option<String> },
-    /// Save a non-secret destination. Requires --server URL. Does not authenticate.
+    /// Save an address. Needs --server URL. This does not sign you in.
     Add {
         name: String,
         #[arg(long = "use")]
         select: bool,
     },
-    /// Patch the supplied --server or --team-id; leave omitted fields unchanged.
+    /// Change only --server or --team-id, whichever you give.
     Set {
         name: String,
         #[arg(long, conflicts_with = "team_id")]
         clear_team: bool,
     },
-    /// Select an existing context for subsequent daemon-backed commands.
+    /// Use a saved address for the next commands.
     Use { name: String },
-    /// Remove an inactive context, without revoking any credentials.
+    /// Remove an address you are not using. You stay signed in.
     Remove { name: String },
-    /// Clear the convenience selection without deleting saved contexts.
+    /// Stop using a saved address, but keep the list.
     Clear,
 }
 
@@ -56,7 +56,7 @@ pub fn prepare(cli: &mut super::Cli, config: &mut LabConfig) -> anyhow::Result<(
     }
     if !supports_target(&cli.command) {
         if cli.server.is_some() || cli.context.is_some() {
-            return Err(preferences::invalid("This command operates on the local installation and does not accept --server or --context. No remote or local operation was dispatched.").into());
+            return Err(preferences::invalid("This command works on this machine only, so it does not take --server or --context. Nothing was done.").into());
         }
         return Ok(());
     }
@@ -224,7 +224,10 @@ pub async fn run(
         ContextCommand::Add { .. } | ContextCommand::Set { .. }
     ) && (server.is_some() || team_id.is_some())
     {
-        return Err(preferences::invalid("Only context add and context set accept --server or --team-id values. Context reads never retarget or change authority.").into());
+        return Err(preferences::invalid(
+            "Only context add and context set take --server or --team-id.",
+        )
+        .into());
     }
     let change = match args.command {
         ContextCommand::List => {

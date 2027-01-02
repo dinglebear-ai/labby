@@ -47,7 +47,7 @@ test('gateway filters keep facets behind the search bar filter toggle', () => {
   assert.match(markup, /aria-label="Open filters"/)
   assert.match(markup, /aria-label="Toggle filters"/)
   assert.match(markup, /aria-pressed="true"/)
-  assert.match(markup, /Configured/)
+  assert.match(markup, /Added/)
   assert.doesNotMatch(markup, /role="combobox"/)
 })
 
@@ -69,7 +69,7 @@ test('tools filters render exposure segmented control and gateway facets', () =>
     />,
   )
 
-  assert.match(markup, /Exposed only/)
+  assert.match(markup, /Shared only/)
   assert.match(markup, /Lab Core/)
   assert.match(markup, /data-mobile-search="tools"/)
   assert.match(markup, /aria-label="Open filters"/)

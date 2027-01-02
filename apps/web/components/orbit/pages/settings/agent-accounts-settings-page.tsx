@@ -51,7 +51,7 @@ interface AccountDraft { provider: AgentProvider; label: string; byHand: boolean
 
 function loadFailure(reason: unknown, device?: string): string {
   return reason instanceof AgentAccountsApiError && reason.status === 404
-    ? `${device ?? 'This gateway'} does not run agent sessions, so it keeps no agent accounts.`
+    ? `${device ?? 'This Labby'} does not run agent sessions, so it keeps no agent accounts.`
     : getErrorMessage(reason, 'Could not load your agent accounts.')
 }
 
@@ -72,7 +72,7 @@ export function AgentAccountsSettingsPage(): React.ReactElement {
 
 /** The caller's logins on this gateway, or on one of the caller's devices. */
 export function AgentAccounts({ device }: { device?: string }): React.ReactElement {
-  const host = device ?? 'the gateway’s host'
+  const host = device ?? 'the machine that runs Labby'
   const [accounts, setAccounts] = useState<AgentAccount[]>()
   const [loadError, setLoadError] = useState<string>()
   const draftKey = `settings:agent-account:${device ?? ''}`
@@ -393,7 +393,7 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
             <SettingsRow label="Sign-in" description="With ChatGPT you sign in once: Labby keeps the login and every machine you share the account with can use it. Codex’s own sign-in stays on one machine, so each needs its own." />
           ) : null}
           {onMachine ? (
-            <SettingsRow label="Sign-in" description={`Sessions use the ${PROVIDER_NAMES[provider]} login and folder ${device ?? 'the gateway’s machine'} already has. The machine’s owner has to allow you first.`} />
+            <SettingsRow label="Sign-in" description={`Sessions use the ${PROVIDER_NAMES[provider]} login and folder ${device ?? 'Labby’s machine'} already has. The machine’s owner has to allow you first.`} />
           ) : !byHand ? null : provider === 'claude' ? (
             <SettingsRow
               layout="stacked"
@@ -409,7 +409,7 @@ export function AgentAccounts({ device }: { device?: string }): React.ReactEleme
             control={
               <>
                 <OrbitButton tone="ghost" disabled={adding} onClick={() => { setByHand(!byHand && !onMachine); setOnMachine(false); setHasToken(false); setAddError(undefined) }}>
-                  {byHand || onMachine ? 'Sign in instead' : provider === 'claude' ? 'Paste a token instead' : 'Sign in on the host instead'}
+                  {byHand || onMachine ? 'Sign in instead' : provider === 'claude' ? 'Paste a token instead' : 'Sign in on the machine instead'}
                 </OrbitButton>
                 {onMachine ? null : (
                   <OrbitButton tone="ghost" disabled={adding} onClick={() => { setOnMachine(true); setByHand(false); setHasToken(false); setAddError(undefined) }}>

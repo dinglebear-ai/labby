@@ -1,11 +1,13 @@
 ---
 title: "Access Control, Workspaces, and Artifact Distribution"
 created: "2026-08-22"
-updated: "2026-12-23"
+updated: "2027-01-02"
 status: "mixed-current-and-design"
 ---
 
 # Access Control, Workspaces, and Artifact Distribution
+
+This folder describes how Labby decides who may see and use what when several people share it. If you only want to use these features, read [Who can do what](../services/ACCESS.md) instead.
 
 > **Implementation boundary.** This packet mixes the original design with parts
 > that are now implemented. Implemented today: the access store at schema v9
@@ -69,7 +71,7 @@ The access-control system MUST NOT grow department/user ACL fields directly into
 
 1. **Default deny.** No membership or grant means no domain access.
 2. **One shared authorization layer.** CLI, HTTP/API, MCP, Code Mode, and web UI consume the same resolver result and do not reimplement policy.
-3. **Authorization-aware discovery.** Unauthorized tools, resources, prompts, skills, Loadouts, and Artifacts are omitted from catalog/list/search surfaces whenever possible. Direct invocation is still re-authorized.
+3. **Authorization-aware discovery.** Unauthorized tools, resources, prompts, skills, Loadouts, and Artifacts are omitted from catalog/list/search surfaces whenever possible. Direct calls are still re-authorized.
 4. **Shared immutable assets, scoped assignments.** Projects and groups do not need private copies of every Artifact. They hold assignments/policy over shared immutable Artifact revisions or runtime capability references.
 5. **Groups model organizational structure.** Department, team, squad, business unit, and similar labels are group kinds, not separate authorization engines.
 6. **Projects remain first-class.** Projects carry active workspace, Loadout, runtime binding, secret, session, and audit significance and are not merely another group label.
@@ -77,7 +79,7 @@ The access-control system MUST NOT grow department/user ACL fields directly into
 8. **Use, copy, fork, and reshare are distinct rights.** Visibility or use permission never implies permission to move Artifact bytes elsewhere.
 9. **License and publisher policy cap distribution.** An access grant cannot override Artifact redistribution/license restrictions.
 10. **Revocation is enforced at runtime.** Catalog caches, sessions, managed mirrors, and runtime bindings must respond to membership/policy revocation.
-11. **Explainability is first-class.** Policy evaluation records bounded reason/evidence chains for administrators and audit without exposing names of hidden assets to unauthorized callers.
+11. **Explainability is first-class.** Policy evaluation records bounded reason/evidence chains for administrators and audit without revealing names of hidden assets to unauthorized callers.
 12. **No generic explicit deny algebra in v1.** V1 uses default deny, positive grants, inheritance boundaries, and narrowly scoped inherited-assignment masking. It does not reproduce an AWS-style allow/deny policy language.
 
 ## Primary domain vocabulary

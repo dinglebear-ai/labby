@@ -66,7 +66,7 @@ const pendingSessionBody = {
   authenticated: true,
   authority_state: 'transport',
   authority: null,
-  remediation: 'Complete owner bootstrap to enable multi-user authority.',
+  remediation: 'Finish setup to enable multi-user authority.',
   user: { sub: 'owner-subject', email: 'owner@example.com' },
   owner: null,
   organization_id: null,
@@ -132,12 +132,12 @@ test('bootstrapOwner rejects an unexpected success body', async () => {
   pendingOwnerSession()
   globalThis.fetch = (async () => new Response(JSON.stringify({ status: 'mystery' }), { status: 200 })) as FetchMock
 
-  await assert.rejects(bootstrapOwner({ organizationName: 'Local', projectName: 'Default' }), /unexpected response/)
+  await assert.rejects(bootstrapOwner({ organizationName: 'Local', projectName: 'Default' }), /an answer it does not know/)
 })
 
 test('describeOwnerBootstrapError maps server kinds to recovery guidance', () => {
   assert.match(describeOwnerBootstrapError(new OwnerBootstrapError(409, 'x', 'conflict')), /names from the original setup/)
-  assert.match(describeOwnerBootstrapError(new OwnerBootstrapError(403, 'x', 'forbidden')), /configured Labby admin account/)
+  assert.match(describeOwnerBootstrapError(new OwnerBootstrapError(403, 'x', 'forbidden')), /Labby’s admin account/)
   assert.match(describeOwnerBootstrapError(new OwnerBootstrapError(422, 'x', 'validation_failed')), /128 characters/)
   assert.equal(describeOwnerBootstrapError(new OwnerBootstrapError(500, 'store unavailable', 'internal_error')), 'store unavailable')
   assert.match(describeOwnerBootstrapError(new TypeError('fetch failed')), /could not reach the server/)
@@ -175,5 +175,5 @@ test('bootstrapOwner stops after its retry budget and explains an edge failure',
   })
   assert.ok(caught instanceof OwnerBootstrapError && caught.status === 522)
   assert.equal(posts, 3)
-  assert.match(describeOwnerBootstrapError(caught), /could not reach the server \(HTTP 522\).*repeating owner bootstrap is safe/)
+  assert.match(describeOwnerBootstrapError(caught), /could not reach the server \(HTTP 522\).*Doing it twice does no harm/)
 })

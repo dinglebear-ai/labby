@@ -2,8 +2,8 @@
 name: homelab-ssh-targets
 title: "Homelab SSH Targets"
 created: "2026-09-16"
-updated: "2026-09-16"
-description: Discover concrete SSH aliases, effective key-auth configuration, reachability, and remote host capabilities through the macpoo Claude MCP control plane
+updated: "2027-01-02"
+description: Find the homelab machines you can reach with an SSH key, through the Claude server on macpoo
 tags: [homelab, ssh, discovery, readonly]
 tools:
   - claude-macpoo::Bash
@@ -33,22 +33,18 @@ inputs:
 
 # Homelab SSH Targets
 
-Reusable read-only discovery primitive for homelab snippets. It uses the declared `claude-macpoo` control plane, parses concrete SSH aliases, expands non-glob includes, checks effective key-auth configuration with `ssh -G`, and probes reachable hosts using public-key-only authentication. Independent target checks fan out concurrently.
+This snippet finds the machines in your homelab that you can reach with SSH and a key. Other homelab snippets use it as their first step. It only reads and changes nothing.
 
-`include_glob_skipped` warnings are explicit because wildcard Include expansion is intentionally left to a future filesystem-aware parser rather than guessed.
+It runs on the `claude-macpoo` server. There it reads the names in your SSH settings, asks `ssh -G` which settings apply to each name, and then tries to connect with keys only. All machines are tried at the same time.
 
-This is a simplified alias enumerator, not a complete OpenSSH configuration
-parser. It splits directives on whitespace, resolves relative includes beside
-the containing file, and reads at most 16 config files. `ssh -G` supplies the
-effective configuration for each enumerated alias; discovery can still omit
-aliases that the parser did not find. `key_auth_configured` means identity paths
-or an agent were configured, not that keys were read or authentication worked.
-Use `key_auth_working` for the actual probe result. `partial` reports parser
-warnings; inspect `ssh_unreachable` and each target's failure separately.
+Good to know:
 
-The fixed `claude-macpoo` controller and its SSH configuration are deployment
-inputs. Per-command timeouts do not extend the outer Code Mode deadline, and
-`codemode.batch` starts all supplied jobs rather than limiting concurrency.
+- It doesn't understand every SSH setting. It splits lines at spaces, looks for included files next to the file that names them, and reads at most 16 files. So it can miss a name.
+- It doesn't follow an `Include` with a wildcard. You see an `include_glob_skipped` warning instead.
+- `key_auth_configured` means that a key file or an agent is set, not that the key works. `key_auth_working` tells you whether it did.
+- `partial` tells you about problems with reading the settings. Look at `ssh_unreachable` and the error of each machine as well.
+- The name `claude-macpoo` and its SSH settings belong to this one homelab. Change them for yours.
+- The time limit for each command doesn't make the whole Code Mode run longer, and `codemode.batch` starts all jobs at once.
 
 ```js
 async (o = {}) => {

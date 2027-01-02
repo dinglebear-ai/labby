@@ -20,7 +20,7 @@ use crate::dispatch::error::ToolError;
 
 fn input_error(message: String) -> ToolError {
     ToolError::InvalidParam {
-        message: format!("{message} No gateway action was dispatched."),
+        message: format!("{message} Nothing was done."),
         param: "env".to_string(),
     }
 }

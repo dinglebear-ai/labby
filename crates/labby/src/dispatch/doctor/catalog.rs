@@ -77,7 +77,7 @@ pub const ACTIONS: &[ActionSpec] = &[
             ParamSpec::required(
                 "route",
                 "string",
-                "Protected MCP public route path, e.g. /telemetry",
+                "Path of a public MCP address, such as /telemetry",
             ),
             ParamSpec {
                 name: "backend_url",

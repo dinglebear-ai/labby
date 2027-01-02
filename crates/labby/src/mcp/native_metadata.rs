@@ -13,17 +13,21 @@ pub(crate) const LABBY_DESCRIPTION: &str = "Discover and run MCP tools, use skil
 /// Labby's source repository, shared by `serverInfo` and its Server Card.
 pub(crate) const LABBY_REPOSITORY_URL: &str = "https://github.com/dinglebear-ai/labby";
 
-pub(crate) fn server_icon() -> Icon {
-    static ICON: LazyLock<Icon> = LazyLock::new(|| {
-        let bytes = include_bytes!("../../../../apps/web/public/icon-dark-32x32.png");
-        Icon::new(format!(
-            "data:image/png;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(bytes)
-        ))
-        .with_mime_type("image/png")
-        .with_sizes(vec!["32x32".to_owned()])
+/// Labby's own mark. The PNG comes first, since every client has to support PNG,
+/// then the SVG, which stays sharp at any size.
+pub(crate) fn server_icons() -> Vec<Icon> {
+    static ICONS: LazyLock<Vec<Icon>> = LazyLock::new(|| {
+        vec![
+            tile(include_bytes!("assets/icons/labby.png")),
+            Icon::new(data_url(
+                "image/svg+xml",
+                include_bytes!("assets/icons/labby.svg"),
+            ))
+            .with_mime_type("image/svg+xml")
+            .with_sizes(vec!["any".to_owned()]),
+        ]
     });
-    ICON.clone()
+    ICONS.clone()
 }
 
 fn title(name: &str) -> String {
@@ -113,12 +117,16 @@ pub(crate) fn tool_icon(name: &str) -> Icon {
 }
 
 fn tile(png: &[u8]) -> Icon {
-    Icon::new(format!(
-        "data:image/png;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(png)
-    ))
-    .with_mime_type("image/png")
-    .with_sizes(vec!["64x64".to_owned()])
+    Icon::new(data_url("image/png", png))
+        .with_mime_type("image/png")
+        .with_sizes(vec!["64x64".to_owned()])
+}
+
+fn data_url(mime: &str, bytes: &[u8]) -> String {
+    format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
 }
 
 /// Add native display metadata without replacing an authored title or icon.

@@ -18,7 +18,7 @@ const WINDOW_MS: Record<MetricsWindow, number> = {
 
 const OUTCOME_SERIES = [
   { key: 'succeeded', label: 'Succeeded', color: 'var(--aurora-accent-primary)' },
-  { key: 'upstreamError', label: 'Upstream Error', color: 'var(--aurora-error)' },
+  { key: 'upstreamError', label: 'Server error', color: 'var(--aurora-error)' },
   { key: 'timedOut', label: 'Timed Out', color: 'var(--aurora-warn)' },
   { key: 'responseTooLarge', label: 'Response Too Large', color: 'var(--aurora-accent-pink-deep)' },
   { key: 'connectionFailed', label: 'Connection Failed', color: 'var(--aurora-text-muted)' },

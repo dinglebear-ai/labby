@@ -1,10 +1,12 @@
 ---
 title: "MCP 2026-07-28 Conformance"
 created: "2026-07-30"
-updated: "2027-01-01"
+updated: "2027-01-02"
 ---
 
 # MCP 2026-07-28 Conformance
+
+This page shows how well Labby follows the MCP specification, and how that is tested.
 
 Labby targets the `2026-07-28` MCP protocol through the immutable rmcp Git
 revision recorded in `Cargo.toml` and `Cargo.lock`.
@@ -22,7 +24,7 @@ Labby has simultaneous protocol roles, and the evidence keeps them distinct:
   servers;
 - over stdio, downstream credentials come from the local environment or the
   already configured gateway runtime. Stdio is not itself an HTTP OAuth
-  transport, although `labby mcp` may initiate OAuth for an HTTP upstream and
+  transport, although `labby mcp` may start OAuth for an HTTP upstream and
   receive its callback on a process-local loopback listener.
 
 An assertion about one role is not accepted as evidence for another role.
@@ -83,14 +85,14 @@ production provider; the driver contains no duplicate verification logic.
 
 Skills server checks use Labby's populated embedded catalog. A wholly skipped
 listing, manifest, or directory scenario fails the native evidence gate. The
-native fixture must execute all six directory assertions and both manifest
+native fixture must run all six directory assertions and both manifest
 metadata assertions successfully. Native Skills manifests appear in
 `resources/list` with their authored names and descriptions; listing does not
 cold-discover Skills-only upstreams. Resource cursors recheck the current caller,
 Team, project, route, and visible manifest URI set before replaying a snapshot.
 
 Directory support is conditional: modern discovery advertises it only when
-Skills and Resources are exposed and no enabled, route-visible upstream proxies
+Skills and Resources are offered and no enabled, route-visible upstream proxies
 Skills. Each request rechecks that guarantee. Native directory pages use the
 captured authorized manifest, with bounded direct children and cursors bound to
 visibility and manifest contents. Proxied Skills remain listed and readable;
@@ -122,7 +124,7 @@ first page.
 |---|---|
 | Discovery | Root negotiates `2026-07-28` and identifies itself as Labby |
 | Tools | 75 late-page tools plus an MRTR tool survive both gateways |
-| Tool calls | A late-page tool executes through root and middle with its arguments intact |
+| Tool calls | A late-page tool runs through root and middle with its arguments intact |
 | MRTR | `input_required` remains first-class through both gateways |
 | Tasks | Create, get, update, and cancel route through both gateways; gateway IDs remain stable and task-status notifications are translated and delivered before an overtaking response can tear the request down |
 | Progress | Progress tokens and messages survive both gateway hops in upstream wire order; the driver observes order at the raw client transport rather than concurrent callback completion order |
@@ -131,12 +133,12 @@ first page.
 | Resources | 70 resources aggregate; nested gateway URIs remain routable on read |
 | Resource templates | 70 templates aggregate without flattening nested gateway namespaces |
 | Completion | Completion against a nested resource template reaches the leaf |
-| Subscriptions | Tool, prompt, and resource list changes plus an exact resource update cross both gateways; re-listing exposes the dynamically added catalog entries |
+| Subscriptions | Tool, prompt, and resource list changes plus an exact resource update cross both gateways; listing again shows the dynamically added catalog entries |
 | Provenance | Labby stamps the responding server while preserving leaf identity and custom metadata |
 
 The driver discovered and now guards a critical namespace rule: an upstream
 resource URI is opaque. If middle returns
-`lab://upstream/leaf/fixture://resource/069`, root exposes
+`lab://upstream/leaf/fixture://resource/069`, root shows
 `lab://upstream/middle/lab://upstream/leaf/fixture://resource/069`. Each
 hop removes only its own outer prefix. Flattening the inner prefix makes the URI
 unroutable.
@@ -239,7 +241,7 @@ synchronous gateway work can continue, but task creation has no in-memory fallba
 **Reconnect boundary for issue #771:** authenticated task peers are reacquired
 from current trusted upstream configuration after pool replacement or process
 restart. Recovery sends the original native task ID; it never replays task
-creation. Each invocation supplies its current client capabilities, cancellation,
+creation. Each call supplies its current client capabilities, cancellation,
 and deadline budget. Durable owner/route/configuration checks fence submission
 and response publication. Credential revocation and configuration replacement
 delete affected mappings, including routes with no live companion; same-owner
@@ -358,7 +360,7 @@ directions, in `labby-auth`'s `dpop.rs` and `upstream/dpop.rs`, so the SDK clien
 keeps failing `auth/dpop` and `auth/dpop-nonce`. There they
 test the SDK; `scripts/ci/mcp_dpop_conformance.py` runs them against Labby. See
 [DPoP conformance](#dpop-conformance).
-Labby exposes workload grants through its existing unattended, caller-scoped
+Labby offers workload grants through its existing unattended, caller-scoped
 credential lifecycle. Labby's gateway OAuth client is a bearer client unless the experimental DPoP
 setting is on. These outbound
 fixtures do not qualify Labby's inbound authorization server.
@@ -442,7 +444,7 @@ fails on digest-only drift. Pull requests and main pushes skip that fetch, becau
 upstream edit to the guide is not caused by the change under review; they still
 run the requirement-specific OpenAI auth suites. `--source-file <captured-guide>`
 applies the same checks offline to reviewed bytes; it does not establish that the
-live guide is unchanged or execute the requirement-specific auth suites.
+live guide is unchanged or run the requirement-specific auth suites.
 
 The independently generated
 [`tools/verification/conformance/mcp-auth-normative.json`](../../tools/verification/conformance/mcp-auth-normative.json)
@@ -459,7 +461,7 @@ product-boundary exclusions. Client Registration rows 004–007 describe an MCP
 OAuth client that elects CIMD and hosts its own HTTPS client metadata; Labby is
 the authorization/resource server validating inbound CIMD, not such a client.
 `scripts/ci/mcp_auth_normative_conformance.py` resolves every stable row ID to
-one or more invoked focused assertions. Direct rows name exact behavioral tests.
+one or more called focused assertions. Direct rows name exact behavioral tests.
 Broad summary clauses instead use `subordinate_row_ids`: an explicit, acyclic
 aggregate-evidence graph whose leaves are direct tests or justified
 not-applicable role branches. Aggregate rows may not also claim direct tests,
@@ -484,7 +486,7 @@ the repository auth gates, and the backup/restore drill documented above. In a
 staged instance, verify unauthenticated discovery, a `lab:read` challenge and
 catalog read, execution step-up, refresh, revocation, and a denied destructive
 call from a client without elicitation. Use the Code Mode Inspector only as an
-operator observability aid: it may confirm the authenticated subject's visible
+admin observability aid: it may confirm the authenticated subject's visible
 catalog and structured failures, but it is not a substitute for the executable
 wire assertions and must never display bearer tokens, OAuth codes, or provider
 credentials.
@@ -535,7 +537,7 @@ it fails. The current entries fall into six groups:
 | Labby's own event types | The scenarios grade the first type offering a mode, `labby.notification.created`, which the fixture's controls cannot drive |
 | Gateway naming | Labby lists upstream types as `{upstream}/{name}`, while the fixture's controls speak the upstream's own names |
 | Missing `Mcp-Name` | Labby accepts a missing header on its own `events/*` requests on purpose, because current rmcp clients omit it |
-| Webhooks | Labby delivers only to `https` endpoints on public addresses, and the runner's receiver is loopback `http`, so no webhook delivery check is graded here; webhook delivery is covered only by Labby's own tests |
+| Webhooks | Labby delivers only to `https` URLs on public addresses, and the runner's receiver is loopback `http`, so no webhook delivery check is graded here; webhook delivery is covered only by Labby's own tests |
 | Silent upstream changes | The fixture adds an event type without declaring `listChanged`, so Labby, which relays an upstream's own list changes, never hears of it |
 | File Uploads | The pinned runner reads upload requests only in the older `upload_required` shape, while Labby answers in the current draft's `input_required` shape |
 

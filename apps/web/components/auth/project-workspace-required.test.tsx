@@ -16,7 +16,7 @@ test.afterEach(() => {
   __setBrowserSessionStateForTests({ status: 'unauthenticated' })
 })
 
-const DESCRIPTION = 'The Library is project-scoped. Select an eligible project workspace to continue.'
+const DESCRIPTION = 'The Library belongs to a project. Choose a project to go on.'
 const authenticated = (overrides: Partial<Extract<BrowserSessionState, { status: 'authenticated' }>> = {}): BrowserSessionState => ({ status: 'authenticated', user: { sub: 'operator' }, expiresAt: Date.now() + 60_000, csrfToken: 'csrf', ...overrides })
 const authority = (projects: AuthorityProject[]): AuthoritySnapshot => ({
   schemaVersion: 1,
@@ -49,7 +49,7 @@ test('the states AuthBootstrap owns render nothing', async () => {
   const sessions: BrowserSessionState[] = [
     { status: 'loading' },
     { status: 'unauthenticated' },
-    { status: 'auth_error', message: 'Unable to reach the authentication service. Try again.' },
+    { status: 'auth_error', message: 'The sign-in page could not be reached. Try again.' },
   ]
   for (const session of sessions) {
     const view = await renderGate(session)
@@ -63,7 +63,7 @@ test('mock data mode explains that no project can be projected', async () => {
   const view = await renderGate({ status: 'loading' })
   try {
     assert.match(view.container.textContent ?? '', /Project required/)
-    assert.match(view.container.textContent ?? '', /Mock data mode does not project an authenticated project/)
+    assert.match(view.container.textContent ?? '', /This is a demo, so there is no project to open/)
     assert.ok(view.container.querySelector('button') === null)
   } finally {
     await view.unmount()
@@ -76,9 +76,9 @@ test('a session without an authority projection asks for a new sign-in instead o
   const view = await renderGate(authenticated())
   try {
     assert.match(view.container.textContent ?? '', /Project required/)
-    assert.match(view.container.textContent ?? '', /no workspace authority projection/)
+    assert.match(view.container.textContent ?? '', /does not say which projects you can use/)
     assert.match(view.container.textContent ?? '', /Sign in again/)
-    assert.doesNotMatch(view.container.textContent ?? '', /No eligible project/)
+    assert.doesNotMatch(view.container.textContent ?? '', /You have no project to open/)
     assert.ok(view.container.querySelector('button') === null)
   } finally { await view.unmount() }
 })
@@ -98,7 +98,7 @@ test('the chooser offers only the server-projected projects and binds the chosen
 test('a session with no eligible project names the remedy', async () => {
   const view = await renderGate(authenticated({ authority: authority([]) }))
   try {
-    assert.match(view.container.textContent ?? '', /No eligible project is available for this session/)
+    assert.match(view.container.textContent ?? '', /You have no project to open here/)
     assert.match(view.container.textContent ?? '', /reload the page/)
     assert.ok(view.container.querySelector('button') === null)
   } finally { await view.unmount() }
@@ -113,7 +113,7 @@ test('a selection the current authority cannot satisfy reports through a toast i
     const choose = [...view.container.querySelectorAll('button')].find(button => button.textContent === 'Project One')
     assert.ok(choose)
     await act(async () => choose.click())
-    await waitFor(() => assert.match(document.body.textContent ?? '', /Authority is unavailable/))
+    await waitFor(() => assert.match(document.body.textContent ?? '', /Labby does not know what you may do/))
     assert.equal(getSessionProjectId(), undefined, 'a rejected selection binds nothing')
   } finally { await view.unmount() }
 })

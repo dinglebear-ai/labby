@@ -153,7 +153,7 @@
 }
 
 [data-settings-page] .hs-switch[aria-checked='true'] { background: var(--aurora-accent-primary); border-color: var(--aurora-accent-primary); }
-[data-settings-page] .hs-switch[aria-checked='true']::after { transform: translateX(16px); background: var(--primary-foreground); }
+[data-settings-page] .hs-switch[aria-checked='true']::after { transform: translateX(16px); background: var(--sidebar-primary-foreground); }
 [data-settings-page] .hs-switch[aria-readonly='true'] { cursor: default; }
 [data-settings-page] .hs-switch:disabled { opacity: 0.5; cursor: not-allowed; }
 [data-settings-page] .hs-switch:focus-visible { outline: 2px solid var(--aurora-accent-primary); outline-offset: 3px; }
@@ -175,3 +175,39 @@
 
 /* Link-styled actions use the kit's button. */
 :is([data-overview-page], [data-settings-page]) a.orbit-btn { text-decoration: none; }
+
+/* ── Home › the map on a phone ─────────────────────────────────────────────
+   One line from the apps through Labby to the servers (gateway-route.tsx). */
+[data-route-map] { --route: var(--aurora-accent-primary); --rail: 20px; display: flex; flex-direction: column; min-width: 0; padding: 14px; border: 1px solid var(--aurora-border-default); border-radius: var(--radius-2); background: var(--aurora-panel-medium); }
+[data-route-map] :is(ul, ol) { margin: 0; padding: 0; list-style: none; }
+[data-route-map] .orbit-route-clients { display: flex; flex-wrap: wrap; gap: 6px; }
+[data-route-map] .orbit-route-clients li { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; max-width: 100%; padding: 2px 10px 2px 5px; border: 1px solid var(--aurora-border-default); border-radius: var(--radius-pill); color: var(--aurora-text-primary); font: 500 13px/1.3 var(--font-sans); overflow-wrap: anywhere; }
+[data-route-map] .orbit-route-clients .orbit-route-dot { margin-left: 5px; }
+[data-route-map] .orbit-route-core { position: relative; display: flex; align-items: center; gap: 12px; }
+[data-route-map] .orbit-route-core[data-linked] { padding-top: 22px; }
+[data-route-map] .orbit-route-core[data-linked]::before { content: ''; position: absolute; left: calc(var(--rail) - 1px); top: 4px; height: 16px; width: 2px; border-radius: 1px; background: var(--route); }
+[data-route-map] .orbit-route-core svg { flex: none; }
+[data-route-map] .orbit-route-core > span { display: grid; gap: 2px; min-width: 0; }
+[data-route-map] b { font-weight: 600; color: var(--aurora-text-primary); overflow-wrap: anywhere; }
+[data-route-map] .orbit-route-core b { font-size: 15px; line-height: 1.3; }
+[data-route-map] small { font: 400 13px/1.35 var(--font-sans); font-variant-numeric: tabular-nums; color: var(--aurora-text-muted); }
+[data-route-map] .orbit-route-servers { padding-top: 4px; }
+[data-route-map] .orbit-route-servers li { position: relative; padding-left: calc(var(--rail) + 22px); }
+/* The line down to the next server, and the bend into this one. */
+[data-route-map] .orbit-route-servers li:not(:last-child)::before { content: ''; position: absolute; left: calc(var(--rail) - 1px); top: -4px; bottom: 0; width: 2px; background: var(--aurora-border-strong); }
+[data-route-map] .orbit-route-servers li::after { content: ''; position: absolute; left: calc(var(--rail) - 1px); top: -4px; width: 18px; height: 26px; border: solid var(--aurora-border-strong); border-width: 0 0 2px 2px; border-bottom-left-radius: 10px; }
+[data-route-map] .orbit-route-servers li:is([data-tone='off'], [data-tone='out'])::after { border-bottom-style: dashed; }
+[data-route-map] .orbit-route-server { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: 10px; min-height: 44px; padding: 4px 6px 4px 2px; border-radius: var(--radius-1); font: 500 14px/1.35 var(--font-sans); color: inherit; text-decoration: none; }
+[data-route-map] .orbit-route-server .orbit-route-dot { grid-row: 1 / 3; }
+[data-route-map] .orbit-route-server small { grid-column: 2; grid-row: 2; }
+[data-route-map] .orbit-route-server svg { grid-column: 3; grid-row: 1 / 3; width: 16px; height: 16px; color: var(--aurora-text-muted); }
+[data-route-map] .orbit-route-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--aurora-success); }
+[data-route-map] .orbit-route-dot.client { background: var(--route); }
+[data-route-map] .orbit-route-dot.warn { background: var(--aurora-warn); }
+[data-route-map] .orbit-route-dot.out { background: none; box-shadow: inset 0 0 0 2px var(--aurora-text-muted); }
+[data-route-map] .orbit-route-dot.off { background: none; box-shadow: inset 0 0 0 2px var(--aurora-error); }
+[data-route-map] .orbit-route-rest { display: inline-flex; align-items: center; min-height: 44px; padding-left: calc(var(--rail) + 22px); color: var(--aurora-accent-strong); font: 500 14px/1.3 var(--font-sans); }
+[data-route-map] .orbit-route-none { margin: 4px 0; color: var(--aurora-text-muted); font: 400 14px/1.45 var(--font-sans); }
+[data-route-map] a:focus-visible { outline: 2px solid var(--aurora-accent-primary); outline-offset: 1px; }
+@media (hover: hover) { [data-route-map] a.orbit-route-server:hover { background: var(--aurora-hover-bg); } }
+[data-route-map] .orbit-map-unread { position: static; transform: none; margin-top: 10px; }

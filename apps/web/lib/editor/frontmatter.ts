@@ -40,7 +40,7 @@ export function validateClaudeFrontmatter(path: string, value: string): EditorDi
 
   const parsed = parseFrontmatter(value)
   if (!parsed) {
-    return [{ from: 0, to: 0, severity: 'error', message: 'Expected YAML frontmatter block at the start of the file' }]
+    return [{ from: 0, to: 0, severity: 'error', message: 'The file has to start with a block between --- lines' }]
   }
 
   const diagnostics: EditorDiagnostic[] = []
@@ -50,7 +50,7 @@ export function validateClaudeFrontmatter(path: string, value: string): EditorDi
         from: 0,
         to: parsed.bodyStart,
         severity: 'error',
-        message: `Missing required frontmatter field \`${field}\``,
+        message: `\`${field}\` is missing at the top of the file`,
       })
     }
   }

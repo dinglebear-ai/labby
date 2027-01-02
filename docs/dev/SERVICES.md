@@ -1,10 +1,12 @@
 ---
 title: "Service Model"
 created: "2026-07-30"
-updated: "2026-12-23"
+updated: "2027-01-02"
 ---
 
 # Service Model
+
+A service is a part of Labby with its own set of actions, such as `gateway` or `snippets`. This page explains how services are listed, switched on and shown to callers.
 
 Labby registers a small product catalog over one shared dispatch contract. The
 generated [service catalog](../generated/service-catalog.md) is authoritative.
@@ -20,7 +22,7 @@ of those inventories.
 
 The all-feature documentation projection uses `build_docs_registry` and includes
 runtime-conditional definitions. A catalog entry is not proof that a service is
-registered in a running process or exposed to a particular caller. Keep these
+registered in a running process or offered to a particular caller. Keep these
 checks separate:
 
 - compilation selects Cargo features;

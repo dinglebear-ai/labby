@@ -133,7 +133,7 @@ test('editor fields are locked while delayed validation and save use their snaps
       .find(candidate => candidate.textContent?.includes(label)) as HTMLButtonElement
     await act(async () => button('Create skill').click())
     const textarea = view.container.querySelector('textarea') as HTMLTextAreaElement
-    act(() => button('Save immutable revision').click())
+    act(() => button('Save version').click())
 
     assert.equal(textarea.disabled, true)
     assert.equal((view.container.querySelector('input[aria-label="Skill name"]') as HTMLInputElement).disabled, true)
@@ -202,7 +202,7 @@ test('a project switch while save validation is pending never writes into the ne
     const button = (label: string) => [...view.container.querySelectorAll('button')]
       .find(candidate => candidate.textContent?.includes(label)) as HTMLButtonElement
     await act(async () => button('Create skill').click())
-    act(() => button('Save immutable revision').click())
+    act(() => button('Save version').click())
     await act(async () => {
       selectSessionWorkspace({ projectId: 'project-2' })
       resolveValidation({ valid: true, rejections: [] })
@@ -262,12 +262,12 @@ test('an aborted old-project activation cannot trigger a stale reload', async ()
   try {
     await act(async () => {})
     const button = [...view.container.querySelectorAll('button')]
-      .find(candidate => candidate.textContent?.includes('Activate latest revision')) as HTMLButtonElement
+      .find(candidate => candidate.textContent?.includes('Turn on the latest version')) as HTMLButtonElement
     assert.ok(button)
     act(() => button.click())
     await act(async () => {
       selectSessionWorkspace({ projectId: 'project-2' })
-      rejectActivation(new DOMException('Authority or project context changed', 'AbortError'))
+      rejectActivation(new DOMException('You switched account or project', 'AbortError'))
       await Promise.resolve()
     })
     await act(async () => {})
@@ -309,7 +309,7 @@ test('a pending import locks cancellation and its source fields until completion
     assert.ok(form)
     await setInputValue(input('Import connection'), 'team-skills')
     await setInputValue(input('Import artifact ID'), 'artifact-1')
-    await setInputValue(input('Import revision ID'), 'revision-1')
+    await setInputValue(input('Version ID to import'), 'revision-1')
     const submit = view.container.querySelector('form button[type="submit"]') as HTMLButtonElement
     assert.equal(submit.disabled, false)
     await act(async () => submit.click())
@@ -317,7 +317,7 @@ test('a pending import locks cancellation and its source fields until completion
     assert.equal(button('Cancel').disabled, true)
     assert.equal(input('Import connection').disabled, true)
     assert.equal(input('Import artifact ID').disabled, true)
-    assert.equal(input('Import revision ID').disabled, true)
+    assert.equal(input('Version ID to import').disabled, true)
 
     await act(async () => resolveImport({
       artifact_id: 'artifact-1',
@@ -327,7 +327,7 @@ test('a pending import locks cancellation and its source fields until completion
       relist_required: true,
       relist_guidance: 'refresh',
     }))
-    assert.doesNotMatch(view.container.textContent ?? '', /Import exact Artifact/)
+    assert.doesNotMatch(view.container.textContent ?? '', /Import one version/)
   } finally {
     skillLibrary.list = originalList
     skillLibrary.import = originalImport
@@ -384,7 +384,7 @@ test('mock data mode renders a terminal project state instead of waiting forever
     await act(async () => {})
     assert.equal(listCalls, 0)
     assert.match(view.container.textContent ?? '', /Project required/)
-    assert.match(view.container.textContent ?? '', /Mock data mode does not project an authenticated project/)
+    assert.match(view.container.textContent ?? '', /This is a demo, so there is no project to open/)
   } finally {
     skillLibrary.list = originalList
     if (previousMockData === undefined) delete process.env.NEXT_PUBLIC_MOCK_DATA
@@ -432,7 +432,7 @@ test('library waits for an explicit project selection before issuing requests', 
     await act(async () => {})
     assert.equal(listCalls, 0, 'no project-scoped request may run before selection')
     assert.match(view.container.textContent ?? '', /Project required/)
-    assert.match(view.container.textContent ?? '', /Select an eligible project workspace/)
+    assert.match(view.container.textContent ?? '', /Choose a project to go on/)
 
     const projectButton = [...view.container.querySelectorAll('button')]
       .find(candidate => candidate.textContent?.includes('Project One')) as HTMLButtonElement

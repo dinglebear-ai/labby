@@ -23,7 +23,7 @@ test('gateway tools table renders dense operational rows and exposure state', ()
   )
 
   assert.match(markup, /UniFi Network Application local API/)
-  assert.match(markup, /Exposed/)
+  assert.match(markup, /Shared/)
   assert.match(markup, /Lab Core/)
   assert.match(markup, /unifi/)
 })
