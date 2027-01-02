@@ -48,7 +48,7 @@ If something on the server is turned off or broken, Doctor and the warning in La
 
 ## Install the skills with APM
 
-This repository is also an [APM](https://microsoft.github.io/apm/) package. `apm install -g dinglebear-ai/labby` installs the six skills and adds a `labby` MCP server that runs through npm. That entry sets `LABBY_MCP_NO_BUNDLED_SKILLS=1`, so that Labby doesn't list the same skills a second time. See [the skills inside Labby](services/SKILLS.md#bundled-skills-over-mcp).
+This repository is also an [APM](https://microsoft.github.io/apm/) package. `apm install -g dinglebear-ai/labby` installs the six skills and adds a `labby` MCP server that runs through npm. That entry sets `LABBY_MCP_NO_BUNDLED_SKILLS=1`, so that Labby doesn't list the same skills a second time. See [the skills inside Labby](services/SKILLS.md#skills-that-come-with-labby).
 
 It contains no program and no hooks either. Setting up a server stays with `install-labby` and `labby setup`.
 
