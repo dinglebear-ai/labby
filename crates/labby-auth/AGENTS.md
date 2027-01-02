@@ -56,11 +56,15 @@ the full history) — the rules that keep it correct:
   (gated behind the `upstream-oauth-rmcp` feature) — a different concern
   from the inbound `/authorize` flow above; don't conflate the two when
   reasoning about "refresh token" bugs (they're unrelated token stores).
+- `callback_relay/` — passing an OAuth callback on to the machine that started
+  the sign-in (gated behind `callback-relay`). Its routes and commands are in
+  `crates/labby`.
 
 ## Feature gates
 
 `default = []`. `authorize.rs`, `token.rs`, `metadata.rs`, `middleware.rs`,
 `routes.rs`, and the axum route handlers are gated behind `http-axum`.
+`callback-relay` adds the callback relay to `http-axum`.
 `upstream-oauth-rmcp` gates the outbound upstream-OAuth runtime. **Always
 verify with `cargo test -p labby-auth --all-features` (or `--features
 http-axum`) before trusting a "tests pass" claim for this crate** — a plain
