@@ -3189,6 +3189,9 @@ fn build_app_resource_meta(
     MetaObject(meta)
 }
 
+#[cfg(test)]
+mod card_font_tests;
+
 // Recovery fixtures need dependency testkit hooks, which product slices do not enable.
 #[cfg(all(test, feature = "gateway", feature = "proxy-testkit"))]
 #[allow(clippy::panic)]
@@ -7183,14 +7186,6 @@ for (const value of [
         // An un-tabled URI is still rejected even with a cache-bust suffix.
         let bogus = versioned_app_uri("ui://lab/code-mode/nope");
         assert!(code_mode_app_html(&bogus, None).is_err());
-    }
-
-    #[test]
-    fn every_card_carries_its_font() {
-        let html = code_mode_app_html(CODE_MODE_APP_URI, None).expect("known resource");
-        assert!(html.contains("@font-face{font-family:\"IBM Plex Sans\""));
-        let html = server_logs_app_html(SERVER_LOGS_APP_URI).expect("server logs resource");
-        assert!(html.contains("@font-face{font-family:\"IBM Plex Sans\""));
     }
 
     #[test]
