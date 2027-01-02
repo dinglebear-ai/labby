@@ -146,14 +146,39 @@ pub enum DispatchCapability {
     CallerBound,
 }
 
+/// Which shapes of Labby's own services `tools/list` publishes.
+#[allow(dead_code)] // Atomic-only mode is retained for staged host rollout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ToolProjectionMode {
+    #[default]
+    Router,
+    #[allow(
+        dead_code,
+        reason = "atomic-only rollout is reserved while both modes coexist"
+    )]
+    Atomic,
+    Both,
+}
+
+impl ToolProjectionMode {
+    #[must_use]
+    pub(crate) const fn includes_router(self) -> bool {
+        matches!(self, Self::Router | Self::Both)
+    }
+
+    #[must_use]
+    pub(crate) const fn includes_atomic(self) -> bool {
+        matches!(self, Self::Atomic | Self::Both)
+    }
+}
+
 /// Collection of registered services, built at startup.
 #[derive(Clone, Debug, Default)]
 pub struct ToolRegistry {
     services: Vec<RegisteredService>,
     action_names: Vec<&'static str>,
     dispatch_capabilities: Vec<(&'static str, DispatchCapability)>,
-    permanent_tools: crate::mcp::permanent_tools::PermanentToolRegistry,
-    tool_projection_mode: crate::mcp::permanent_tools::ToolProjectionMode,
+    tool_projection_mode: ToolProjectionMode,
     proxy_aggregate: bool,
 }
 
@@ -165,8 +190,7 @@ impl ToolRegistry {
             services: Vec::new(),
             action_names: Vec::new(),
             dispatch_capabilities: Vec::new(),
-            permanent_tools: crate::mcp::permanent_tools::PermanentToolRegistry::new(),
-            tool_projection_mode: crate::mcp::permanent_tools::ToolProjectionMode::Router,
+            tool_projection_mode: ToolProjectionMode::Router,
             proxy_aggregate: false,
         }
     }
@@ -237,23 +261,12 @@ impl ToolRegistry {
         &self.services
     }
 
-    /// Borrow the product-level MCP tool registry composed at startup.
     #[must_use]
-    pub(crate) fn permanent_tools(&self) -> &crate::mcp::permanent_tools::PermanentToolRegistry {
-        &self.permanent_tools
-    }
-
-    #[must_use]
-    pub(crate) const fn tool_projection_mode(
-        &self,
-    ) -> crate::mcp::permanent_tools::ToolProjectionMode {
+    pub(crate) const fn tool_projection_mode(&self) -> ToolProjectionMode {
         self.tool_projection_mode
     }
 
-    pub(crate) fn set_tool_projection_mode(
-        &mut self,
-        mode: crate::mcp::permanent_tools::ToolProjectionMode,
-    ) {
+    pub(crate) fn set_tool_projection_mode(&mut self, mode: ToolProjectionMode) {
         self.tool_projection_mode = mode;
     }
 

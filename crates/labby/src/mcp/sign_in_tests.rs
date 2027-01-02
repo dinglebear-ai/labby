@@ -6,8 +6,8 @@ use rmcp::model::{CallToolResult, ContentBlock, InputRequest, RequestMetaObject}
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
 use super::*;
-use crate::dispatch::gateway::config_store::test_gateway_manager;
 use crate::dispatch::gateway::manager::{GatewayManager, GatewayRuntimeHandle};
+use crate::mcp::codemode_native::test_gateway_manager;
 use crate::mcp::tasks_test_support::{context, server_fixture};
 
 const PAGE: &str = "https://lab.example.com/auth/upstream/sign-in/";

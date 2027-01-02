@@ -259,7 +259,7 @@ async fn upgrade(
         }));
     }
     let peer = peer.map(|Extension(ConnectInfo(address))| address);
-    let client_ip = crate::api::client_ip::forwarded_client_ip(
+    let client_ip = crate::net::client_ip::forwarded_client_ip(
         &headers,
         state.config.api.trust_forwarded_headers,
         peer,

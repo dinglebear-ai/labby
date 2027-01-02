@@ -2,7 +2,7 @@
 //! installation root at process start, never included in client configuration.
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BridgeDescriptor {
@@ -86,7 +86,7 @@ pub async fn prepare_sessions(
         bail!("This build does not include client observation sessions")
     }
 }
-fn saved_evidence(
+pub(crate) fn saved_evidence(
     root: &Path,
     gateway: &str,
     client: super::client_registration::ExternalClient,
@@ -186,7 +186,7 @@ pub fn saved_connection_identity(root: &Path) -> Result<(String, bool)> {
     Ok((server, token.is_some()))
 }
 
-fn credentials(root: &Path, gateway: &str) -> Result<(String, Option<String>)> {
+pub(crate) fn credentials(root: &Path, gateway: &str) -> Result<(String, Option<String>)> {
     let (server, token) = saved_connection(root)?;
     if server != crate::config::cli::normalize_server(gateway)? {
         bail!(
@@ -197,102 +197,15 @@ fn credentials(root: &Path, gateway: &str) -> Result<(String, Option<String>)> {
 }
 
 #[cfg(feature = "gateway")]
-async fn connect(root: &Path, gateway: &str) -> Result<crate::live_gateway::LiveGateway> {
+pub(crate) async fn connect(
+    root: &Path,
+    gateway: &str,
+) -> Result<crate::live_gateway::LiveGateway> {
     let (server, token) = credentials(root, gateway)?;
     Ok(match token {
         Some(token) => crate::live_gateway::detect_bound_bearer_target(&server, token).await?,
         None => crate::live_gateway::detect_bound_saved_cli_target(root, &server).await?,
     })
-}
-
-#[cfg(feature = "gateway")]
-pub(crate) async fn run_io<R, W>(root: PathBuf, gateway: String, read: R, write: W) -> Result<()>
-where
-    R: tokio::io::AsyncRead + Unpin + Send + 'static,
-    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
-{
-    run_io_with_evidence(root, gateway, read, write, None).await
-}
-
-#[cfg(feature = "gateway")]
-async fn run_io_with_evidence<R, W>(
-    root: PathBuf,
-    gateway: String,
-    read: R,
-    write: W,
-    evidence: Option<String>,
-) -> Result<()>
-where
-    R: tokio::io::AsyncRead + Unpin + Send + 'static,
-    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
-{
-    let live = connect(&root, &gateway).await?;
-    live.serve_client_bridge(read, write, evidence.as_deref())
-        .await
-}
-
-pub async fn run_stdio(
-    root: PathBuf,
-    gateway: String,
-    client: Option<super::client_registration::ExternalClient>,
-) -> Result<()> {
-    #[cfg(feature = "gateway")]
-    {
-        let evidence = match client {
-            Some(client) => saved_evidence(&root, &gateway, client)?,
-            None => None,
-        };
-        return run_io_with_evidence(
-            root,
-            gateway,
-            tokio::io::stdin(),
-            tokio::io::stdout(),
-            evidence,
-        )
-        .await;
-    }
-    #[cfg(not(feature = "gateway"))]
-    {
-        let _ = (root, gateway, client);
-        bail!("This Labby build does not include the MCP gateway bridge");
-    }
-}
-
-/// Verify the same byte transport clients launch: stdio framing, HTTP
-/// authentication, initialize and one bounded tools/list round trip.
-/// This proves the local bridge, not that an external application has used it.
-pub async fn verify(root: PathBuf, gateway: String) -> Result<usize> {
-    #[cfg(feature = "gateway")]
-    {
-        use rmcp::ServiceExt as _;
-        let (client_io, bridge_io) = tokio::io::duplex(256 * 1024);
-        let (read, write) = tokio::io::split(bridge_io);
-        credentials(&root, &gateway)?;
-        let mut task = tokio::spawn(run_io(root, gateway, read, write));
-        let result = tokio::time::timeout(std::time::Duration::from_secs(20), async {
-            let client = ().serve(client_io).await?;
-            let result = client.peer().list_tools(None).await;
-            drop(client.cancel().await);
-            anyhow::Ok(result?.tools.len())
-        })
-        .await;
-        let stopped = tokio::time::timeout(std::time::Duration::from_secs(2), &mut task).await;
-        match stopped {
-            Ok(Ok(Err(error))) => return Err(error),
-            Ok(Err(error)) => return Err(error.into()),
-            Err(_) => {
-                task.abort();
-                drop(task.await);
-            }
-            Ok(Ok(Ok(()))) => {}
-        }
-        result.context("Saved client bridge verification timed out")?
-    }
-    #[cfg(not(feature = "gateway"))]
-    {
-        let _ = (root, gateway);
-        bail!("This Labby build does not include the MCP gateway bridge");
-    }
 }
 
 #[cfg(all(test, unix))]

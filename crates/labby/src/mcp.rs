@@ -7,6 +7,10 @@
 /// much as MCP clients take in an answer.
 pub(crate) const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 
+/// The path segment, under each MCP address, that serves files-extension
+/// relay transfers (`files_relay`).
+pub(crate) const FILES_RELAY_SEGMENT: &str = "labby-files";
+
 #[cfg(feature = "gateway")]
 pub(crate) mod a2ui_extension;
 pub(crate) mod agent_error;
@@ -32,6 +36,7 @@ pub(crate) mod catalog_notifications;
 pub(crate) mod channel_alerts;
 #[cfg(feature = "gateway")]
 pub(crate) mod claude_channel;
+pub(crate) mod client_bridge;
 #[cfg(feature = "gateway")]
 pub(crate) mod codemode_input;
 #[cfg(feature = "gateway")]
@@ -44,7 +49,6 @@ pub(crate) mod codemode_progress;
 pub(crate) mod codemode_record;
 pub mod completion;
 pub mod context;
-pub mod elicitation;
 pub mod envelope;
 pub mod error;
 #[cfg(feature = "gateway")]

@@ -14,12 +14,10 @@ use super::tests::{protected_route_config, test_lab_auth_state};
 use super::*;
 
 async fn connect(tempdir: &tempfile::TempDir) -> SendRequest<Body> {
-    let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
-            tempdir.path().join("gateway.toml"),
-            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-        ),
-    );
+    let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+        tempdir.path().join("gateway.toml"),
+        crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+    ));
     let config = protected_route_config(
         "telemetry",
         "mcp.example.com",

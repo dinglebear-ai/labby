@@ -9,10 +9,7 @@ use axum::{
 };
 
 use super::route_registry::RouteDescriptor;
-
-/// The path segment, under each MCP address, that serves files-extension
-/// relay transfers (`crate::mcp::files_relay`).
-pub(crate) const FILES_RELAY_SEGMENT: &str = "labby-files";
+use crate::mcp::FILES_RELAY_SEGMENT;
 
 /// Longest part of a client-supplied value (path, host, method) one log field
 /// holds. Requests are logged before authentication.

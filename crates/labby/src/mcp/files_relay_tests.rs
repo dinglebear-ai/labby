@@ -283,7 +283,7 @@ fn an_upstream_without_an_http_address_relays_only_presigned_targets() {
 async fn relay_to(server: &MockServer, scope: McpRouteScope, extra: Value) -> RelayRuntime {
     let mut upstream = object(json!({"name": "files", "url": format!("{}/mcp", server.uri())}));
     upstream.extend(object(extra));
-    let manager = crate::dispatch::gateway::config_store::test_gateway_manager(
+    let manager = crate::mcp::codemode_native::test_gateway_manager(
         std::path::PathBuf::from("config.toml"),
         crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
     );

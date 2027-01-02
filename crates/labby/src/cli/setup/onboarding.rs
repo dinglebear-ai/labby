@@ -1122,6 +1122,7 @@ async fn register_selected_clients(plan: &SetupPlan) -> serde_json::Value {
         gateway,
         plan.selected_clients.clone(),
         binary,
+        crate::composition::client_bridge::verify,
     )
     .await;
     json!({"status":"client_use_not_verified","connected":false,"clients":results})

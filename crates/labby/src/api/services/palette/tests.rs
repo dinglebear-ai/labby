@@ -33,8 +33,8 @@ use crate::api::oauth::AuthContext;
 use crate::api::router::build_router_with_bearer;
 use crate::api::state::AppState;
 use crate::dispatch::error::ToolError;
-use crate::dispatch::gateway::config_store::test_gateway_manager;
 use crate::dispatch::gateway::manager::GatewayRuntimeHandle;
+use crate::mcp::codemode_native::test_gateway_manager;
 use crate::registry::{RegisteredService, ToolRegistry, build_default_registry};
 
 const TEST_ACTION_PARAMS: &[ParamSpec] = &[ParamSpec::required("name", "string", "Name to echo")];

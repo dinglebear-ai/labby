@@ -28,12 +28,10 @@ async fn fixture(
             .unwrap()
     });
     runtime.local_messages = messages.clone();
-    let gateway = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
-            directory.join("gateway.toml"),
-            Default::default(),
-        ),
-    );
+    let gateway = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+        directory.join("gateway.toml"),
+        Default::default(),
+    ));
     let server = LabMcpServer {
         gateway_manager: Some(gateway),
         route_runtime: Arc::new(runtime),

@@ -1,5 +1,5 @@
 use super::*;
-use crate::mcp::elicitation::default_question;
+use crate::elicitation::default_question;
 
 #[test]
 fn a_question_names_the_action_once_and_reaches_the_person() {

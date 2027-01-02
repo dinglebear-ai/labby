@@ -1,9 +1,6 @@
-#[cfg(feature = "gateway")]
-use super::is_reserved_non_upstream_tool_name;
 use super::{
-    PermanentToolId, PermanentToolRegistry, SkillLibraryDescriptorMode, ToolProjectionMode,
-    atomic_action_input_schema, atomic_action_tool_name, dispatch_envelope_output_schema,
-    with_labby_security,
+    PermanentToolId, PermanentToolRegistry, SkillLibraryDescriptorMode, atomic_action_input_schema,
+    atomic_action_tool_name, dispatch_envelope_output_schema, with_labby_security,
 };
 #[cfg(feature = "gateway")]
 use crate::mcp::call_tool_codemode::CODE_MODE_DESCRIPTION_MAX_BYTES;
@@ -14,6 +11,9 @@ use crate::mcp::catalog::{
 };
 use crate::mcp::catalog::{CODE_MODE_READ_TOOL_NAME, CODE_MODE_TOOL_NAME, SERVER_LOGS_TOOL_NAME};
 use crate::registry::RegisteredService;
+use crate::registry::ToolProjectionMode;
+#[cfg(feature = "gateway")]
+use crate::tool_names::is_reserved_non_upstream_tool_name;
 use rmcp::model::Tool;
 use serde_json::Value;
 
