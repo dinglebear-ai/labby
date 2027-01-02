@@ -65,6 +65,7 @@ build as a routine workaround.
 | --- | --- |
 | Shared action vocabulary, SSRF primitives | `crates/labby-primitives` |
 | Auth, OAuth, credential/session lifecycle | `crates/labby-auth` |
+| Settings and installation paths | `crates/labby-core` |
 | Terminal output of the CLI | `crates/labby-output` |
 | Accounts, Teams, roles, Product credentials, AccessStore | `crates/labby-access` |
 | Upstream connections, catalog, routing, gateway Code Mode host | `crates/labby-gateway` |

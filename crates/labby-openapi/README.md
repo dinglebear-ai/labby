@@ -35,7 +35,7 @@ or `oauth_upstream` reference. There is no base URL inferred from `servers[]`.
 The spec location and operation base URL are separate authorities and each
 remote URL passes the owning HTTPS checks.
 
-The product's [`load_openapi_provider_config`](../labby/src/config.rs) validates
+The product's [`load_openapi_provider_config`](../labby-core/src/config.rs) validates
 unique/unambiguous labels, reserved namespaces, an explicit parseable base URL,
 exactly one spec source, and mutually exclusive static/OAuth auth. It resolves
 static credentials through the host's credential environment. Embedders that

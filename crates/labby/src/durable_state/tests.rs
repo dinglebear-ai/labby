@@ -1,4 +1,5 @@
 use super::*;
+use crate::installation::restore_is_unfinished;
 
 fn rewrite_manifest(bundle: &Path, mutate: impl FnOnce(&mut DurableStateManifest)) {
     let path = bundle.join("manifest.json");

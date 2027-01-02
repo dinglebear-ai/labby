@@ -49,14 +49,16 @@ fn human_console_target_enabled(target: &str) -> bool {
     if matches!(target, "labby::cli::audit" | "labby::cli::helpers") {
         return false;
     }
-    target == "labby"
-        || target.starts_with("labby::")
-        || target == "labby_auth"
-        || target.starts_with("labby_auth::")
-        || target == "labby_gateway"
-        || target.starts_with("labby_gateway::")
-        || target == "labby_agent_host"
-        || target.starts_with("labby_agent_host::")
+    let krate = target.split_once("::").map_or(target, |(krate, _)| krate);
+    matches!(
+        krate,
+        "labby"
+            | "labby_access"
+            | "labby_agent_host"
+            | "labby_auth"
+            | "labby_core"
+            | "labby_gateway"
+    )
 }
 
 fn human_console_event_enabled(diagnostics: bool, level: tracing::Level, target: &str) -> bool {
@@ -820,6 +822,10 @@ mod tests {
     fn human_console_includes_extracted_gateway_observability() {
         assert!(human_console_target_enabled("labby_gateway"));
         assert!(human_console_target_enabled("labby_agent_host::usage"));
+        // These events were `labby::config` and `labby::access` before.
+        assert!(human_console_target_enabled("labby_core::config"));
+        assert!(human_console_target_enabled("labby_access::store"));
+        assert!(!human_console_target_enabled("labby_corex"));
         assert!(human_console_target_enabled(
             "labby_gateway::upstream::pool::logging"
         ));
