@@ -352,7 +352,7 @@ mismatched, expired, or replayed confirmations fail closed.
 A Stash delete or grant that the client cannot ask about, or whose question it
 closes with `cancel`, returns `confirmation_required` with an `approval_url` where
 the person signs in and answers. See
-[Operations and metadata](../services/STASH.md#operations-and-metadata).
+[Operations and metadata](../services/STASH.md#what-you-can-do-and-the-rules).
 
 When the client does **not** support form elicitation, destructive dispatch
 fails closed before the action or any upstream transport runs. An action-specific field such as `gateway.oauth.google_revoke`’s `confirm=true` remains required by shared dispatch and cannot satisfy MCP elicitation. The caller must use an elicitation-capable MCP
@@ -1035,7 +1035,7 @@ once. Questions already on the screen stay.
 
 An app that cannot show the form, or closes it with `cancel`, gets
 `confirmation_required` with an `approval_url`, as for
-[Stash](../services/STASH.md#operations-and-metadata). Nothing is sent. The person
+[Stash](../services/STASH.md#what-you-can-do-and-the-rules). Nothing is sent. The person
 signs in there, reads the same question and answers. The run does not wait, so the
 agent then makes the same call again, without the calls of the script that already
 went through. A yes counts once, within 15 minutes, for the same app, caller, tool
