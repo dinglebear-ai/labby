@@ -1,18 +1,18 @@
 ---
-title: "CLI Surface"
+title: "Use the labby command"
 created: "2026-07-30"
-updated: "2026-12-25"
+updated: "2027-01-02"
 ---
 
-# CLI Surface
+# Use the labby command
 
-The `labby` binary exposes a resource-oriented operator interface over the existing shared operation handlers. The executable Clap command tree is the source of truth for parsing, help, generated reference documentation, and shell completion. MCP service/action identifiers are a separate API contract and do not determine public CLI spelling.
+`labby` does in a terminal what the web page does in a browser: manage your servers, look for problems and run Labby itself.
 
-The complete reference is [generated CLI help](../generated/cli-help.md), with a [machine-readable inventory](../generated/cli-help.json) and [command migration map](../generated/cli-migration.md).
+[All commands with their options](../generated/cli-help.md) are in one list, made from the program. There is the [same list for programs](../generated/cli-help.json), and a [list of the new names of old commands](../generated/cli-migration.md). The names of services and actions in MCP are a separate thing and can differ from the commands.
 
-## Grammar and discovery
+## Find a command
 
-Public command names are separate words without hyphens or concatenated substitutes. Flags retain normal spelling, including `--dry-run`. Resource names such as `linear-notification-worker` remain valid. The common grammar is `labby RESOURCE ACTION [NAME]`.
+A command says what it is about, then what to do, then to which one: `labby RESOURCE ACTION [NAME]`. Command names have no hyphens. Options, such as `--dry-run`, and names you give, such as `linear-notification-worker`, may have them.
 
 ```bash
 labby --help
@@ -24,32 +24,32 @@ labby server auth --help
 labby completions bash
 ```
 
-Help and completion work without a running gateway, a valid configuration file, or loaded credentials. Full inventory output never hides descendants behind a count. Every generated usage line contains the complete command path. Normal Clap help remains textual; use the explicit `help --json` interface for structured discovery. Repository-only `docs` and process-supervisor `internal` helpers are not advertised as public operator commands. JSON help includes the selected command's description, fully qualified usage, and option help even for a leaf with no child commands. The `commands` array contains the requested descendant inventory without duplicate or phantom paths.
+Help works without a running Labby, without settings and without a sign-in. `help --all` shows every command, and each line shows the whole command. Use `help --json` in a program: it gives the description, usage and options of the command, and `commands` lists what is under it. `docs` and `internal` aren't in the list, because only this repository and Labby itself use them.
 
 ## Resource groups
 
-| Group | Responsibility |
+| Group | What you do with it |
 | --- | --- |
-| `context` | Save and select non-secret connection destinations in the existing host configuration. |
-| `gateway` | Selected Labby daemon: status, reload, sessions, URLs, and usage. |
-| `server` | Upstream MCP server configuration, testing, lifecycle, discovery/import, and per-upstream authentication. |
-| `route` | Protected MCP route configuration; `replace` is a full replacement operation. |
-| `loadout` | Reusable capability selections; `set` patches only supplied fields. |
-| `auth` | Operator login, offline bootstrap, owner linking, moving people to another login, callback relays, and explicitly separate shared-provider revocation. |
-| `code` | Bounded catalog search/schema inspection, source execution, settings, UI, and metadata hints. |
-| `snippet` | Saved executable snippets: on the configured Labby server, or else in the local installation. |
-| `skill` | Local registry reads and daemon-backed upstream trust/exposure policy. |
-| `doctor` | Configuration, environment, authentication, proxy, and relay diagnosis. |
-| `logs` | Bounded local rolling process-log queries; explicit deployment journal access. |
-| `setup` | Guided first-run onboarding, prerequisite checking, and explicit repair. |
-| `host` | Binary installation/update, native update schedule, and system service. |
-| `config` | Redacted host snapshot inspection and validation, setup state, draft discard, and direct-proxy defaults. |
-| `state` | Offline access migration and durable-state export, verification, and restore. |
-| `serve`, `mcp`, `proxy` | HTTP runtime, stdio MCP runtime, and explicitly selected ephemeral upstream proxy. |
-| `cli` | Linux only: standalone stdio MCP server for the [approved local CLI tools](../guides/CLI_MCP.md) in a manifest. |
-| `help`, `completions` | Offline command discovery, shell completion scripts, and the resource-name completion cache. |
+| `context` | Save the address of a Labby under a name, and choose one. It holds no passwords. |
+| `gateway` | See how a running Labby is: its state, sessions, addresses and usage. Load its settings again. |
+| `server` | Add, test, import, turn on, turn off and restart MCP servers, and sign in to them. |
+| `route` | Give a group of tools an address of its own, with a sign-in. `replace` replaces everything about it. |
+| `loadout` | Choose sets of things for agents to use. `set` changes only what you name. |
+| `auth` | Sign in to Labby, set up the first owner offline, link an owner, move people to another sign-in, pass on OAuth callbacks, and take back a sign-in that several share. |
+| `code` | Search what Code Mode can do, run scripts and change its settings, its page and the hints about servers. |
+| `snippet` | Save and run scripts: on the Labby server you chose, or else on this computer. |
+| `skill` | Read the skills on this computer, and choose which servers' skills to trust and offer. |
+| `doctor` | Find out what is wrong with settings, sign-in, sharing and callbacks. |
+| `logs` | Read the log files on this computer, or the service's log in the system. |
+| `setup` | Set Labby up, check the setup and repair it. |
+| `host` | Install and update the program, and run it as a service. |
+| `config` | Look at the settings with the secrets hidden, check them, drop a draft, and set how one server is shared. |
+| `state` | With Labby stopped: update the access database, and save, check or restore all data. |
+| `serve`, `mcp`, `proxy` | Run Labby, connect an app on this computer, or share one MCP server for a while. |
+| `cli` | Linux only: offer [command line tools that you allowed](../guides/CLI_MCP.md) as an MCP server. |
+| `help`, `completions` | Find commands, and complete them with Tab. |
 
-Feature-gated groups reflect the compiled binary.
+Your `labby` may have fewer groups, if it was built with fewer features.
 
 ```bash
 labby server add docs --url https://example.invalid/mcp
@@ -65,15 +65,22 @@ labby host service status
 labby host update --dry-run
 ```
 
-`server list` preserves the configured-upstream view: a server that nothing has tried yet reads `not contacted yet`, a failed attempt shows its error, and a list built from local configuration because no Labby server answered says so (on stderr with `--json`). `server status` preserves the detailed runtime-state view. `gateway status` contacts the authoritative daemon and reports reachability with its upstream state; it does not claim every configured upstream is healthy merely because the daemon responded. `host service status` reports the local service and exits 0 only when that service is installed and ready; scripts can also read [its JSON fields](../runtime/HOST_GATEWAY.md#system-service).
+Four commands show how things are, and each tells you something else:
 
-`server set` and `loadout set` patch supplied fields. `route replace` retains the existing complete-replacement semantics, including existing project-preservation rules. Authentication to Labby (`auth login`) is distinct from an upstream OAuth flow (`server auth login NAME`). Central Google credential revocation is under `auth provider google revoke` because it also affects dependent grants and retains explicit confirmation.
+- **`server list`**: the servers you set up. One that nothing has tried yet reads `not contacted yet`, and a failed one shows its error. If no Labby answered, the list comes from the settings on this computer and says so (on standard error with `--json`).
+- **`server status`**: the details of each connection.
+- **`gateway status`**: asks the running Labby. When Labby answers, that doesn't mean that all your servers are well.
+- **`host service status`**: the service on this computer. It ends with 0 only when the service is installed and ready. Scripts can read [its JSON fields](../runtime/HOST_GATEWAY.md#system-service).
 
-## Target and execution contracts
+`server set` and `loadout set` change only what you name. `route replace` replaces everything, but keeps the project as before.
 
-The grammar adapters lower into existing typed operations rather than duplicating authorization, configuration, transport, or destructive-action rules. Existing service/action identifiers and result projections remain unchanged unless a documented command-specific change says otherwise.
+**Signing in to Labby and signing in to a server are 2 things.** `auth login` is for Labby, `server auth login NAME` for a server. Taking back the shared Google sign-in is under `auth provider google revoke` and asks first, because it ends every sign-in that depends on it.
 
-Daemon-backed operations support global `--server URL` or `--context NAME` selectors, which are mutually exclusive. Explicit invocation selectors win over server URL environment settings; environment settings win over the persisted default context. `--team-id` overrides the selected context's Team ID on supported authority-aware paths; it never grants access. Explicit CLI destinations use the existing destination-bound OAuth session, not an unrelated environment bearer token. No second credential store is introduced.
+## Choose which Labby a command uses
+
+Commands that talk to a running Labby take `--server URL` or `--context NAME`, but not both. That counts first, then the address in your environment variables, then the context you saved with `--use`.
+
+`--team-id` chooses a Team in place of the one saved in the context. It never gives you more rights. When you name a Labby, the command uses the OAuth sign-in for that one, and never a token from your environment that is meant for another.
 
 ```bash
 labby context add homelab --server https://example.invalid --use
@@ -87,13 +94,20 @@ labby auth status --server https://example.invalid
 labby auth logout --server https://example.invalid
 ```
 
-Contexts occupy only the `[cli]` table of the canonical host `config.toml`. Writes reuse its lock and atomic writer and preserve unrelated tables and comments. Names are bounded, URLs cannot contain credentials, query strings, or fragments, and plaintext HTTP is limited to loopback. Active contexts must be cleared or replaced before removal. Repeating the same selection is a no-op. `auth status` reports locally saved session presence without claiming online authentication; `auth logout` removes only that destination's saved session, not its provider account.
+- Contexts are saved under `[cli]` in `config.toml`, and the rest of the file stays as it is, comments included.
+- The address can't contain a password, a `?` part or a `#` part. Plain HTTP works only for this computer.
+- To remove the context you are using, clear it or choose another first. Choosing the same one again changes nothing.
+- `auth status` says whether a sign-in is saved here, not whether it still works. `auth logout` removes only that saved sign-in, not your account at Google or elsewhere.
 
-`config show` emits a redacted snapshot: environment and header values of upstreams and agents, sensitive flag values, URL credentials, and recognizable secrets in `command` and `args` (such as a database URL's login or a provider API key) are masked, as in `server get`. Recognition covers known secret formats only, so check the output before you share it. `config check` validates it without writing or loading environment overrides, fails when the gateway, OpenAPI or Artifact private-host validation or the installation-directory check would stop `labby serve`, names the key and line of a bad value without repeating the value, and lists keys Labby ignores under `warnings`. These and context reads work without a daemon. Explicit remote selectors on host-local operations are rejected rather than silently ignored. An implicit saved context does not retarget local host administration.
+**`config show` hides secrets that it knows:** the values of environment variables and headers of servers and agents, options that hold a secret, passwords in addresses, and known kinds of keys in `command` and `args`, such as a database login. `server get` does the same. It can't know every kind, so **read the output before you share it**.
 
-`snippet` commands use one store. When a Labby server is configured (`--server`, `--context`, a selected context, or `LABBY_SERVER_URL`), every `snippet` command, `add` and `remove` included, works on that server's store and never on this machine's. The confirmation question, the dry-run preview and the result then name the server; JSON output carries it as `server`. Without a configured server they use the local store. Local skill reads remain local. Private/shared artifact-backed skills still require the appropriate authenticated HTTP or MCP adapter. Renaming a command does not change its caller scope.
+`config check` looks for mistakes. It fails when something would keep `labby serve` from starting, names the setting and line but not the value, and lists settings that Labby ignores under `warnings`. It doesn't look at environment variables and changes nothing.
 
-Code Mode selects its target before executing. Once a remote execution is attempted, any failure is returned without a local replay. A transport error can mean that side effects occurred before the response was lost. Inspect state and correlated logs before deciding whether to retry. Local execution remains possible only when no daemon was selected.
+`config show`, `config check` and the contexts work without a running Labby. If you name another Labby for something that can only be done on this computer, the command is refused. A saved context never moves such a command elsewhere.
+
+**Snippets are in one place at a time.** If you chose a Labby, by `--server`, `--context`, a saved context or `LABBY_SERVER_URL`, then every `snippet` command works there and never here, `add` and `remove` included. The question before a change, the dry run and the result name that Labby, in JSON as `server`. Without one, they use this computer. `skill` always reads the skills on this computer. For private or shared skills from the library, use an app that is signed in.
+
+**A script runs in one place only.** When `code run` was sent to a Labby and fails, it isn't run again here. If the connection broke, the script may have done something before that. Look at the state and the logs before you run it again.
 
 ```bash
 labby code search "oauth" --limit 10
@@ -104,19 +118,17 @@ labby code run --file ./task.js
 labby code run --file - < ./task.js
 ```
 
-`code catalog set` patches only the lists supplied. Repeat `--source`
-and `--kind` for multiple values; `--clear-sources` and `--clear-kinds` set the
-respective list to empty. A change applies to the next Code Mode search on the
-selected Labby server without restarting it. The same settings appear under
-Code Mode search in the web Settings page.
+`code catalog set` chooses what Code Mode search looks at, and changes only the lists you give. Repeat `--source` and `--kind` for several. `--clear-sources` and `--clear-kinds` empty a list. It counts from the next search, without a restart. The same settings are on the Settings page under Code Mode search.
 
-Catalog inputs are escaped as data, not interpolated as executable user JavaScript. Search result limits are bounded. Source files and stdin are read within the configured source-allocation limit. `--file -` requires redirected input and does not unexpectedly wait on an interactive terminal.
+What you search for is never run as code. `--file -` reads from a file or another command, and doesn't wait for you to type.
 
-## Guided input and duration operands
+## Questions and times
 
-In an interactive terminal, `labby server add` asks for the missing name and HTTP or stdio transport, shows the equivalent redacted command, and asks for confirmation. It fills the same typed arguments used by a complete invocation. Fully supplied commands do not open a separate wizard. `--no-input`, `--json`, or noninteractive input disable prompting and fail with actionable missing-input or confirmation errors. Cancellation never dispatches creation.
+In a terminal, `labby server add` asks for what you left out, shows the whole command with the secrets hidden, and asks before it adds the server. If you cancel, nothing is added. If you gave everything, it doesn't ask.
 
-Timeout operands use explicit positive integer units: `ms`, `s`, `m`, or `h`, bounded to 24 hours unless an operation has a tighter limit. Existing whole-second APIs reject fractional seconds rather than rounding. Restart completion accepts 1ms through 5m.
+With `--no-input` or `--json`, or in a script, nothing is asked. The command then fails and says what is missing.
+
+Write times with a unit: `ms`, `s`, `m` or `h`, in whole numbers, and up to 24 hours unless a command allows less. A restart can wait from 1ms to 5m.
 
 ```bash
 labby --no-input server add docs --url https://example.invalid/mcp
@@ -124,15 +136,11 @@ labby server auth login docs --wait --timeout 2m
 labby server restart docs --timeout 30s
 ```
 
-`server auth login --wait` exits successfully only when authentication completes.
-With `--json`, it writes one final result containing `authenticated` and
-`timed_out`; a timeout returns a nonzero exit status. When no browser could be
-opened, the command prints the authorization URL instead. For URL-only waiting,
-`--no-browser` prints the authorization URL to stderr immediately.
+`server auth login --wait` ends well only when the sign-in is done. With `--json` it gives one result at the end, with `authenticated` and `timed_out`, and a failed exit status when time ran out. If no browser opens, it prints the address. With `--no-browser` it prints the address at once, on standard error.
 
-## Offline cached completion
+## Complete names with Tab
 
-Static shell completion remains available without configuration. Optional resource-name completion uses an explicitly refreshed local snapshot, never a network call or OAuth refresh from a Tab key.
+Your shell can always complete commands. It can also complete the names of your servers and other things, from a list that you save first. Pressing Tab never uses the network.
 
 ```bash
 labby --context homelab completions refresh
@@ -141,11 +149,14 @@ labby --context homelab completions query -- server get doc
 labby --context homelab completions clear
 ```
 
-Snapshots contain safe names only and are bound to the normalized destination, Team authority, and credential fingerprint. They expire after 15 minutes, contain at most 2048 names per resource and 256 KiB total, and never contain raw credentials. Missing, malformed, oversized, expired, or differently scoped caches yield no resource names while static command suggestions remain available. A partially failed refresh replaces the affected category with no entries instead of retaining stale names; successful categories are preserved in the new snapshot, and the refresh returns a failing exit status with per-category errors. Local snippet names stay local. Clearing affects only the selected authority.
+- The list holds only names and never passwords. It belongs to one Labby, one Team and one sign-in.
+- It lasts 15 minutes, with up to 2048 names of each kind and 256 KiB in all. When it is too old, damaged or for someone else, you get only the commands.
+- If a part of a refresh fails, that part is empty and no old names stay. The command then ends with an error and says which.
+- Names of snippets on this computer stay here. `clear` empties only the list of the Labby you chose.
 
-## Lifecycle completion and bulk operations
+## Turn servers on and off, and restart them
 
-`server enable`, `server disable`, and `server restart` accept explicit names or `--all`, never an omitted name as an implicit bulk selection. The CLI takes one visible inventory from one selected gateway, preflights the entire selection, rejects duplicates or unknown names before mutation, and processes at most 128 targets sequentially. Bulk restart selects enabled servers only. A dry run may read that inventory but does not dispatch mutations.
+Name the servers, or use `--all`. Leaving the name out never means all.
 
 ```bash
 labby server restart alpha beta --timeout 30s
@@ -154,21 +165,25 @@ labby server restart alpha --no-wait
 labby server disable alpha beta --dry-run
 ```
 
-The default restart waits for the shared gateway transaction within the supplied per-server budget. A successful CLI result requires a completed transaction and a connected replacement. `--no-wait` reports acceptance, not completion. A timeout or lost response is never replayed against the same or another target; the gateway may continue its already-started operation. The shared backend retains in-flight restart deduplication. Repeated enable/disable state updates do not rewrite matching durable configuration or replace an already-matching pool; credential changes and reconciliation of divergent state are not skipped.
+Labby checks the whole list first and refuses unknown or repeated names before it changes anything. Then it does one server after the other, up to 128. `restart --all` takes only the servers that are on.
 
-Lifecycle output is an aggregate result on stdout, including partial failures: selected count, failure count, destination, Team ID, request ID, and one outcome per target. The exit status is nonzero when any target fails. Each target outcome is logged at default verbosity with that request ID, elapsed time, and error classification, without raw payloads. Preflight failures still use the normal stderr error envelope. Partial completion is not an atomic rollback; inspect the individual outcomes before retrying.
+**A restart waits** until the server is back and connected, for as long as you allow for each. `--no-wait` only says that the restart was accepted. If time runs out or the answer is lost, Labby doesn't send it again, and the restart may still go on. Turning on a server that is on already changes nothing, unless its sign-in changed or it isn't in the state it should be.
 
-## Errors, output, and logs
+You get one result with the number chosen, the number that failed, and a line for each server. If one fails, the exit status says so, and **the others aren't undone**. Look at each line before you try again. The same lines are in the log, with the request ID and the time each took.
 
-Finite structured operations honor `--json`. Failures that prevent a result are one JSON error envelope on stderr with no console-log prefix; result data stays on stdout. Commands reporting multiple outcomes, including lifecycle operations, `server test`, `server import` and completion refresh, retain their structured partial-result document on stdout and signal failure through a nonzero exit status. The stdio MCP transport reserves stdout for protocol bytes. Output-option discovery stops at `--`; a forwarded program's `--json` or `--color` argument cannot change Labby's parser diagnostics or help styling. Human errors are printed independently of tracing, so `--quiet` or `LABBY_LOG=off` cannot suppress the actual failure.
+## Errors, output and logs
 
-A reader that closes the output early, as in `labby logs | head`, ends the command quietly: the rest of the output is dropped, nothing goes to stderr, and the exit status is the one the command would have had anyway. A change that the command makes is still made. `labby proxy` shuts down cleanly if nobody reads its ready output. When stdout cannot be written for any other reason, such as a full disk, the command exits 1 with the normal error envelope on stderr (JSON under `--json`). That envelope reports the lost output, not a failed operation: the command may already have completed, so check the current state before repeating it.
+**An error says** what kind it is, which command failed and where, whether something may have changed, and what to do next. Most have a request ID, to find it in the logs. When Labby isn't sure whether something changed, it says so.
 
-Human errors report the stable error kind, complete command path, origin, side-effect classification, and recovery guidance. Runtime failures include a request ID. The same existing error contract drives JSON output. Unknown or possible side effects are never relabeled as safely unexecuted.
+**With `--json`**, results go to standard output, and an error is one JSON object on standard error. Commands with several results, such as `server test`, `server import`, a refresh of completion or a restart of several, give what they have on standard output and show a failure by their exit status. `labby mcp` uses standard output only for the app it talks to. What comes after `--` belongs to the other program, its `--json` too.
 
-Command-boundary logs record request ID, command path, elapsed time, outcome, and error/recovery classifications. They do not record raw argv, source code, parameter payloads, or raw error strings. Existing redactors handle sensitive details and bounded previews. Use `-v` for diagnostic events, `-vv` for trace detail, and `--quiet` to suppress console chatter. Explicit log filter configuration remains authoritative. An unavailable file-log sink does not panic or corrupt the structured error response.
+**`--quiet` and `LABBY_LOG=off` never hide the error itself.** `-v` shows more, and `-vv` shows everything. A log filter that you set yourself still counts.
 
-`setup`, `config`, `state`, `auth login`, and `auth owner link` refuse a mistake in their input before they change anything: a bad or missing option, a path that cannot be used, or an environment variable that the command needs. Every command does so for a relative `LABBY_HOME`. The error then has the kind `invalid_param` and `side_effects` `none_expected`, and its message names the option, path, or variable to correct. An `internal_error` with unknown side effects is left for failures that Labby cannot attribute to the input. Branch on the kind, not on the exit status: the status is only promised to be nonzero.
+**If you cut the output off**, as in `labby logs | head`, the command ends quietly, with the status it would have had. A change that it makes is still made. If the output can't be written for another reason, such as a full disk, the command ends with 1. **It may have done its work all the same**, so look before you repeat it.
+
+**A mistake in what you typed changes nothing.** `setup`, `config`, `state`, `auth login` and `auth owner link` check their options, paths and environment variables first, and every command does so for a `LABBY_HOME` that isn't a full path. The error is then `invalid_param`, with `side_effects` `none_expected`, and names what to correct. `internal_error` is for what Labby can't explain by your input. In a script, look at the kind of error and not at the exit status: that is only promised not to be 0.
+
+Logs keep the request ID, the command, the time it took and how it ended. They never keep the options you typed, scripts, input or the raw error.
 
 ```bash
 labby logs --lines 50
@@ -178,30 +193,33 @@ labby logs journal --lines 100
 labby logs journal --follow
 ```
 
-The default `logs` command reads a bounded local rolling-log query and terminates. It supports severity, service, action, filename, and text/request-ID filters. It does not depend on systemd or probe other machines. `logs journal` explicitly selects the existing deployment journal backend. Streaming requires `--follow`; failures do not silently switch log sources. Journal output is raw text, so `logs journal --json` is rejected before starting any external process.
+`labby logs` reads the log files on this computer and ends. You can filter by level, service, action, file name, text or request ID. `labby logs journal` reads the service's log in the system, and `--follow` keeps showing new lines. It gives plain text, so it refuses `--json`. If one of the two fails, Labby doesn't switch to the other.
 
-Destructive actions retain shared `ActionSpec.destructive` policy and existing explicit confirmations. Missing confirmation in a noninteractive session produces an actionable error rather than an invisible prompt: `server remove` and `snippet remove` return `confirmation_required` until `-y`/`--yes` is passed. Declining the prompt returns `cancelled` with `side_effects: none_expected`. Local adapter previews return redacted parameters with `dry_run: true`, `executed: false`, and no operation dispatch. Operations such as `server import --dry-run` dispatch to an explicitly read-only shared gateway preview so selection, tombstone, and conflict semantics cannot diverge from execution; the gateway returns before configuration persistence or runtime reconciliation. A preview does not imply that unsupported operations have gained dry-run support.
+**Before something that can't be undone, `labby` asks.** In a script, where it can't ask, `server remove` and `snippet remove` answer `confirmation_required` until you add `-y` or `--yes`. If you say no, you get `cancelled` and nothing has changed.
 
-## Breaking migration and rollout
+**A dry run changes nothing.** It shows what would be sent, with the secrets hidden, and says `dry_run: true` and `executed: false`. `server import --dry-run` asks the running Labby, so that you see exactly what the import would choose, and nothing is saved. Not every command has a dry run.
 
-Old command prefixes are rejected with migration advice, not retained as executable hidden aliases. Update scripts, copied commands, installed completion files, and native update schedules before treating the migration as deployed.
+## Move from an older version
 
-`labby host install` copies the running binary into `~/.local/bin`. It prints `installed -> PATH`, or `{"path":"PATH"}` with `--json`; a note that the directory is not on `PATH` goes to stderr in both formats.
+Old commands no longer work. They tell you the new one. Before you update, change your scripts, saved commands, completion files and update schedules. Updating Labby doesn't do that for you.
 
-The host updater installs the release binary on this host. Native schedule configuration is now `labby host update auto enable|disable|status`; newly generated launchd jobs invoke `labby host update --automatic`. Existing jobs created by older releases must be refreshed with `labby host update auto enable` as part of rollout. This branch does not silently change installed schedules.
+`labby host install` copies the program you are running into `~/.local/bin` and prints `installed -> PATH`, or `{"path":"PATH"}` with `--json`. If that folder isn't on your `PATH`, it says so on standard error.
 
-The N-minus-one qualification driver selects the installed binary's grammar using a read-only help probe before performing an operation. That historical test compatibility is not a public command alias and never retries a failed mutation under another spelling.
+`labby host update` installs a release on this computer. Automatic updates are now `labby host update auto enable|disable|status`. **If an older version made your update schedule, run `labby host update auto enable` once**, because the new one runs `labby host update --automatic`.
 
-Named contexts, guided creation, cached completion, explicit duration units, and lifecycle completion/bulk behavior are included in this migration. External scripts and already-installed native jobs still require rollout coordination; modifying repository consumers does not update another host automatically.
+When we test an update from the version before, the test first looks at which commands the installed program has. That is only for the test: no old names are hidden in the program, and a failed change is never tried again under another name.
 
-## Verification
+## How we test it
 
-`crates/labby/tests/cli_contract.rs` verifies public naming, fully qualified help for every public path, offline help with invalid configuration, canonical operands, migration errors, clean JSON, redacted previews, bounded logs, and correlation evidence. CLI unit tests preserve typed lowering and patch/replacement behavior; execution tests prove that a remote failure cannot invoke the local broker. Contract tests compare the complete JSON inventory exactly, inject invalid command names and aliases as negative controls, and verify that the controls fail for the intended reason. They snapshot actual installation files around offline discovery, preview, and refused removal, then prove confirmed removal really changes state. They also assert that snippet commands with a configured server never fall back to the local store. The plugin-validation recipe is parsed by the real CLI so stale command spellings fail the suite.
+`crates/labby/tests/cli_contract.rs` tests the names, the help for every command (also with broken settings), the messages for old names, clean JSON, hidden secrets, logs and request IDs. It compares the whole list of commands, adds wrong names to see that the test notices, and checks the files before and after: a dry run or a refused removal changes nothing, and a confirmed one does. It also checks that snippet commands never fall back to this computer.
 
-`cli_workflows` verifies context persistence, destination/Team/credential isolation, noninteractive creation, redacted config reads, and duration conversion. `cli_completion` verifies cache expiry, corruption, authority separation, partial refresh, and generated shell wrapper behavior. `cli_lifecycle` checks observed completion, per-target outcomes, mutation counts, and actual persisted log records, including numeric elapsed time and matching request IDs. Shared gateway tests exercise real manager idempotence, bounded restart dispatch, in-flight deduplication, and completion after callers stop waiting.
+- `cli_workflows` tests contexts, keeping Labbys, Teams and sign-ins apart, adding a server without questions, hidden secrets and times.
+- `cli_completion` tests old and damaged lists, keeping them apart, partial refreshes and the shell scripts.
+- `cli_lifecycle` tests restarts, results for each server, and what is in the log.
+- The gateway's own tests cover repeated changes, time limits, double restarts, and restarts that finish after nobody waits.
 
-Regenerate artifacts through `cargo run -p labby --features all -- docs generate`, then run the matching `docs check` from the repository root. Generated references use the same command inventory as executable help.
+After you change a command, run `cargo run -p labby --features all -- docs generate`, then `docs check`, both from the repository's folder.
 
-## Supported product boundary
+## Not in the command line
 
-The CLI does not include ACP sessions, Registry browsing/installing, Marketplace product commands, Fleet enrollment, Deploy-product commands, or retired Agent Artifact Manager workspaces. Historical contracts remain in Git history. File Stash has no bespoke CLI tree; its shared actions use authenticated API/MCP adapters and its file bytes use HTTP upload/download routes.
+There are no commands for chats, for browsing registries or marketplaces, or for the old Fleet, Deploy and Agent Artifact Manager. Git history has those. Stash has no commands either: use the web page, an app that is signed in, or the web API.
