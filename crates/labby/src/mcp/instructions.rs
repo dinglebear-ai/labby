@@ -90,9 +90,9 @@ const ARTIFACTS_END: &str = ", plus `as: \"base64\"` or `as: \"text\"` if it tak
 
 /// Render the instructions for one caller.
 pub(super) fn server_instructions(context: &InstructionsContext) -> String {
-    let mut out = String::from("Labby connects you to the user's MCP servers, skills and files.");
+    let mut out = String::from("Labby exposes the tools and resources available to this caller.");
     if let Some(code_mode) = &context.code_mode {
-        out.push_str(" Most of their tools are not in your list: before you say something can't be done, search with `codemode.search()` in ");
+        out.push_str(" Find upstream tools with `codemode.search()` in ");
         out.push_str(match (code_mode.execute, code_mode.read) {
             (true, true) => "`codemode` or read-only `codemode_read`.",
             (true, false) => "`codemode`.",
@@ -154,7 +154,9 @@ fn push_code_mode(out: &mut String, code_mode: &CodeModeInstructions, stash: Opt
             "Search also finds skills, prompts, commands and subagents."
         },
     );
-    out.push_str(" Variables do not carry over between runs.");
+    out.push_str(
+        " Check `codemode.describe(path)` for exact inputs. Variables reset between runs.",
+    );
     if code_mode.resources {
         out.push_str(" `codemode.listResources(server)` lists a server's resources");
         out.push_str(if code_mode.admin {

@@ -12,10 +12,10 @@ use super::capability_call::CapabilityCallError;
 use super::catalog_pagination;
 use super::checked_call_input::InputCallError;
 use super::entries::resolve_request_exposure_policy;
+use super::helpers::upstream_tool_limit;
 use super::helpers::{DISCOVERY_TIMEOUT, cached_upstream_tool};
 use super::logging::{UpstreamRequestLog, log_upstream_request_start};
 use super::resource_links::ResourceLinks;
-use super::tools::MAX_UPSTREAM_TOOLS;
 
 pub(crate) struct CheckedToolCall<T> {
     pub(crate) result: CallToolResult,
@@ -190,7 +190,7 @@ impl UpstreamPool {
                             kind: "upstream_error",
                             message,
                         })?;
-                let tools = catalog_pagination::list_tools(&peer, budget, MAX_UPSTREAM_TOOLS)
+                let tools = catalog_pagination::list_tools(&peer, budget, upstream_tool_limit())
                     .await
                     .map_err(|error| CheckedToolCallError::Catalog {
                         kind: error.kind(),

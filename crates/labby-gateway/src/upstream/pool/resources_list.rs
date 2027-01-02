@@ -345,7 +345,7 @@ impl UpstreamPool {
                 catalog_pagination::list_tools(
                     &peer,
                     self.request_timeout,
-                    super::tools::MAX_UPSTREAM_TOOLS,
+                    super::helpers::upstream_tool_limit(),
                 )
                 .await
                 .map_err(|error| error.into_service_error(&config.name))

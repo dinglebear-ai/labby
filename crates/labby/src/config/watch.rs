@@ -111,6 +111,7 @@ const STARTUP_ENV_NAMES: &[&str] = &[
     "LABBY_STDIO_SANDBOX_",
     "LABBY_UPSTREAM_DISCOVERY_CONCURRENCY",
     "LABBY_UPSTREAM_MAX_RESPONSE_BYTES",
+    "LABBY_UPSTREAM_MAX_TOOLS",
 ];
 
 /// Whether `LABBY_CONFIG_WATCH` leaves the watcher on (default: on).

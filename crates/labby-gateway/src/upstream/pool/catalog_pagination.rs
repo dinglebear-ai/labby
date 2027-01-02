@@ -562,6 +562,8 @@ pub(super) async fn list_resource_templates_with_budget(
 #[cfg(test)]
 mod empty_cursor_tests;
 #[cfg(test)]
+mod large_catalog_tests;
+#[cfg(test)]
 #[allow(clippy::disallowed_methods)] // test fixtures construct upstream Tool values directly
 mod tests {
     use std::sync::Arc;

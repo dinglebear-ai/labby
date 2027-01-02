@@ -462,6 +462,7 @@ impl GatewayManager {
         crate::upstream::pool::install_max_response_bytes_default(
             cfg.gateway.upstream_max_response_bytes,
         );
+        crate::upstream::pool::install_upstream_tool_limit_default(cfg.gateway.upstream_max_tools);
         crate::upstream::pool::install_upstream_stderr_level_default(
             cfg.gateway.upstream_stderr_level.clone(),
         );
@@ -1395,6 +1396,7 @@ async fn reconcile_snapshot(
 
 pub(super) struct PublishedPoolDefaults {
     max_response_bytes: Option<usize>,
+    tool_limit: Option<usize>,
     stderr_level: Option<String>,
     discovery_concurrency: Option<usize>,
 }
@@ -1403,6 +1405,7 @@ impl PublishedPoolDefaults {
     pub(super) fn capture() -> Self {
         Self {
             max_response_bytes: crate::upstream::pool::published_max_response_bytes_default(),
+            tool_limit: crate::upstream::pool::published_upstream_tool_limit_default(),
             stderr_level: crate::upstream::pool::published_upstream_stderr_level_default(),
             discovery_concurrency:
                 crate::upstream::pool::published_upstream_discovery_concurrency_default(),
@@ -1411,6 +1414,7 @@ impl PublishedPoolDefaults {
 
     pub(super) fn restore(self) {
         crate::upstream::pool::install_max_response_bytes_default(self.max_response_bytes);
+        crate::upstream::pool::install_upstream_tool_limit_default(self.tool_limit);
         crate::upstream::pool::install_upstream_stderr_level_default(self.stderr_level);
         crate::upstream::pool::install_upstream_discovery_concurrency_default(
             self.discovery_concurrency,
