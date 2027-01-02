@@ -2,8 +2,8 @@
 name: docker-host-inventory
 title: "Docker Host Inventory"
 created: "2026-09-16"
-updated: "2026-09-16"
-description: Inventory one Docker host over key-only SSH with compact inspect data, recent logs, mounts, networks, ports, state, and image digest drift
+updated: "2027-01-02"
+description: List the containers on one Docker machine over SSH, with state, folders, networks, ports, recent logs and available image updates
 tags: [homelab, docker, ssh, inventory, readonly]
 tools:
   - claude-macpoo::Bash
@@ -47,19 +47,17 @@ inputs:
 
 # Docker Host Inventory
 
-Reusable one-host primitive. Host identity is resolved before Docker enumeration. Container detail groups fan out concurrently. Image drift checks depend on the actual image references returned by the detail stage. Update checks never pull images.
+This snippet lists the containers on 1 Docker machine, with their state, folders, networks, ports and recent logs, and tells you which images have an update. It never downloads images. Other homelab snippets use it for each machine.
 
-The fixed `claude-macpoo::Bash` controller must exist on the selected gateway.
-Registry comparisons require remote `timeout` and Docker Buildx; missing tools,
-registry access failures, and images without a local digest produce `unknown`,
-not a confirmed update state. `docker_available` records executable discovery,
-not a separate daemon-health assertion. Detail batches bound containers per
-command but do not cap total jobs or extend the Code Mode deadline.
+It first checks which machine it is on, then lists the containers, reads their details in groups at the same time, and last looks for updates of the images it found.
 
-The returned inventory contains selected inspect fields, mount paths, and raw
-recent container logs. It is not a redacted log export. The enclosing homelab
-workflow persists this payload in an artifact, so choose `log_lines` and the
-target hosts with that output in mind.
+Good to know:
+
+- It needs the `claude-macpoo::Bash` tool on your Labby.
+- To look for updates, the machine needs `timeout` and Docker Buildx. If one is missing, if the registry can't be reached, or if an image has no local digest, the update state is `unknown`.
+- `docker_available` means that the `docker` program was found, not that Docker itself works.
+- The size of a group limits how many containers 1 command reads. It doesn't limit the number of commands or give the Code Mode run more time.
+- **The result holds folder paths and recent container logs as they are, with nothing hidden.** The homelab snippet that uses this one saves them in an artifact file. Keep that in mind when you choose `log_lines` and the machines.
 
 ```js
 async (o = {}) => {

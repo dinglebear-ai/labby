@@ -2,8 +2,8 @@
 name: homelab-docker-inventory
 title: "Homelab Docker Inventory"
 created: "2026-09-15"
-updated: "2026-09-16"
-description: Discover key-auth homelab hosts, inventory Docker across reachable machines, and return a structured artifact and compact summary
+updated: "2027-01-02"
+description: List the Docker containers on all homelab machines you can reach with an SSH key, with a short summary and the full report as a file
 tags: [homelab, docker, ssh, inventory, ops, readonly]
 tools:
   - claude-macpoo::Bash
@@ -53,19 +53,15 @@ inputs:
 
 # Homelab Docker Inventory
 
-Thin orchestration snippet. SSH discovery is a required dependency, then independent Docker hosts fan out through the reusable one-host inventory snippet. The complete machine-readable report is written as an artifact while the direct result stays compact.
+This snippet lists the Docker containers on all machines in your homelab that it can reach. You get a short summary back, and the full report is saved as an artifact file.
 
-The dependencies are [`homelab-ssh-targets`](homelab-ssh-targets.md) and
-[`docker-host-inventory`](docker-host-inventory.md); all nested work shares one
-Code Mode execution deadline and snippet/call budget. `codemode.batch` does not
-limit the number of simultaneously started hosts. A small receipt cannot make
-an arbitrarily large fleet fit those limits.
+It uses 2 other snippets. [`homelab-ssh-targets`](homelab-ssh-targets.md) first finds the machines it can reach with SSH. Then [`docker-host-inventory`](docker-host-inventory.md) looks at each Docker machine, all at the same time.
 
-`ok` reports inventory-stage errors. Always inspect `partial`, discovery
-warnings, unreachable targets, and unknown image-update states too: zero
-inventoried hosts can still return `ok: true`. Artifact sanitization removes
-selected controller/config paths and identity-file details; the per-host
-inventory still contains mount paths and raw container logs.
+Good to know:
+
+- All of this shares the time limit and the limits on snippets and calls of 1 Code Mode run. `codemode.batch` doesn't limit how many machines start at once, so a very large homelab may not fit, even though the summary is short.
+- `ok` only tells you about errors while listing containers. It can be `true` even when no machine was listed. So always look at `partial`, the warnings, the machines it couldn't reach and the images with an unknown update state too.
+- The saved report leaves out some paths of the machine that runs the snippet, paths of its settings and details of SSH key files. It still holds folder paths and the containers' logs as they are.
 
 ```js
 async (o = {}) => {
