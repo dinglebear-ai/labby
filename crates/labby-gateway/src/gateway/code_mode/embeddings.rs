@@ -220,7 +220,7 @@ async fn read_tei_body_capped(response: reqwest::Response) -> Result<Vec<u8>, To
     read_tei_body_capped_with_limit(response, TEI_MAX_RESPONSE_BYTES).await
 }
 
-async fn read_tei_body_capped_with_limit(
+pub(super) async fn read_tei_body_capped_with_limit(
     response: reqwest::Response,
     max_response_bytes: usize,
 ) -> Result<Vec<u8>, ToolError> {
