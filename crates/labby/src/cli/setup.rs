@@ -913,11 +913,8 @@ async fn run_host_service_command(args: HostServiceArgs, format: OutputFormat) -
             if install_self_flag {
                 let source = std::env::current_exe()?;
                 run_host_service_logged("host_service.install", format, || async move {
-                    crate::dispatch::setup::host_service::install_self_transaction(
-                        &source,
-                        wait.choice(),
-                    )
-                    .await
+                    crate::dispatch::setup::host_service::install_with_model(&source, wait.choice())
+                        .await
                 })
                 .await?;
                 return Ok(ExitCode::SUCCESS);

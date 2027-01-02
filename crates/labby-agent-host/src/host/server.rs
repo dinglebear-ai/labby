@@ -585,6 +585,8 @@ pub(super) struct Inner<S, P, A, M> {
     readers: Arc<Semaphore>,
     /// Held while an import adds chats.
     importing: tokio::sync::Mutex<()>,
+    topic_root: OnceLock<PathBuf>,
+    topic_model: OnceLock<Option<crate::topic_model::Model>>,
     search_slot: Semaphore,
     history_search: OnceLock<history_search::Search>,
     mcp_tokens: OnceLock<Arc<dyn McpTokens>>,
@@ -729,6 +731,8 @@ where
                 starting: AtomicUsize::new(0),
                 readers: Arc::new(Semaphore::new(MAX_READERS)),
                 importing: tokio::sync::Mutex::default(),
+                topic_root: OnceLock::new(),
+                topic_model: OnceLock::new(),
                 search_slot: Semaphore::new(1),
                 history_search: OnceLock::new(),
                 mcp_tokens: OnceLock::new(),
@@ -795,6 +799,11 @@ where
     /// effect without their asking.
     pub fn settings_changed(&self, change: serde_json::Map<String, Value>) {
         self.inner.dispatcher.lock().settings_changed(change);
+    }
+
+    /// Select the installation's verified local embedding cache. Does not download.
+    pub fn set_topic_root(&self, root: PathBuf) {
+        drop(self.inner.topic_root.set(root));
     }
 
     /// Enable explicit, ephemeral chat topic search against the configured TEI endpoint.

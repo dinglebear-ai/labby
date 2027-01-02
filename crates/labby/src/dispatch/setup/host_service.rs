@@ -390,6 +390,8 @@ pub(crate) async fn install(wait: Wait) -> Result<HostServiceOutcome, ToolError>
     let _transaction = acquire_host_service_transaction_lock()?;
     prepare_host_service_mutation().await?;
     let address = preflight_port_available("install").await?;
+    labby_agent_host::topic_model::install(Path::new(labby_agent_host::topic_model::SYSTEM_ROOT))
+        .await;
     let path = unit_path();
     let text = unit_text();
     std::fs::create_dir_all(unit_dir()).map_err(io_error)?;
@@ -413,7 +415,7 @@ pub(crate) async fn provision() -> Result<HostServiceOutcome, ToolError> {
     if Path::new(SYSTEM_BINARY).exists() {
         return install(Wait::Not).await;
     }
-    install_self_transaction(&std::env::current_exe().map_err(io_error)?, Wait::Not).await
+    install_with_model(&std::env::current_exe().map_err(io_error)?, Wait::Not).await
 }
 
 fn persist_previous_host_release_at(
@@ -1125,6 +1127,16 @@ fn commit_upgrade_journal_as_previous_at(
         return Err(error);
     }
     remove_directory_if_present(garbage)
+}
+
+/// Only an explicit installation may download models, never a service restart.
+pub(crate) async fn install_with_model(
+    source: &Path,
+    wait: Wait,
+) -> Result<HostServiceOutcome, ToolError> {
+    labby_agent_host::topic_model::install(Path::new(labby_agent_host::topic_model::SYSTEM_ROOT))
+        .await;
+    install_self_transaction(source, wait).await
 }
 
 pub(crate) async fn install_self_transaction(

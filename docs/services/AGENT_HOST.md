@@ -2872,14 +2872,24 @@ The official client also runs against a whole Labby: see
 ## Topic search
 
 The Phoenix Web thread picker filters titles in the browser. Choose **Find
-conversations by topic** to search early messages on the agent host without
-installing a model, enabling a flag or setting up a service. Local search
-prioritizes exact phrases, then matching words. It sends no excerpts to an
-embedding service. No transcript index is built.
+conversations by topic** to search early messages on the selected Labby host.
+Native Linux and macOS server setup downloads the [Potion base 8M model](https://huggingface.co/minishlab/potion-base-8M/tree/bf8b056651a2c21b8d2565580b8569da283cab23)
+and tokenizer (MIT, 30.9 MB total) over HTTPS. Setup checks both file sizes
+and SHA-256 digests before replacing files. Valid files are reused.
+The cache is under `models/potion-base-8M-bf8b0566` in
+`/usr/local/share/labby` on Linux or the installation root on macOS.
+Set `LABBY_SKIP_TOPIC_MODEL=1` during setup to skip the download. Client-only
+setup, config-only setup and searches do not download weights.
 
-If Code Mode already has a TEI URL, Labby offers semantic ranking as an
-optional enhancement. The picker discloses the exact endpoint and workspace.
-Each page requires separate consent for semantic ranking. Use only a trusted
+The host checks the files again on first local search. It ranks exact phrases
+first and uses static word-piece vectors to surface related messages on CPU.
+If the model is absent or corrupt, word matching still works. Rerun server
+setup to repair the cache. No transcript index or separate model server is
+required. No chat excerpts go to the model download site.
+
+If Code Mode already has a TEI URL, Labby also offers remote ranking.
+The picker discloses the endpoint and workspace. Each page requires separate
+consent before sending text to that service. Use only a trusted
 embedding endpoint: it receives the query and up to three **initial human
 message excerpts** per chat (each at most 1,500 characters) and may keep its
 own request logs. Labby keeps neither raw transcripts nor vectors outside the

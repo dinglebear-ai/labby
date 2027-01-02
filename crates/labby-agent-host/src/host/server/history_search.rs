@@ -232,8 +232,29 @@ where
         }
         values
     } else {
-        let words = local_terms(query);
-        texts.iter().map(|text| local_score(&words, text)).collect()
+        let host = Arc::clone(inner);
+        tokio::task::spawn_blocking(move || {
+            let model = host
+                .topic_model
+                .get_or_init(|| crate::topic_model::Model::installed(host.topic_root.get()?));
+            let words = local_terms(&texts[0]);
+            let vector = model.as_ref().map(|m| m.vector(&texts[0]));
+            texts
+                .iter()
+                .map(|text| {
+                    let words_score = local_score(&words, text);
+                    if let (Some(m), Some(q)) = (model, vector.as_ref()) {
+                        let semantic = m.similarity(q, text);
+                        if semantic > 0.0 {
+                            return words_score.max(0.85 * semantic);
+                        }
+                    }
+                    words_score
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .map_err(|_| rpc_error(rpc_codes::INTERNAL_ERROR, "Local ranking could not finish."))?
     };
     let mut searched = 0;
     let current = inner

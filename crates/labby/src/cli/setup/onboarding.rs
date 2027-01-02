@@ -1184,7 +1184,7 @@ async fn apply_native_server(plan: &SetupPlan) -> Result<serde_json::Value> {
         let token = configure_server_env(env_path, plan)?;
         chown_tree(Path::new("/home/labby/.labby"), "labby")?;
         let executable = std::env::current_exe().context("resolve current Labby executable")?;
-        let outcome = crate::dispatch::setup::host_service::install_self_transaction(
+        let outcome = crate::dispatch::setup::host_service::install_with_model(
             &executable,
             crate::dispatch::setup::host_service::Wait::Not,
         )
@@ -1242,6 +1242,7 @@ async fn apply_native_server(plan: &SetupPlan) -> Result<serde_json::Value> {
             )
             .await?;
         }
+        labby_agent_host::topic_model::install(&invoking_installation_root(plan)?).await;
         install_macos_service(plan)?;
         configure_local_client(plan, token.as_deref())?;
         return Ok(json!({

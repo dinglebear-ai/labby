@@ -134,7 +134,7 @@ export function PhoenixThreadSearch({ host, workspace, threads, empty, renderThr
       {topics && !compact && info?.available && <div className="grid gap-2 rounded-md border border-aurora-border-default bg-aurora-control-surface p-2 text-xs">
         {olderOffset != null
           ? <p className="text-aurora-text-muted">Search the next page of older chats.</p>
-          : <p className="text-aurora-text-muted">Find words or phrases in the first messages of past chats.</p>}
+          : <p className="text-aurora-text-muted">Search the first messages of past chats by topic or phrase.</p>}
         <label className="grid gap-1"><span className="font-semibold">Workspace</span><select
           className="h-8 w-full min-w-0 rounded-md border border-aurora-control-outline bg-aurora-control-surface px-2 text-xs focus-visible:ring-2 focus-visible:ring-aurora-accent-primary"
           value={scope} disabled={busy || formMode === 'older'} onChange={event => { chooseWorkspace(event.target.value); setConsentKey(''); resetResult() }}>
@@ -142,7 +142,7 @@ export function PhoenixThreadSearch({ host, workspace, threads, empty, renderThr
         </select></label>
         {info.localOnly && !consent && <p className="text-aurora-text-muted">Searches up to {info.limit} past chats on this host. No excerpts sent to an embedding service.</p>}
         {info.endpoint && <label className="flex items-start gap-2"><input className="mt-0.5" type="checkbox" checked={consent}
-          onChange={event => setConsentKey(event.target.checked ? currentConsentKey : '')}/><span className="min-w-0 break-words">Use semantic search for this page. Send the query and up to three early excerpts per chat to <span className="break-all">{info.endpoint}</span>. It may log requests.</span></label>}
+          onChange={event => setConsentKey(event.target.checked ? currentConsentKey : '')}/><span className="min-w-0 break-words">Use this embedding service instead for this page. Send the query and up to three early excerpts per chat to <span className="break-all">{info.endpoint}</span>. It may log requests.</span></label>}
         <div className="flex gap-1.5">
           <Button className="flex-1" size="sm" type="button" disabled={!query.trim() || (!info.localOnly && !consent) || busy} onClick={() => void search(olderOffset ?? 0)}>{busy ? 'Searching…' : olderOffset != null ? 'Search this older page' : 'Search topics'}</Button>
           {result && <Button size="sm" variant="outline" type="button" disabled={busy} onClick={() => { setConsentKey(''); setFormMode(null) }}>Cancel</Button>}
