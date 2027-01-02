@@ -351,3 +351,45 @@ fn js_describe_keeps_future_catalog_kinds_metadata_only() {
     assert!(markdown.contains("- kind: `skill`"), "{markdown}");
     assert!(!markdown.contains("Parameters (TypeScript)"), "{markdown}");
 }
+
+#[test]
+fn repeated_search_reuses_local_fields_without_reusing_query_backed_rows() {
+    let tool = CodeModeDiscoveryEntry::from_catalog(&CatalogDescriptor::tool(
+        "alpha",
+        "find_disk",
+        "État des disques",
+        None,
+        None,
+    ));
+    let preamble = generate_discovery_js(&[tool], 0.5, &[]).unwrap();
+    let script = format!(
+        r"{preamble}
+        let round = 0;
+        globalThis.callTool = async (id) => {{
+            if (id.endsWith('semantic_rank')) return {{ranked:[{{id:'remote',score:1}},{{id:'missing',score:0.5}}]}};
+            round++;
+            return {{entries:round===1?[{{id:'remote',name:'other',path:'remote.other',namespace:'remote',kind:'tool',description:'different'}}]:[]}};
+        }};
+        (async()=>{{
+          const hits=[];
+          for(let i=0;i<2;i++) hits.push((await codemode.search('état')).results.map(x=>x.path).sort());
+          globalThis.result=JSON.stringify(hits);
+        }})();"
+    );
+    let mut config = crate::js::Config::default();
+    config.memory_limit(8 * 1024 * 1024);
+    let runtime = crate::js::Runtime::new(config).unwrap();
+    runtime
+        .context()
+        .with(|cx| cx.eval::<(), _>(script))
+        .unwrap();
+    runtime.resolve_pending_jobs().unwrap();
+    let result: String = runtime
+        .context()
+        .with(|cx| cx.globals().get("result"))
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"[["alpha.find_disk","remote.other"],["alpha.find_disk"]]"#
+    );
+}

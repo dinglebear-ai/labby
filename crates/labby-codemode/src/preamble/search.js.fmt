@@ -2,6 +2,14 @@
 globalThis.codemode = globalThis.codemode || {{}};
 var codemode = globalThis.codemode;
 var __codemodeDiscovery = {json};
+// Scoped to this execution's injected catalog. Never index dynamic artifacts
+// here: their visibility and descriptions are refreshed on each query.
+var __codemodeFieldIndex = new WeakMap();
+var __codemodeLocalById = Object.create(null);
+for (var li = 0; li < __codemodeDiscovery.length; li++) {{
+  var local = __codemodeDiscovery[li];
+  if (!__codemodeLocalById[local.id]) __codemodeLocalById[local.id] = local;
+}}
 var __codemodeWithheld = {withheld_json};
 var __codemodeWithheldAdvice = {advice_json};
 function __codemodeSumTools(items) {{
@@ -99,7 +107,7 @@ codemode.search = async function(input) {{
   // Keep query-backed catalogs out of the injected preamble. A search pulls
   // only a bounded result page and merges it with this execution's authorized
   // local catalog.
-  var searchEntries = __codemodeDiscovery.slice();
+  var searchEntries = __codemodeDiscovery;
   var queryBackedById = Object.create(null);
   var artifactSearchIncomplete = false;
   var artifactSearchIncompleteSources = [];
@@ -109,12 +117,10 @@ codemode.search = async function(input) {{
       ? artifactResponse.incompleteSources : [];
     artifactSearchIncomplete = artifactSearchIncompleteSources.length > 0;
     var artifactEntries = artifactResponse && Array.isArray(artifactResponse.entries) ? artifactResponse.entries : [];
-    var knownIds = Object.create(null);
-    for (var localIndex = 0; localIndex < searchEntries.length; localIndex++) knownIds[searchEntries[localIndex].id] = true;
+    if (artifactEntries.length) searchEntries = __codemodeDiscovery.slice();
     for (var remoteIndex = 0; remoteIndex < artifactEntries.length; remoteIndex++) {{
       var remoteEntry = artifactEntries[remoteIndex];
-      if (remoteEntry && remoteEntry.id && !knownIds[remoteEntry.id]) {{
-        knownIds[remoteEntry.id] = true;
+      if (remoteEntry && remoteEntry.id && !__codemodeLocalById[remoteEntry.id] && !queryBackedById[remoteEntry.id]) {{
         searchEntries.push(remoteEntry);
         queryBackedById[remoteEntry.id] = remoteEntry;
       }}
@@ -140,14 +146,18 @@ codemode.search = async function(input) {{
     var entry = searchEntries[i];
     if (hasKindFilter && !kindFilter[String(entry.kind)]) continue;
     searched++;
-    var fields = [
-      [__codemodeNormalize(entry.path), 12],
-      [__codemodeNormalize(entry.name), 10],
-      [__codemodeNormalize(entry.namespace), 8],
-      [__codemodeNormalize(entry.description), 5],
-      [__codemodeNormalize((entry.tags || []).join(" ")), 7],
-      [__codemodeNormalize(entry.kind === "snippet" ? "codemode run snippet" : ""), 9]
-    ];
+    var fields = __codemodeFieldIndex.get(entry);
+    if (!fields) {{
+      fields = [
+        [__codemodeNormalize(entry.path), 12],
+        [__codemodeNormalize(entry.name), 10],
+        [__codemodeNormalize(entry.namespace), 8],
+        [__codemodeNormalize(entry.description), 5],
+        [__codemodeNormalize((entry.tags || []).join(" ")), 7],
+        [entry.kind === "snippet" ? "codemode run snippet" : "", 9]
+      ];
+      if (i < __codemodeDiscovery.length) __codemodeFieldIndex.set(entry, fields);
+    }}
     var covered = 0;
     var score = 0;
     var tokenWeights = [];
@@ -249,22 +259,17 @@ codemode.search = async function(input) {{
     // exclusively within this execution's already-scope-filtered catalog — a
     // security invariant on the host side), so this lookup is safe and will
     // always find a match.
-    for (var d = 0; d < searchEntries.length; d++) {{
-      if (searchEntries[d].id === rid) {{
-        var de = searchEntries[d];
-        if (hasKindFilter && !kindFilter[String(de.kind)]) break;
-        var record2 = {{
-          path: de.path, id: de.id, helper: de.helper, kind: de.kind, namespace: de.namespace,
-          name: de.name, description: de.description, signature: de.signature,
-          safety: de.safety,
-          tools: de.tools,
-          tags: de.tags || [], score: 0, tokenWeights: [], exact: false
-        }};
-        lexicalById[rid] = record2;
-        scored.push(record2);
-        break;
-      }}
-    }}
+    var de = __codemodeLocalById[rid] || queryBackedById[rid];
+    if (!de || (hasKindFilter && !kindFilter[String(de.kind)])) continue;
+    var record2 = {{
+      path: de.path, id: de.id, helper: de.helper, kind: de.kind, namespace: de.namespace,
+      name: de.name, description: de.description, signature: de.signature,
+      safety: de.safety,
+      tools: de.tools,
+      tags: de.tags || [], score: 0, tokenWeights: [], exact: false
+    }};
+    lexicalById[rid] = record2;
+    scored.push(record2);
   }}
   for (var b = 0; b < scored.length; b++) {{
     var lexical = 0;
