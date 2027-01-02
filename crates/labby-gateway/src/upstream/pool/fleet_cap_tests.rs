@@ -221,3 +221,32 @@ async fn a_full_server_leaves_the_prompts_of_others_listed() {
     assert_eq!(small, 2, "live listing");
     assert_eq!(count_of(cached(), "small"), 2, "cached listing");
 }
+
+#[tokio::test]
+async fn healthy_tools_are_sorted_before_the_global_cap_is_applied() {
+    let pool = UpstreamPool::new();
+    let upstream_name: Arc<str> = Arc::from("large");
+    let names = (0..(MAX_UPSTREAM_TOOLS + 50))
+        .rev()
+        .map(|index| format!("tool_{index:04}"))
+        .collect::<Vec<_>>();
+    let name_refs = names.iter().map(String::as_str).collect::<Vec<_>>();
+    let tools = test_upstream_tools(&upstream_name, &name_refs);
+    let entry = healthy_in_process_entry(Arc::clone(&upstream_name), tools);
+    pool.catalog
+        .write()
+        .await
+        .insert("large".to_string(), entry);
+
+    let listed = pool.healthy_tools().await;
+    let listed_names = listed
+        .iter()
+        .map(|tool| tool.tool.name.as_ref())
+        .collect::<Vec<_>>();
+
+    assert_eq!(listed_names.len(), MAX_UPSTREAM_TOOLS);
+    assert_eq!(listed_names.first().copied(), Some("tool_0000"));
+    let last = format!("tool_{:04}", MAX_UPSTREAM_TOOLS - 1);
+    assert_eq!(listed_names.last().copied(), Some(last.as_str()));
+    assert!(listed_names.is_sorted());
+}
