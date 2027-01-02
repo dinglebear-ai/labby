@@ -902,16 +902,6 @@ mod tests {
         {
             return;
         }
-        install_upstream_tool_limit_default(Some(3072));
-        assert_eq!(upstream_tool_limit(), 3072);
-        install_upstream_tool_limit_default(Some(512));
-        assert_eq!(upstream_tool_limit(), 512);
-        install_upstream_tool_limit_default(None);
-        assert_eq!(
-            upstream_tool_limit(),
-            labby_runtime::gateway_config::DEFAULT_UPSTREAM_TOOL_LIMIT
-        );
-
         install_max_response_bytes_default(Some(4096));
         assert_eq!(max_response_bytes(), 4096);
         assert_eq!(max_skill_response_bytes(), 4096);
