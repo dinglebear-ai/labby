@@ -1110,9 +1110,7 @@ async fn run_server(
             .with_skill_library(Arc::clone(&skill_library_runtime.service))
             .with_skill_library_imports(Arc::clone(&skill_library_runtime.imports));
     }
-    let public_relay_store = crate::oauth::public_relay::PublicRelayRegistryStore::new(
-        crate::oauth::public_relay::PublicRelayRegistryStore::default_path(),
-    );
+    let public_relay_store = crate::oauth::public_relay_store();
     let public_relay_registry_path = public_relay_store.path().to_path_buf();
     // The public relay is an optional feature. An absent registry file is the
     // expected "not configured" state, not an error: the manager is installed

@@ -7,7 +7,7 @@ use super::view::{Configured, RelaySource};
 use super::{ACTIONS, dispatch_with_manager};
 use crate::config::LabConfig;
 use crate::dispatch::helpers::TestLabHomeGuard;
-use crate::oauth::public_relay::{PublicRelayRegistryManager, PublicRelayRegistryStore};
+use crate::oauth::public_relay::PublicRelayRegistryManager;
 
 /// A disposable Labby home and the registry a server would hold in it.
 struct Rig {
@@ -20,7 +20,7 @@ impl Rig {
     async fn new() -> Self {
         let home = tempfile::tempdir().unwrap();
         let guard = TestLabHomeGuard::set(home.path().to_path_buf());
-        let store = PublicRelayRegistryStore::new(PublicRelayRegistryStore::default_path());
+        let store = crate::oauth::public_relay_store();
         let manager = PublicRelayRegistryManager::load(store).await.unwrap();
         Self {
             home,

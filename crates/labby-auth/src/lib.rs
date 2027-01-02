@@ -18,6 +18,8 @@ mod authorize_limits_tests;
 pub mod browser_authority;
 #[cfg(test)]
 mod browser_authority_tests;
+#[cfg(feature = "callback-relay")]
+pub mod callback_relay;
 #[cfg(feature = "http-axum")]
 pub mod cimd;
 pub mod config;

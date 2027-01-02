@@ -2408,19 +2408,7 @@ pub struct OauthPreferences {
     pub machines: BTreeMap<String, OauthMachineConfig>,
 }
 
-/// A named OAuth callback relay target.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OauthMachineConfig {
-    /// Full callback target base URL.
-    pub target_url: String,
-    /// Optional operator-facing description.
-    #[serde(default)]
-    pub description: Option<String>,
-    /// Optional preferred callback port for the browser-local listener.
-    #[serde(default)]
-    pub default_port: Option<u16>,
-}
+pub use labby_auth::callback_relay::target::OauthMachineConfig;
 
 /// Admin tool settings.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

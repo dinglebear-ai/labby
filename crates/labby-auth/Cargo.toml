@@ -22,6 +22,9 @@ upstream-oauth-rmcp = ["dep:rmcp-client", "dep:oauth2", "dep:anyhow", "dep:futur
 # Axum HTTP middleware and OAuth route handlers. Runtime crates that only need
 # auth storage or outbound upstream OAuth should leave this off.
 http-axum = ["dep:axum", "dep:tower", "dep:labby-runtime"]
+# The OAuth callback relay: the loopback listener, and the registry and forwarder
+# behind Labby's public callback address. Only the product needs it.
+callback-relay = ["http-axum", "dep:bytes", "dep:tempfile"]
 # Explicit real-daemon fixture injection. Activated only by Labby's test-only
 # proxy-testkit feature; never part of a production feature slice.
 testkit = ["test-helpers"]
@@ -31,6 +34,8 @@ test-helpers = []
 [dependencies]
 axum = { workspace = true, optional = true }
 base64.workspace = true
+bytes = { version = "1", optional = true }
+tempfile = { workspace = true, optional = true }
 # Signs and checks DPoP proofs; the same library jsonwebtoken uses below.
 aws-lc-rs = "1"
 dashmap = "6"

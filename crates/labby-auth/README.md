@@ -50,6 +50,7 @@ See [HTTP auth modes](../../docs/runtime/OAUTH.md),
 | `routes`, `authorize`, `token`, `metadata`, `cimd` (`http-axum`) | OAuth endpoints, registration/metadata, grant exchange/revocation, and client metadata handling. |
 | `session`, `static_session` (`http-axum`), `project_session` | Provider-bound sessions, process-local static-bearer browser sessions, and durable Project-bound browser sessions. |
 | `browser_authority` (`http-axum`) | Revalidated browser grants; the consuming policy supplies authorization. |
+| `callback_relay` (`callback-relay`) | The loopback callback listener, and the machine registry and forwarder behind the public callback address. |
 | `trusted_host` | Verification of delegated host identity; HTTP middleware is feature-gated. |
 | `upstream` (`upstream-oauth-rmcp`) | Outbound OAuth managers, encrypted stores, single-flight refresh, per-subject client cache, and runtime builders. |
 | `error`, `util`, `pages` (`http-axum`) | Typed failures, shared security helpers, and escaped human-facing OAuth documents. |
@@ -59,11 +60,13 @@ See [HTTP auth modes](../../docs/runtime/OAUTH.md),
 
 ## Features
 
-[Cargo.toml](Cargo.toml) sets `default = []`. The features are independent:
+[Cargo.toml](Cargo.toml) sets `default = []`. The features are independent,
+except that `callback-relay` includes `http-axum`:
 
 | Feature | Additional compiled surface |
 | --- | --- |
 | `http-axum` | Axum/Tower middleware, auth context, OAuth routes, browser handlers, Authelia, and pages. |
+| `callback-relay` | The OAuth callback relay. Includes `http-axum`. |
 | `upstream-oauth-rmcp` | Outbound MCP OAuth runtime and its rmcp-client, oauth2, anyhow, and `labby-runtime` dependencies. |
 | `testkit` | Explicit daemon-fixture injection hooks; production consumers leave this off. |
 
