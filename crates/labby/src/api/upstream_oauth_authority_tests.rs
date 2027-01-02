@@ -16,7 +16,8 @@ use rmcp::transport::{AuthClient, AuthorizationManager};
 use tower::ServiceExt;
 
 use super::*;
-use crate::dispatch::gateway::{config_store::test_gateway_manager, manager::GatewayRuntimeHandle};
+use crate::dispatch::gateway::manager::GatewayRuntimeHandle;
+use crate::mcp::codemode_native::test_gateway_manager;
 
 async fn committed_cleanup_authority_loss(google: bool, initially_denied: bool) {
     #[cfg(target_os = "macos")]

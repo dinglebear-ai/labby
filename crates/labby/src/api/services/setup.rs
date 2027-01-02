@@ -276,12 +276,10 @@ mod tests {
             )
             .await
             .unwrap();
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                root.join("config.toml"),
-                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            root.join("config.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ));
         let state = AppState::new()
             .with_access_runtime(runtime)
             .with_gateway_manager(manager);

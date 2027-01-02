@@ -251,7 +251,7 @@ async fn receipt_http_adapter_preserves_authenticated_owner_for_admins() {
         .await
         .unwrap();
     let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
+        crate::mcp::codemode_native::test_gateway_manager(
             home.path().join("config.toml"),
             GatewayRuntimeHandle::default(),
         )

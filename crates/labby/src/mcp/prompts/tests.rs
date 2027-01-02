@@ -95,12 +95,10 @@ impl Fixture {
             crate::file_stash::FileStashRuntime::initialize(directory.path().join("stash")).await,
         );
 
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                directory.path().join("config.toml"),
-                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            directory.path().join("config.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ));
         let mut config = crate::config::LabConfig::default();
         config.code_mode.enabled = code_mode;
         config.gateway.prompt_menu = menu.iter().map(|entry| (*entry).to_owned()).collect();

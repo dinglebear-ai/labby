@@ -54,7 +54,7 @@ use crate::mcp::envelope::{build_error, build_error_extra, build_error_with_cont
 use crate::mcp::handlers_resources::admin_app_resources_visible;
 use crate::mcp::logging::{DispatchLogOutcome, LoggingLevel};
 #[cfg(feature = "gateway")]
-use crate::mcp::permanent_tools::PermanentToolId;
+use crate::mcp::permanent_tools::{PermanentToolId, PermanentToolRegistry};
 use crate::mcp::result_format::{
     error_result_from_envelope, estimate_tokens_args, format_dispatch_result, tool_error_envelope,
 };
@@ -545,7 +545,7 @@ impl LabMcpServer {
         service: &str,
     ) -> Option<CallToolResponse> {
         let is_pre_gate_tool = matches!(
-            self.registry.permanent_tools().resolve(service),
+            PermanentToolRegistry::new().resolve(service),
             Some(PermanentToolId::CodeMode | PermanentToolId::CodeModeRead)
         ) || service == CODE_MODE_UI_TOOL_NAME
             || service == MCP_APP_TOOL_NAME;
@@ -1457,7 +1457,7 @@ impl LabMcpServer {
             // text-only name resolves through the permanent tool registry so its
             // identity survives upstream churn.
             if matches!(
-                self.registry.permanent_tools().resolve(&service),
+                PermanentToolRegistry::new().resolve(&service),
                 Some(PermanentToolId::CodeMode | PermanentToolId::CodeModeRead)
             ) || service == CODE_MODE_UI_TOOL_NAME
             {
@@ -2599,7 +2599,7 @@ impl LabMcpServer {
         let owner = labby_runtime::artifacts::canonical_json::digest(&owner_material)
             .unwrap_or_else(|_| "invalid-confirmation-owner".to_string());
         let text = question.map_or_else(
-            || crate::mcp::elicitation::default_question(service, action),
+            || crate::elicitation::default_question(service, action),
             |(question, _)| question.text.clone(),
         );
         // Someone who answered on Labby's page is not asked again here.
@@ -2612,12 +2612,12 @@ impl LabMcpServer {
         {
             return self.approval_by_address(service, action, &binding, question, person, base);
         }
-        match crate::mcp::elicitation::destructive_confirmation(request, &text, &binding, &owner) {
-            crate::mcp::elicitation::DestructiveConfirmation::Proceed => None,
-            crate::mcp::elicitation::DestructiveConfirmation::InputRequired(result) => {
+        match crate::elicitation::destructive_confirmation(request, &text, &binding, &owner) {
+            crate::elicitation::DestructiveConfirmation::Proceed => None,
+            crate::elicitation::DestructiveConfirmation::InputRequired(result) => {
                 Some(CallToolResponse::InputRequired(result))
             }
-            crate::mcp::elicitation::DestructiveConfirmation::AtCapacity => {
+            crate::elicitation::DestructiveConfirmation::AtCapacity => {
                 let envelope = build_error(
                     service,
                     action,
@@ -2626,14 +2626,14 @@ impl LabMcpServer {
                 );
                 Some(error_result_from_envelope(envelope).into())
             }
-            crate::mcp::elicitation::DestructiveConfirmation::NotAsked
+            crate::elicitation::DestructiveConfirmation::NotAsked
                 if let Some((question, person)) = question
                     && let Some(base) = self.file_stash_runtime.public_url() =>
             {
                 self.approval_by_address(service, action, &binding, question, person, base)
             }
-            crate::mcp::elicitation::DestructiveConfirmation::Refused
-            | crate::mcp::elicitation::DestructiveConfirmation::NotAsked => {
+            crate::elicitation::DestructiveConfirmation::Refused
+            | crate::elicitation::DestructiveConfirmation::NotAsked => {
                 let envelope = build_error(
                     service,
                     action,

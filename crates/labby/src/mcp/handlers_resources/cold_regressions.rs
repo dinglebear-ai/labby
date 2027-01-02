@@ -207,9 +207,10 @@ async fn gateway(
     pool.seed_lazy_upstreams(&configs).await;
     let runtime = crate::dispatch::gateway::manager::GatewayRuntimeHandle::default();
     runtime.swap(Some(Arc::clone(&pool))).await;
-    let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager("config.toml".into(), runtime),
-    );
+    let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+        "config.toml".into(),
+        runtime,
+    ));
     let mut config = crate::config::LabConfig::default();
     config.gateway.mcp_list_warm_timeout_ms = Some(budget_ms);
     config.gateway.upstream_discovery_concurrency = Some(concurrency);

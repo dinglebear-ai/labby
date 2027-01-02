@@ -20,8 +20,8 @@ use wiremock::{
 use super::browser_routes;
 use super::tests::{callback_test_state, now_seconds, test_auth_state_at};
 use crate::api::state::AppState;
-use crate::dispatch::gateway::config_store::test_gateway_manager;
 use crate::dispatch::gateway::manager::GatewayRuntimeHandle;
+use crate::mcp::codemode_native::test_gateway_manager;
 
 #[path = "sign_in_tests.rs"]
 mod sign_in_links;

@@ -91,7 +91,7 @@ fn http_request_timeout(config: &crate::config::LabConfig) -> Duration {
 /// `/mcp`, or under a protected route it serves itself.
 #[cfg(feature = "gateway")]
 fn is_relayed_upload(config: &crate::config::LabConfig, request: &Request<Body>) -> bool {
-    let segment = crate::api::route_observability::FILES_RELAY_SEGMENT;
+    let segment = crate::mcp::FILES_RELAY_SEGMENT;
     matches!(*request.method(), Method::PUT | Method::POST)
         && request
             .uri()
@@ -1001,7 +1001,7 @@ pub(crate) fn build_router_with_external_auth(
         if credential_auth_configured {
             mcp.route_layer(axum::middleware::from_fn_with_state(
                 state.clone(),
-                crate::dispatch::setup::client_evidence::middleware,
+                crate::api::client_evidence::middleware,
             ))
             .route_layer(mcp_auth_layer())
         } else {
@@ -4175,12 +4175,10 @@ mod tests {
     #[tokio::test]
     async fn protected_resource_metadata_names_the_exact_authorization_server_issuer() {
         let tempdir = tempfile::tempdir().unwrap();
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                tempdir.path().join("gateway.toml"),
-                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            tempdir.path().join("gateway.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ));
         let config = protected_route_config(
             "telemetry",
             "mcp.example.com",
@@ -4233,12 +4231,10 @@ mod tests {
     #[tokio::test]
     async fn protected_mcp_route_metadata_uses_host_and_path_resource() {
         let tempdir = tempfile::tempdir().unwrap();
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                tempdir.path().join("gateway.toml"),
-                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            tempdir.path().join("gateway.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ));
         let config = protected_route_config(
             "telemetry",
             "mcp.example.com",
@@ -4310,12 +4306,10 @@ mod tests {
     #[tokio::test]
     async fn protected_mcp_route_metadata_compatibility_alias_matches_resource() {
         let tempdir = tempfile::tempdir().unwrap();
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                tempdir.path().join("gateway.toml"),
-                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            tempdir.path().join("gateway.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ));
         let config = protected_route_config(
             "telemetry",
             "mcp.example.com",
@@ -4355,12 +4349,10 @@ mod tests {
     #[tokio::test]
     async fn protected_mcp_route_unauthorized_header_points_to_route_metadata() {
         let tempdir = tempfile::tempdir().unwrap();
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                tempdir.path().join("gateway.toml"),
-                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            tempdir.path().join("gateway.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ));
         let config = protected_route_config(
             "telemetry",
             "mcp.example.com",
@@ -4399,12 +4391,10 @@ mod tests {
     #[tokio::test]
     async fn protected_mcp_route_insufficient_scope_returns_rfc_9728_challenge() {
         let tempdir = tempfile::tempdir().unwrap();
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                tempdir.path().join("gateway.toml"),
-                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            tempdir.path().join("gateway.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ));
         let config = protected_route_config(
             "telemetry",
             "mcp.example.com",
@@ -4443,12 +4433,10 @@ mod tests {
     #[tokio::test]
     async fn public_callback_route_bypasses_matching_protected_route_intercept() {
         let tempdir = tempfile::tempdir().unwrap();
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                tempdir.path().join("gateway.toml"),
-                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            tempdir.path().join("gateway.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ));
         let config = protected_route_config(
             "callback",
             "callback.tootie.tv",
@@ -4488,12 +4476,10 @@ mod tests {
     async fn protected_mcp_route_refuses_backslash_traversal() {
         let backend = MockServer::start().await;
         let tempdir = tempfile::tempdir().unwrap();
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                tempdir.path().join("gateway.toml"),
-                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            tempdir.path().join("gateway.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ));
         let config = protected_route_config("team", "mcp.example.com", "/team", &backend.uri());
         manager
             .seed_config_unchecked_for_tests(config.to_gateway_config())
@@ -4544,12 +4530,10 @@ mod tests {
         drop(listener);
         let config = protected_route_config("team", "mcp.example.com", "/team", &backend);
         let tempdir = tempfile::tempdir().unwrap();
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                tempdir.path().join("gateway.toml"),
-                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            tempdir.path().join("gateway.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ));
         manager
             .seed_config_unchecked_for_tests(config.to_gateway_config())
             .await;
@@ -4601,12 +4585,10 @@ mod tests {
             .await;
 
         let tempdir = tempfile::tempdir().unwrap();
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                tempdir.path().join("gateway.toml"),
-                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            tempdir.path().join("gateway.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ));
         let config =
             protected_route_config("telemetry", "mcp.example.com", "/telemetry", &backend.uri());
         manager
@@ -4666,12 +4648,10 @@ mod tests {
             .await;
 
         let tempdir = tempfile::tempdir().unwrap();
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                tempdir.path().join("gateway.toml"),
-                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            tempdir.path().join("gateway.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ));
         let config = crate::config::LabConfig {
             upstream: vec![crate::config::UpstreamConfig {
                 name: "axon".to_string(),
@@ -4754,12 +4734,10 @@ mod tests {
         ] {
             let backend = MockServer::start().await;
             let tempdir = tempfile::tempdir().unwrap();
-            let manager = Arc::new(
-                crate::dispatch::gateway::config_store::test_gateway_manager(
-                    tempdir.path().join("gateway.toml"),
-                    crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-                ),
-            );
+            let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+                tempdir.path().join("gateway.toml"),
+                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+            ));
             let config = protected_named_upstream_config(&backend.uri());
             manager
                 .seed_config_unchecked_for_tests(config.to_gateway_config())
@@ -4811,12 +4789,10 @@ mod tests {
             .mount(&backend)
             .await;
         let tempdir = tempfile::tempdir().unwrap();
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                tempdir.path().join("gateway.toml"),
-                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            tempdir.path().join("gateway.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ));
         let mut config = protected_named_upstream_config(&backend.uri());
         let credential = format!("LABBY_TEST_MISSING_ROUTE_BEARER_{}", std::process::id());
         assert!(std::env::var_os(&credential).is_none());
@@ -4869,12 +4845,10 @@ mod tests {
         for (enabled, priority) in [(false, 1.0), (true, 0.0), (true, f32::NAN)] {
             let backend = MockServer::start().await;
             let tempdir = tempfile::tempdir().unwrap();
-            let manager = Arc::new(
-                crate::dispatch::gateway::config_store::test_gateway_manager(
-                    tempdir.path().join("gateway.toml"),
-                    crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-                ),
-            );
+            let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+                tempdir.path().join("gateway.toml"),
+                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+            ));
             let mut config = protected_named_upstream_config(&backend.uri());
             config.upstream[0].enabled = enabled;
             config.upstream[0].priority = priority;
@@ -4921,12 +4895,10 @@ mod tests {
             .mount(&backend)
             .await;
         let tempdir = tempfile::tempdir().unwrap();
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                tempdir.path().join("gateway.toml"),
-                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            tempdir.path().join("gateway.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ));
         let config = protected_named_upstream_config(&backend.uri());
         manager
             .seed_config_unchecked_for_tests(config.to_gateway_config())
@@ -4996,12 +4968,10 @@ mod tests {
                 ),
             ).mount(&backend).await;
             let tempdir = tempfile::tempdir().unwrap();
-            let manager = Arc::new(
-                crate::dispatch::gateway::config_store::test_gateway_manager(
-                    tempdir.path().join("gateway.toml"),
-                    crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-                ),
-            );
+            let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+                tempdir.path().join("gateway.toml"),
+                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+            ));
             let config = protected_named_upstream_config(&backend.uri());
             manager
                 .seed_config_unchecked_for_tests(config.to_gateway_config())
@@ -5237,12 +5207,10 @@ mod tests {
             .await;
 
         let tempdir = tempfile::tempdir().unwrap();
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                tempdir.path().join("gateway.toml"),
-                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            tempdir.path().join("gateway.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ));
         let config =
             protected_route_config("telemetry", "telemetry.example.com", "/mcp", &backend.uri());
         manager
@@ -5295,12 +5263,10 @@ mod tests {
     #[tokio::test]
     async fn protected_gateway_subset_unauthorized_header_points_to_route_metadata() {
         let tempdir = tempfile::tempdir().unwrap();
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                tempdir.path().join("gateway.toml"),
-                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            tempdir.path().join("gateway.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ));
         let config = protected_gateway_subset_config();
         manager
             .seed_config_unchecked_for_tests(config.to_gateway_config())
@@ -5334,12 +5300,10 @@ mod tests {
     #[tokio::test]
     async fn protected_gateway_subset_dispatches_to_scoped_router_after_auth() {
         let tempdir = tempfile::tempdir().unwrap();
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                tempdir.path().join("gateway.toml"),
-                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            tempdir.path().join("gateway.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ));
         let config = protected_gateway_subset_config();
         manager
             .seed_config_unchecked_for_tests(config.to_gateway_config())
@@ -5424,12 +5388,10 @@ mod tests {
         static_token_scopes: Option<Vec<String>>,
     ) -> StatusCode {
         let tempdir = tempfile::tempdir().unwrap();
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                tempdir.path().join("gateway.toml"),
-                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            tempdir.path().join("gateway.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ));
         let mut config = protected_gateway_subset_config();
         if let Some(crate::config::ProtectedMcpRouteTarget::GatewaySubset(target)) =
             config.protected_mcp_routes[0].target.as_mut()
@@ -5530,12 +5492,10 @@ mod tests {
     #[tokio::test]
     async fn protected_gateway_subsets_with_same_path_dispatch_by_host() {
         let tempdir = tempfile::tempdir().unwrap();
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                tempdir.path().join("gateway.toml"),
-                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            tempdir.path().join("gateway.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ));
         let mut config = protected_gateway_subset_config();
         let mut second = config.protected_mcp_routes[0].clone();
         second.name = "ops-b".to_string();
@@ -5608,12 +5568,10 @@ mod tests {
     #[tokio::test]
     async fn protected_route_invalid_backend_url_returns_structured_error() {
         let tempdir = tempfile::tempdir().unwrap();
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                tempdir.path().join("gateway.toml"),
-                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            tempdir.path().join("gateway.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ));
         let config = crate::config::LabConfig {
             protected_mcp_routes: vec![crate::config::ProtectedMcpRouteConfig {
                 name: "bad".to_string(),
@@ -5679,12 +5637,10 @@ mod tests {
     #[tokio::test]
     async fn gateway_oauth_routes_require_auth() {
         let tempdir = tempfile::tempdir().unwrap();
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                tempdir.path().join("gateway.toml"),
-                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            tempdir.path().join("gateway.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ));
         let state = AppState::new().with_gateway_manager(manager);
         let app = build_router_with_bearer(state, Some("secret-token".into()), None);
         let response = app
@@ -5704,12 +5660,10 @@ mod tests {
     #[tokio::test]
     async fn browser_oauth_callback_bypasses_bearer_auth() {
         let tempdir = tempfile::tempdir().unwrap();
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                tempdir.path().join("gateway.toml"),
-                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            tempdir.path().join("gateway.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ));
         let state = AppState::new().with_gateway_manager(manager);
         let app = build_router_with_bearer(state, Some("secret-token".into()), None);
         let response = app

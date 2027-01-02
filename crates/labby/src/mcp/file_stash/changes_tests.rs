@@ -40,12 +40,10 @@ async fn labby() -> Labby {
     );
     // Its end is news of its own, which would come between those of a test.
     stash.wait_for_recovery().await;
-    let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
-            directory.path().join("config.toml"),
-            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-        ),
-    );
+    let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+        directory.path().join("config.toml"),
+        crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+    ));
     let state = crate::api::AppState::new()
         .with_gateway_manager(manager)
         .with_access_runtime(access)

@@ -3360,12 +3360,10 @@ mod tests {
             .await;
         let runtime = crate::dispatch::gateway::manager::GatewayRuntimeHandle::default();
         runtime.swap(Some(Arc::clone(&pool))).await;
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                std::path::PathBuf::from("config.toml"),
-                runtime,
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            std::path::PathBuf::from("config.toml"),
+            runtime,
+        ));
         let mut config = crate::config::LabConfig::default();
         config.gateway.mcp_list_warm_timeout_ms = Some(budget_ms);
         config.upstream = vec![upstream];
@@ -3612,12 +3610,10 @@ mod tests {
         pool.seed_lazy_upstreams(&configs).await;
         let runtime = crate::dispatch::gateway::manager::GatewayRuntimeHandle::default();
         runtime.swap(Some(Arc::clone(&pool))).await;
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                std::path::PathBuf::from("config.toml"),
-                runtime,
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            std::path::PathBuf::from("config.toml"),
+            runtime,
+        ));
         let mut config = crate::config::LabConfig::default();
         config.code_mode.enabled = true;
         config.upstream = configs.into();
@@ -4218,12 +4214,10 @@ Object.assign(globalThis, {{ document, window, requestAnimationFrame, confirm }}
         route_scope: crate::mcp::route_scope::McpRouteScope,
     ) -> LabMcpServer {
         let runtime = crate::dispatch::gateway::manager::GatewayRuntimeHandle::default();
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                std::path::PathBuf::from("config.toml"),
-                runtime,
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            std::path::PathBuf::from("config.toml"),
+            runtime,
+        ));
         manager
             .seed_config_unchecked_for_tests(
                 crate::config::LabConfig {
@@ -4325,12 +4319,10 @@ Object.assign(globalThis, {{ document, window, requestAnimationFrame, confirm }}
 
         let runtime = crate::dispatch::gateway::manager::GatewayRuntimeHandle::default();
         runtime.swap(Some(pool)).await;
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                std::path::PathBuf::from("config.toml"),
-                runtime,
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            std::path::PathBuf::from("config.toml"),
+            runtime,
+        ));
         manager
             .seed_config_unchecked_for_tests(
                 crate::config::LabConfig {

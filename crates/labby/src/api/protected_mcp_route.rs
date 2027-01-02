@@ -90,10 +90,10 @@ pub(crate) async fn protected_mcp_route_entry(
     }
     // PUT only reaches a files relay transfer under the route's address.
     let relay_put = *request.method() == Method::PUT
-        && request.uri().path().contains(&format!(
-            "/{}/",
-            crate::api::route_observability::FILES_RELAY_SEGMENT
-        ));
+        && request
+            .uri()
+            .path()
+            .contains(&format!("/{}/", crate::mcp::FILES_RELAY_SEGMENT));
     if !relay_put
         && !matches!(
             *request.method(),

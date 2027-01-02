@@ -33,7 +33,7 @@ use rmcp::model::{
 use rmcp::service::RequestContext;
 use tracing::Instrument as _;
 
-use crate::mcp::permanent_tools::SkillLibraryDescriptorMode;
+use crate::mcp::permanent_tools::{PermanentToolRegistry, SkillLibraryDescriptorMode};
 use crate::mcp::server::LabMcpServer;
 
 struct NativeRequest {
@@ -236,11 +236,7 @@ impl LabMcpServer {
             {
                 continue;
             }
-            tools.push(
-                self.registry
-                    .permanent_tools()
-                    .builtin_service_tool(service, false, mode),
-            );
+            tools.push(PermanentToolRegistry::new().builtin_service_tool(service, false, mode));
         }
         tools
     }
@@ -299,6 +295,17 @@ fn dispatch(
 
 /// The product adapter wired into the gateway manager at startup.
 pub(crate) struct CanonicalNativeProvider;
+
+/// The dispatch layer's test manager with production's Code Mode `labby`
+/// namespace.
+#[cfg(test)]
+pub(crate) fn test_gateway_manager(
+    path: std::path::PathBuf,
+    runtime: labby_gateway::gateway::manager::GatewayRuntimeHandle,
+) -> labby_gateway::gateway::manager::GatewayManager {
+    crate::dispatch::gateway::config_store::test_gateway_manager(path, runtime)
+        .with_code_mode_native_provider(Arc::new(CanonicalNativeProvider))
+}
 
 impl CodeModeNativeProvider for CanonicalNativeProvider {
     fn tools<'a>(
@@ -556,12 +563,10 @@ mod tests {
 
     async fn server(route_scope: McpRouteScope, upstreams: &[&str]) -> LabMcpServer {
         let runtime = crate::dispatch::gateway::manager::GatewayRuntimeHandle::default();
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                std::path::PathBuf::from("config.toml"),
-                runtime,
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            std::path::PathBuf::from("config.toml"),
+            runtime,
+        ));
         let mut config = crate::config::LabConfig::default();
         config.code_mode.enabled = true;
         config.upstream = upstreams

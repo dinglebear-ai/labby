@@ -20,7 +20,7 @@ use super::server::LabMcpServer;
 use crate::dispatch::agent_messages::http::HttpMessageRuntime;
 pub(crate) use local::LocalMessageSession;
 
-pub(crate) const TOOL_NAME: &str = "messages";
+pub(crate) use crate::tool_names::SESSION_MESSAGES_TOOL_NAME as TOOL_NAME;
 
 impl LabMcpServer {
     pub(super) fn messages_visible(&self, context: &RequestContext<RoleServer>) -> bool {

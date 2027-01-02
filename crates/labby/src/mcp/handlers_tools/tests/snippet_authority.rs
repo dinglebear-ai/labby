@@ -116,7 +116,7 @@ async fn manager(
             .await
             .unwrap(),
     );
-    let manager = crate::dispatch::gateway::config_store::test_gateway_manager(
+    let manager = crate::mcp::codemode_native::test_gateway_manager(
         home.join("config.toml"),
         crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
     )

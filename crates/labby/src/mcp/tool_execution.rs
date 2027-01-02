@@ -104,7 +104,7 @@ pub(crate) fn transport_bound_tool_ownership(
     transport: &TransportBoundAccessContext,
     wire_name: &str,
 ) -> ProjectToolOwnership {
-    if crate::mcp::permanent_tools::is_reserved_non_upstream_tool_name(wire_name)
+    if crate::tool_names::is_reserved_non_upstream_tool_name(wire_name)
         || transport
             .core()
             .catalog()
@@ -127,7 +127,7 @@ fn resolve_visible_target(
     if context.catalog().access().permission != Permission::AssetUse {
         return None;
     }
-    if crate::mcp::permanent_tools::is_reserved_non_upstream_tool_name(wire_name)
+    if crate::tool_names::is_reserved_non_upstream_tool_name(wire_name)
         || context
             .catalog()
             .catalog()

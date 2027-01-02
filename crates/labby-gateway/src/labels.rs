@@ -54,6 +54,14 @@ const MAX_LINKED_CLAIMS: usize = 16;
 /// Answer field of the question.
 const CONFIRM: &str = "confirm";
 
+/// The label entries of META, to show beside an answer outside MCP.
+pub fn label_entries(meta: Option<&MetaObject>) -> Map<String, Value> {
+    [DATA_LABELS_KEY, LABELS_KEY]
+        .into_iter()
+        .filter_map(|key| Some((key.to_owned(), meta?.0.get(key)?.clone())))
+        .collect()
+}
+
 /// A `server::tool` entry of the settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Rule {

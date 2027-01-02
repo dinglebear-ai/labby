@@ -26,7 +26,6 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::access::identity_move::MoveRefusal;
-use crate::api::client_ip::forwarded_client_ip;
 use crate::api::error::ApiError;
 use crate::api::extract::Json;
 use crate::api::route_registry::{RouteAuth, RouteDescriptor, RouteGroup};
@@ -39,6 +38,7 @@ use crate::dispatch::agent_host::relay::{
     TICKET_HEADER, installation_relay,
 };
 use crate::dispatch::error::ToolError;
+use crate::net::client_ip::forwarded_client_ip;
 
 /// More than a machine's list of loans and limits takes up.
 const MAX_BODY_BYTES: usize = 1 << 20;

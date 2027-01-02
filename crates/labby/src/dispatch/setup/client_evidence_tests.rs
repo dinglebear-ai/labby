@@ -211,7 +211,10 @@ async fn actual_http_tool_completion_records_client_use_but_listing_and_errors_d
             "/v1/gateway/actions",
             get(|| async { Json(json!([{"name":"gateway.reload"}])) }),
         )
-        .route_layer(axum::middleware::from_fn_with_state(state, middleware))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state,
+            crate::api::client_evidence::middleware,
+        ))
         .route_layer(
             labby_auth::AuthLayer::new().with_static_token(Some(Arc::from("fixture-auth"))),
         )

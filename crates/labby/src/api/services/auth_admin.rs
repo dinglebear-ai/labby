@@ -744,12 +744,10 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            let manager = Arc::new(
-                crate::dispatch::gateway::config_store::test_gateway_manager(
-                    directory.path().join("gateway.toml"),
-                    labby_gateway::gateway::manager::GatewayRuntimeHandle::default(),
-                ),
-            );
+            let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+                directory.path().join("gateway.toml"),
+                labby_gateway::gateway::manager::GatewayRuntimeHandle::default(),
+            ));
             let state = AppState::new()
                 .with_oauth_state(auth_state.clone())
                 .with_auth_config(config)
