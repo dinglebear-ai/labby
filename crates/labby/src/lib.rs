@@ -47,6 +47,7 @@ pub mod dispatch;
 #[allow(unreachable_pub)]
 pub mod docs;
 pub mod durable_state;
+pub(crate) mod elicitation;
 mod entrypoint;
 #[allow(dead_code)]
 pub(crate) mod file_stash;
@@ -93,6 +94,7 @@ pub(crate) mod storage_health;
 pub mod test_support;
 #[doc(hidden)]
 pub mod testkit;
+pub(crate) mod tool_names;
 #[cfg(unix)]
 pub(crate) mod unix_listener;
 

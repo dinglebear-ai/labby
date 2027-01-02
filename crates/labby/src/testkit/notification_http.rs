@@ -107,12 +107,10 @@ async fn notice_production_real_http_auth_delivery_ack_and_restart() {
     assert!(std::env::var_os("LABBY_CODE_MODE_RUNNER_EXE").is_some());
     assert!(std::env::var_os("LABBY_HOME").is_some());
     let directory = tempfile::tempdir().unwrap();
-    let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
-            directory.path().join("gateway.toml"),
-            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-        ),
-    );
+    let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+        directory.path().join("gateway.toml"),
+        crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+    ));
     manager
         .seed_config_unchecked_for_tests(
             LabConfig {

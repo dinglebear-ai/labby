@@ -52,7 +52,7 @@ pub(crate) fn connector() -> InProcessConnector {
 pub(crate) fn build_peer_server(service: &RegisteredService) -> LabMcpServer {
     let mut registry = ToolRegistry::new();
     registry.register(service.clone());
-    registry.set_tool_projection_mode(crate::mcp::permanent_tools::ToolProjectionMode::Both);
+    registry.set_tool_projection_mode(crate::registry::ToolProjectionMode::Both);
     LabMcpServer {
         installation_id: None,
         registry: Arc::new(registry),

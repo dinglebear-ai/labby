@@ -27,12 +27,10 @@ async fn atomic_gateway_save_mcp_rejects_selected_team_before_effects() {
         std::fs::set_permissions(&directory_path, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     let path = directory_path.join("config.toml");
-    let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
-            path.clone(),
-            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-        ),
-    );
+    let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+        path.clone(),
+        crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+    ));
     let identity = labby_auth::VerifiedIdentity::local_credential(
         labby_auth::Authenticator::StaticBearer,
         "atomic-save-owner",

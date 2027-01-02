@@ -1485,7 +1485,7 @@ impl LiveGateway {
             tracing::warn!(surface="cli", service="snippets", action="snippets.exec", error=%error, "remote snippet MCP shutdown failed");
         }
         let result = result??;
-        let labels = crate::mcp::labels::label_entries(result.meta.as_ref());
+        let labels = labby_gateway::labels::label_entries(result.meta.as_ref());
         let text = result
             .content
             .iter()
@@ -1511,35 +1511,6 @@ impl LiveGateway {
             data["_meta"] = Value::Object(labels);
         }
         Ok(data)
-    }
-
-    /// Forward a byte-stream client to this authenticated gateway without
-    /// constructing a second gateway or owning local OAuth state.
-    pub(crate) async fn serve_client_bridge<R, W>(
-        &self,
-        read: R,
-        write: W,
-        evidence: Option<&str>,
-    ) -> anyhow::Result<()>
-    where
-        R: tokio::io::AsyncRead + Unpin + Send + 'static,
-        W: tokio::io::AsyncWrite + Unpin + Send + 'static,
-    {
-        use anyhow::Context as _;
-        use rmcp::ServiceExt as _;
-        let service = tokio::time::timeout(
-            Duration::from_secs(20),
-            self.connect_service_with_evidence(
-                crate::mcp::bridge::BridgeClientHandler::new(),
-                evidence,
-            ),
-        )
-        .await
-        .context("Client bridge initialization timed out")??;
-        let handler = crate::mcp::bridge::BridgeServerHandler::new(service);
-        let running = handler.serve((read, write)).await?;
-        running.waiting().await?;
-        Ok(())
     }
 
     /// Open a long-lived MCP streamable-HTTP connection to the daemon's
@@ -1789,7 +1760,7 @@ where
 }
 
 fn codemode_result_value(result: rmcp::model::CallToolResult) -> Result<Value, ToolError> {
-    let labels = crate::mcp::labels::label_entries(result.meta.as_ref());
+    let labels = labby_gateway::labels::label_entries(result.meta.as_ref());
     let text = result
         .content
         .iter()

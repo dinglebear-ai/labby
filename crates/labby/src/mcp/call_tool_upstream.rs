@@ -2177,12 +2177,10 @@ mod tests {
         async fn proxy_test_server(pool: Arc<UpstreamPool>) -> LabMcpServer {
             let runtime = crate::dispatch::gateway::manager::GatewayRuntimeHandle::default();
             runtime.swap(Some(pool)).await;
-            let manager = Arc::new(
-                crate::dispatch::gateway::config_store::test_gateway_manager(
-                    std::path::PathBuf::from("config.toml"),
-                    runtime,
-                ),
-            );
+            let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+                std::path::PathBuf::from("config.toml"),
+                runtime,
+            ));
             manager
                 .seed_config_unchecked_for_tests(
                     crate::config::LabConfig::default().to_gateway_config(),
@@ -2889,7 +2887,7 @@ mod tests {
                 "the challenge must be the upstream's, not Labby's: {requests:?}"
             );
             assert!(
-                !requests.contains_key(crate::mcp::elicitation::DESTRUCTIVE_CONFIRMATION_INPUT),
+                !requests.contains_key(crate::elicitation::DESTRUCTIVE_CONFIRMATION_INPUT),
                 "Labby must not add its own confirmation input"
             );
             assert_eq!(required.request_state.as_deref(), Some(UPSTREAM_STATE));

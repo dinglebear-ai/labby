@@ -226,7 +226,7 @@ async fn signed_oauth_descriptor_calls_are_observed_per_client_and_principal() {
         .nest_service("/mcp", mcp)
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
-            crate::dispatch::setup::client_evidence::middleware,
+            crate::api::client_evidence::middleware,
         ))
         .nest(
             "/v1/setup",

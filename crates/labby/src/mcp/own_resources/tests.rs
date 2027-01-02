@@ -117,12 +117,10 @@ mod gateway {
         let pool = Arc::new(UpstreamPool::new());
         pool.seed_lazy_upstreams(&[upstream("alpha")]).await;
         runtime.swap(Some(Arc::clone(&pool))).await;
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                directory.path().join("config.toml"),
-                runtime,
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            directory.path().join("config.toml"),
+            runtime,
+        ));
         manager
             .replace_config_for_tests(vec![upstream("alpha")])
             .await;

@@ -31,7 +31,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::sync::Semaphore;
 
-use crate::mcp::elicitation::{DestructiveConfirmation, confirmation, supports_confirmation};
+use crate::elicitation::{DestructiveConfirmation, confirmation, supports_confirmation};
 use known::Effect;
 
 const CONFIG_LIMIT: usize = 64 * 1024;

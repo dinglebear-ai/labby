@@ -13,3 +13,9 @@ pub(crate) mod config_check;
 pub(crate) fn in_process_connector() -> crate::dispatch::upstream::pool::InProcessConnector {
     crate::mcp::in_process_peer::connector()
 }
+
+/// The stdio bridge that a registered client launches.
+pub(crate) use crate::mcp::client_bridge;
+
+#[cfg(all(test, feature = "gateway"))]
+pub(crate) use crate::mcp::codemode_native::test_gateway_manager;
