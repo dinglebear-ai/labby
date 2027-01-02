@@ -187,7 +187,7 @@ What may change this computer is also limited by Labby's rules for local actions
 
 ### Config validation
 
-- **`lab_home`** (blocking): the folder for settings and data is missing, isn't a folder, or is in a place that `labby serve` refuses. Repair makes a missing folder, but not in a refused place. See [Files and precedence](../runtime/CONFIG.md#files-and-precedence).
+- **`lab_home`** (blocking): the folder for settings and data is missing, isn't a folder, or is in a place that `labby serve` refuses. Repair makes a missing folder, but not in a refused place. See [Files and precedence](../runtime/CONFIG.md#files-and-which-value-wins).
 - **`config`** (blocking): reads `config.toml` the way `labby serve` does and finds what would stop Labby or turn a part of it off. That covers the gateway's servers, Loadouts and protected routes, the `[openapi]` specs, sign-in settings from `config.toml` and `.env`, `[artifacts.private_hosts]`, `[[artifacts.sources]]` and what the Skill Library imports from.
 
 The `config` check opens no connections, and uses a temporary folder and never `LABBY_HOME` for its trials. Each problem is one line:

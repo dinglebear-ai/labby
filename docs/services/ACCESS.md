@@ -41,7 +41,7 @@ Good to know before you change something:
 
 **For programs:** `POST /v1/auth/allowed-emails` with `{"email": "...", "role": "member" | "admin"}`, where `role` is `member` if you leave it out, and `DELETE /v1/auth/allowed-emails/:email`. Other roles give `validation_failed`, and callers who may not change the list get `forbidden`. If the access store can't be used, removing fails with `service_unavailable` and the entry stays, so try again.
 
-You can also choose another Team for new people who sign in through your MCP Team login. They become members of that Team only, without the default Project. See [the settings for it](../runtime/CONFIG.md#inbound-oauth-configuration).
+You can also choose another Team for new people who sign in through your MCP Team login. They become members of that Team only, without the default Project. See [the settings for it](../runtime/CONFIG.md#how-people-sign-in-to-labby).
 
 ### When someone sees "No access yet"
 

@@ -75,7 +75,7 @@ Skills from [Git repositories](./SKILL_SOURCES.md) come after the folder, in the
 
 ## Get a skill from elsewhere
 
-Name a source in the settings, and import one exact version from it. Importing doesn't turn it on. Once a skill is in your library, Labby doesn't need the source anymore. See [the sources](../runtime/CONFIG.md#artifact-sources) and [how to import](../runtime/CONFIG.md#durable-artifact-imports).
+Name a source in the settings, and import one exact version from it. Importing doesn't turn it on. Once a skill is in your library, Labby doesn't need the source anymore. See [the sources](../runtime/CONFIG.md#where-artifacts-may-be-fetched-from) and [how to import](../runtime/CONFIG.md#bring-in-an-artifact-and-keep-it).
 
 `artifacts.follow_managed` takes only `update_policy: "pinned"`, because no source tells Labby about new versions. To update, send `artifacts.follow_update` with the version you want. Labby checks these copies now and then, and deletes one when its owner no longer lets you have it.
 

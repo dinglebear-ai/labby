@@ -81,7 +81,7 @@ Each server has one way to connect: over HTTP (`http://` or `https://`), a comma
 
 ### Set up a new Labby with many servers
 
-- **Before the first start:** write `$LABBY_HOME/config.toml` with `config_version = 1` and one `[[upstream]]` for each server. Use `enabled = false` for those that should be there but off. See [Settings](../runtime/CONFIG.md#gateway-upstreams). Do this only if there is no `config.toml` yet, because you would replace it.
+- **Before the first start:** write `$LABBY_HOME/config.toml` with `config_version = 1` and one `[[upstream]]` for each server. Use `enabled = false` for those that should be there but off. See [Settings](../runtime/CONFIG.md#your-mcp-servers). Do this only if there is no `config.toml` yet, because you would replace it.
 - **Later:** start `labby mcp` and call `gateway.add` once for each server, with the settings in `params.spec`, `enabled` included. It only adds, and refuses a name that is there. To see what is there first, use `gateway.list`.
 
 `labby server import` is for something else: it takes over the servers that your editors have set up. It can't read a file of yours. A name that it doesn't find is listed under `errors`, and the command fails.
