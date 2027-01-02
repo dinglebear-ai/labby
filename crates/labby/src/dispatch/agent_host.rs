@@ -1592,6 +1592,7 @@ static HOST: OnceCell<InstallationHost> = OnceCell::const_new();
 /// return the same host, so a configuration change needs a restart.
 pub async fn installation_host(
     preferences: &AgentHostPreferences,
+    tei_url: Option<&str>,
     tokens: Option<Arc<mcp_tokens::AgentMcpTokens>>,
     gate: automations::AdministratorGate,
 ) -> Result<(LabbyHost, Option<Arc<mcp_tokens::AgentMcpTokens>>), ToolError> {
@@ -1648,6 +1649,15 @@ pub async fn installation_host(
             if let Some(sign_in) = &agent.sign_in {
                 host.set_sign_in(*provider, sign_in.clone());
             }
+        }
+        #[cfg(target_os = "linux")]
+        host.set_topic_root(labby_agent_host::topic_model::SYSTEM_ROOT.into());
+        #[cfg(target_os = "macos")]
+        if let Ok(paths) = crate::installation::InstallationPaths::resolve() {
+            host.set_topic_root(paths.root().to_path_buf());
+        }
+        if let Some(url) = tei_url {
+            host.set_history_search(url);
         }
         offer_settings(&host, &runtime, preferences.acp_v2);
         match usage {
@@ -1826,12 +1836,13 @@ const ACP_V2: &str = "acp_v2";
 /// run without anyone connected.
 pub async fn resume_installation_host(
     preferences: &AgentHostPreferences,
+    tei_url: Option<&str>,
     tokens: Option<Arc<mcp_tokens::AgentMcpTokens>>,
     gate: automations::AdministratorGate,
 ) {
     let used = crate::installation::InstallationPaths::resolve()
         .is_ok_and(|paths| paths.root().join("agent-host/sessions.sqlite3").is_file());
-    if used && let Err(error) = installation_host(preferences, tokens, gate).await {
+    if used && let Err(error) = installation_host(preferences, tei_url, tokens, gate).await {
         tracing::warn!(service = SERVICE, error = %error, "automations wait until a client connects");
     }
 }

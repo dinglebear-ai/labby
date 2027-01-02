@@ -265,6 +265,7 @@ pub fn installation_relay() -> Option<Arc<Relay>> {
 /// long as it cannot start.
 pub fn start(
     preferences: AgentHostPreferences,
+    tei_url: Option<String>,
     tokens: Option<Arc<AgentMcpTokens>>,
     gate: AdministratorGate,
     installation: String,
@@ -274,11 +275,18 @@ pub fn start(
         let name = own_name(preferences.name.as_deref());
         for tries in 1.. {
             let of_usage = preferences.clone();
-            let host = (preferences.clone(), tokens.clone(), gate.clone());
+            let host = (
+                preferences.clone(),
+                tei_url.clone(),
+                tokens.clone(),
+                gate.clone(),
+            );
             let open_host: OpenHost = Arc::new(move |owner| {
-                let (preferences, tokens, gate) = host.clone();
+                let (preferences, tei_url, tokens, gate) = host.clone();
                 Box::pin(async move {
-                    let opened = super::installation_host(&preferences, tokens, gate).await;
+                    let opened =
+                        super::installation_host(&preferences, tei_url.as_deref(), tokens, gate)
+                            .await;
                     let (host, _) = opened.map_err(|error| {
                         AgentHostError::Unavailable(error.user_message().to_owned())
                     })?;

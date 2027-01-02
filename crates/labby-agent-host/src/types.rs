@@ -1170,6 +1170,17 @@ pub trait AccountResolver: Send + Sync {
         requested: Option<&AccountId>,
     ) -> impl Future<Output = Result<AccountLaunch>> + Send;
 
+    /// Metadata-only, explicitly owned historical account home. Implementations
+    /// must not resolve logins, refresh credentials or fall back to defaults.
+    fn searchable_history_home(
+        &self,
+        _owner: &OwnerId,
+        _provider: ProviderKind,
+        _account: &AccountId,
+    ) -> impl Future<Output = Option<PathBuf>> + Send {
+        async { None }
+    }
+
     /// The account pick AHP `resolveSessionConfig` offers for a new session
     /// of `provider`, or `None` when there is nothing to pick from.
     fn session_config(

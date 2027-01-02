@@ -209,6 +209,11 @@ upstream_max_response_bytes = 20971520
   `resource` is the resource a token is for, and `env` the environment variable
   the agent reads the token from. Optional are `name`, `authorization_servers`,
   `scopes` and `required` (`true` by default). It holds no secret.
+- [Topic search](../services/AGENT_HOST.md#topic-search) works locally without
+  configuration on Unix hosts. Native Linux and macOS server setup installs
+  a local model unless `LABBY_SKIP_TOPIC_MODEL=1`. Setting `[code_mode.semantic_search]` `tei_url`
+  also offers optional remote ranking. The user must approve sending
+  excerpts to the displayed endpoint for each page.
 - `[agent_host]` `machine_login_owners` (empty by default): the owner ids that
   may run agents on the Claude and Codex logins of the user Labby runs as (see
   [This machine's own login](../services/AGENT_HOST.md#this-machines-own-login)).

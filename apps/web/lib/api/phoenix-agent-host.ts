@@ -110,7 +110,7 @@ const plainly = (reason: unknown): unknown => isUnanswered(reason) ? new Error('
 
 /** A chat as the list shows it. */
 function listed(summary: SessionSummary): PhoenixSessionSummary {
-  const { resource, title, provider, status, activity, changes, project } = summary
+  const { resource, title, provider, status, activity, changes, project, workingDirectories, modifiedAt } = summary
   const running = Boolean(Number(status) & IN_PROGRESS)
   return {
     session_id: resource,
@@ -122,6 +122,8 @@ function listed(summary: SessionSummary): PhoenixSessionSummary {
     ...(running && activity ? { activity } : {}),
     ...(changes?.files ? { changes: { files: changes.files, added: changes.additions ?? 0, removed: changes.deletions ?? 0 } } : {}),
     ...(project?.displayName ? { project: project.displayName } : {}),
+    ...(workingDirectories?.length === 1 ? { workspace: String(workingDirectories[0]) } : {}),
+    ...(modifiedAt ? { modifiedAt } : {}),
   }
 }
 
@@ -719,6 +721,18 @@ export class PhoenixAgentHost {
     }
   }
 
+  async historySearchInfo(): Promise<HistorySearchInfo> {
+    const client = await this.connection()
+    const request = client.request as unknown as (method: string, params: object) => Promise<HistorySearchInfo>
+    return request.call(client, '_labby/historySearchInfo', { channel: ROOT })
+  }
+
+  async historySearch(workspace: string, query: string, consentEndpoint: string | null, offset: number): Promise<HistorySearchResult> {
+    const client = await this.connection()
+    const request = client.request as unknown as (method: string, params: object) => Promise<HistorySearchResult>
+    return request.call(client, '_labby/historySearch', { channel: ROOT, workspace: folderUri(workspace), query, ...(consentEndpoint === null ? { localOnly: true } : { consentEndpoint }), offset })
+  }
+
   async list(): Promise<PhoenixSessionList> {
     const client = await this.connection()
     const known = new Map<string, SessionSummary>()
@@ -1089,7 +1103,10 @@ export class PhoenixAgentHost {
 }
 
 /** What Phoenix's panel needs from the agent host; tests pass a stand-in. */
-export type PhoenixHost = Pick<PhoenixAgentHost, 'status' | 'models' | 'list' | 'start' | 'read' | 'summaries' | 'watched' | 'send' | 'steer' | 'interrupt' | 'completions' | 'completionTriggers' | 'rename' | 'close' | 'release' | 'confirm' | 'answerInput' | 'agentOf' | 'titleOf' | 'settings' | 'offered' | 'configure' | 'onChange' | 'moves' | 'online' | 'fileChanges' | 'followChanges' | 'readContent' | 'discardChange'>
+export type HistorySearchInfo = { available: boolean; localOnly?: boolean; endpoint?: string | null; limit: number }
+export type HistorySearchResult = { eligible: number; searched: number; nextOffset?: number | null; items: { session: string; score: number }[] }
+
+export type PhoenixHost = Pick<PhoenixAgentHost, 'status' | 'models' | 'list' | 'start' | 'read' | 'summaries' | 'watched' | 'send' | 'steer' | 'interrupt' | 'completions' | 'completionTriggers' | 'rename' | 'close' | 'release' | 'confirm' | 'answerInput' | 'agentOf' | 'titleOf' | 'settings' | 'offered' | 'configure' | 'onChange' | 'moves' | 'online' | 'fileChanges' | 'followChanges' | 'readContent' | 'discardChange'> & Partial<Pick<PhoenixAgentHost, 'historySearchInfo' | 'historySearch'>>
 
 let shared: { identity: string; hosts: Map<string, PhoenixAgentHost> } | undefined
 let testHost: PhoenixHost | ((machine: string) => PhoenixHost) | undefined

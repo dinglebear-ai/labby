@@ -2420,6 +2420,40 @@ impl Core {
         Ok(())
     }
 
+    /// An exact, single-workspace, owner-scoped snapshot of detached chats.
+    pub(super) fn searchable_sessions(
+        &self,
+        conn: ConnId,
+        workspace: &std::path::Path,
+    ) -> Vec<(String, SessionRecord)> {
+        let Some(owner) = self.owner_of(conn) else {
+            return Vec::new();
+        };
+        let mut records: Vec<_> = self
+            .sessions
+            .iter()
+            .filter_map(|(uri, session)| {
+                let record = session.record.as_ref()?;
+                (session.owner == owner
+                    && record.owner == owner
+                    && session.parent.is_none()
+                    && !session.attached
+                    && !session.reading
+                    && !session.detaching
+                    && record.working_directories.as_slice() == [workspace.to_path_buf()]
+                    && record.account.is_some()
+                    && record.provider_session_id.is_some())
+                .then(|| (uri.clone(), record.clone()))
+            })
+            .collect();
+        records.sort_unstable_by(|a, b| {
+            b.1.updated_at
+                .cmp(&a.1.updated_at)
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        records
+    }
+
     pub(super) fn list_sessions(
         &self,
         conn: ConnId,

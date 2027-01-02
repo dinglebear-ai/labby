@@ -249,7 +249,13 @@ async fn host(
         state.bearer_token.is_some(),
     )
     .with_stash(Arc::clone(&state.file_stash_runtime));
-    accounts::installation_host(&state.config.agent_host, state.agent_tokens(), gate).await
+    accounts::installation_host(
+        &state.config.agent_host,
+        state.config.code_mode.semantic_search.tei_url.as_deref(),
+        state.agent_tokens(),
+        gate,
+    )
+    .await
 }
 
 async fn handle_action(

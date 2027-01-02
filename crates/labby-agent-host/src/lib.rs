@@ -23,6 +23,7 @@ pub mod map;
 pub mod mcp_token;
 pub mod provider;
 pub mod store;
+pub mod topic_model;
 pub mod usage;
 
 mod client_tools;

@@ -2867,3 +2867,43 @@ so the `ahp-types` crate's own tests cover them.
 
 The official client also runs against a whole Labby: see
 [Agent host conformance](../dev/TESTING.md#agent-host-conformance).
+
+
+## Topic search
+
+The Phoenix Web thread picker filters titles in the browser. Choose **Find
+conversations by topic** to search early messages on the selected Labby host.
+Native Linux and macOS server setup downloads the [Potion base 8M model](https://huggingface.co/minishlab/potion-base-8M/tree/bf8b056651a2c21b8d2565580b8569da283cab23)
+and tokenizer (MIT, 30.9 MB total) over HTTPS. Setup checks both file sizes
+and SHA-256 digests before replacing files. Valid files are reused.
+The cache is under `models/potion-base-8M-bf8b0566` in
+`/usr/local/share/labby` on Linux or the installation root on macOS.
+Set `LABBY_SKIP_TOPIC_MODEL=1` during setup to skip the download. Client-only
+setup, config-only setup and searches do not download weights.
+
+The host checks the files again on first local search. It ranks exact phrases
+first and uses static word-piece vectors to surface related messages on CPU.
+If the model is absent or corrupt, word matching still works. Rerun server
+setup to repair the cache. No transcript index or separate model server is
+required. No chat excerpts go to the model download site.
+
+If Code Mode already has a TEI URL, Labby also offers remote ranking.
+The picker discloses the endpoint and workspace. Each page requires separate
+consent before sending text to that service. Use only a trusted
+embedding endpoint: it receives the query and up to three **initial human
+message excerpts** per chat (each at most 1,500 characters) and may keep its
+own request logs. Labby keeps neither raw transcripts nor vectors outside the
+request.
+
+Scope is limited to the signed-in owner's known, detached, single-workspace
+historical Claude and Codex sessions in the exact configured working folder.
+Each page considers at most 16 candidate sessions, in newest-first order;
+choose Search older chats to advance. Returned chats
+are ranked within that page, not globally. Active chats, other owners,
+multi-workspace sessions, borrowed accounts, multi-owner machine logins,
+unknown account homes, compressed transcripts, linked/ambiguous transcript
+files and unsupported adapters are not searched. Large transcripts are
+sampled from their first 2 MiB; a missing topic does not establish that no
+matching conversation exists. No adapter starts and no credentials are read
+or refreshed for topic search. Title and local message search still work if TEI is
+unavailable. Topic search is supported on Unix hosts only.

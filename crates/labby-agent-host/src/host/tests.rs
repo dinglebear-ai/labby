@@ -3484,6 +3484,8 @@ mod doing;
 #[cfg(unix)]
 mod folders;
 mod going_back;
+#[cfg(unix)]
+mod history_search;
 mod import;
 mod lending;
 mod library;

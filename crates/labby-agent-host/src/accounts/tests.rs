@@ -1223,3 +1223,39 @@ async fn a_session_runs_under_the_account_it_names_or_the_default() {
         None
     );
 }
+
+#[tokio::test]
+async fn history_search_home_requires_exact_owned_account_and_provider() {
+    let (dir, accounts) = fixture();
+    let alice = owner("alice");
+    let bob = owner("bob");
+    let (codex, _) = accounts.add_codex(&alice, "fixture").await.unwrap();
+    assert_eq!(
+        accounts
+            .searchable_history_home(&alice, ProviderKind::Codex, &codex.id)
+            .await,
+        Some(dir.path().join("codex").join(codex.id.as_str()))
+    );
+    assert!(
+        accounts
+            .searchable_history_home(&bob, ProviderKind::Codex, &codex.id)
+            .await
+            .is_none()
+    );
+    assert!(
+        accounts
+            .searchable_history_home(&alice, ProviderKind::Claude, &codex.id)
+            .await
+            .is_none()
+    );
+    let claude = accounts
+        .add_claude(&alice, "fixture", token("synthetic"))
+        .await
+        .unwrap();
+    assert!(
+        accounts
+            .searchable_history_home(&alice, ProviderKind::Claude, &claude.id)
+            .await
+            .is_none()
+    );
+}

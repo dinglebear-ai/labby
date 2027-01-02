@@ -24,6 +24,7 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch}
 use tokio::task::JoinHandle;
 
 pub(super) mod automations;
+mod history_search;
 mod import;
 mod looks;
 mod upkeep;
@@ -584,6 +585,10 @@ pub(super) struct Inner<S, P, A, M> {
     readers: Arc<Semaphore>,
     /// Held while an import adds chats.
     importing: tokio::sync::Mutex<()>,
+    topic_root: OnceLock<PathBuf>,
+    topic_model: OnceLock<Option<crate::topic_model::Model>>,
+    search_slot: Semaphore,
+    history_search: OnceLock<history_search::Search>,
     mcp_tokens: OnceLock<Arc<dyn McpTokens>>,
     library: OnceLock<Arc<dyn Library>>,
     pub(super) workspaces: OnceLock<PathBuf>,
@@ -726,6 +731,10 @@ where
                 starting: AtomicUsize::new(0),
                 readers: Arc::new(Semaphore::new(MAX_READERS)),
                 importing: tokio::sync::Mutex::default(),
+                topic_root: OnceLock::new(),
+                topic_model: OnceLock::new(),
+                search_slot: Semaphore::new(1),
+                history_search: OnceLock::new(),
                 mcp_tokens: OnceLock::new(),
                 library: OnceLock::new(),
                 workspaces: OnceLock::new(),
@@ -790,6 +799,18 @@ where
     /// effect without their asking.
     pub fn settings_changed(&self, change: serde_json::Map<String, Value>) {
         self.inner.dispatcher.lock().settings_changed(change);
+    }
+
+    /// Select the installation's verified local embedding cache. Does not download.
+    pub fn set_topic_root(&self, root: PathBuf) {
+        drop(self.inner.topic_root.set(root));
+    }
+
+    /// Enable explicit, ephemeral chat topic search against the configured TEI endpoint.
+    pub fn set_history_search(&self, endpoint: &str) {
+        if let Some(search) = history_search::Search::new(endpoint) {
+            drop(self.inner.history_search.set(search));
+        }
     }
 
     /// Have clients sign in to the agent `provider` with AHP's `authenticate`.
@@ -1362,6 +1383,9 @@ where
                     rpc_codes::INVALID_REQUEST,
                     "initialize or reconnect first",
                 ));
+            }
+            if matches!(method, "_labby/historySearchInfo" | "_labby/historySearch") {
+                return history_search::command(inner, conn, method, raw).await;
             }
             if method == "resolveSessionConfig" {
                 return resolve_session_config(inner, conn, raw).await;
