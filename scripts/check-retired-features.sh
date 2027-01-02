@@ -207,6 +207,24 @@ require_present() {
   fi
 }
 
+# A test that is there, runs and is not empty.
+require_test() {
+  local name="$1" file="$2" message="$3"
+  require_present "^(async )?fn ${name}\\(" "$file" "$message"
+  if [[ -f "$file" ]] && ! awk -v name="$name" '
+    /^#\[/ { attributes = attributes $0; next }
+    $0 ~ "^(async )?fn " name "\\(" {
+      if (attributes !~ /test/ || attributes ~ /ignore|cfg/) exit 1
+      getline
+      exit ($0 ~ /^}/ || $0 ~ /^[[:space:]]*(return;|\/\/.*)?$/)
+    }
+    { attributes = "" }
+  ' "$file"; then
+    printf 'retired-feature guard: %s (it is ignored, empty or no test)\n' "$message" >&2
+    failed=1
+  fi
+}
+
 require_absent() {
   local pattern="$1" file="$2" message="$3"
   if [[ -f "$file" ]] && grep -qE -- "$pattern" "$file"; then
@@ -247,11 +265,11 @@ require_present 'RFC 5987 `filename\*`' docs/services/STASH.md \
 
 # The agent host is a generic AHP host, not the retired ACP service. Keep its
 # safety contract written down; its provider module must not take the retired name.
-# The one exception is spelled out whole, so that a wider one fails here. Its
+# The two exceptions are spelled out whole, so that a wider one fails here. Their
 # limits hold in the code by the tests named below.
-require_present "^- \*\*The host never auto-approves\*\*, with one exception: calls to Labby's own tools, in a Codex session whose client asked for it when the session started, and never in read-only or plan mode\.$" \
+require_present "^- \*\*The host never auto-approves\*\*, with two exceptions, and never in read-only or plan mode: a call of Claude that the session's owner allowed for good in their own approval rules, and calls to Labby's own tools, in a Codex session whose client asked for it when the session started\.$" \
   docs/services/AGENT_HOST.md \
-  'Agent host contract must forbid auto-approving permission requests, with the one exception for Labby'"'"'s own tools'
+  'Agent host contract must forbid auto-approving permission requests, with the two exceptions for its owner'"'"'s approval rules and Labby'"'"'s own tools'
 for limit in \
   crates/labby-agent-host/src/host/tests.rs:only_labbys_own_server_can_be_approved \
   crates/labby-agent-host/src/host/tests/reopen.rs:a_name_that_was_approved_is_not_after_the_agent_starts_again \
@@ -261,8 +279,34 @@ for limit in \
   crates/labby-agent-host/src/map/tests/approvals.rs:another_server_named_labby_is_not_approved \
   crates/labby-agent-host/src/map/tests/approvals.rs:a_question_that_no_open_call_waits_for_is_not_approved \
   crates/labby-agent-host/src/map/tests/approvals.rs:nothing_is_approved_while_the_session_only_reads_or_plans \
-  crates/labby-agent-host/src/map/tests/approvals.rs:an_approval_is_in_the_log; do
-  require_present "^async fn ${limit#*:}\(" "${limit%%:*}" \
+  crates/labby-agent-host/src/map/tests/approvals.rs:an_approval_is_in_the_log \
+  crates/labby-agent-host/src/map/tests/rules.rs:a_rule_answers_only_its_owners_chats \
+  crates/labby-agent-host/src/map/tests/rules.rs:no_rule_answers_in_plan_mode \
+  crates/labby-agent-host/src/map/tests/rules.rs:no_rule_answers_once_the_person_chose_plan_mode \
+  crates/labby-agent-host/src/map/tests/rules.rs:no_rule_answers_once_the_agent_went_to_plan_mode \
+  crates/labby-agent-host/src/map/tests/rules.rs:no_rule_answers_when_plan_mode_comes_while_the_rules_are_read \
+  crates/labby-agent-host/src/map/tests/rules.rs:no_rule_answers_in_a_session_that_only_reads \
+  crates/labby-agent-host/src/map/tests/rules.rs:a_subagents_question_goes_by_its_own_mode \
+  crates/labby-agent-host/src/map/tests/rules.rs:a_question_about_a_call_the_agent_did_not_report_goes_to_the_person \
+  crates/labby-agent-host/src/map/tests/rules.rs:a_question_with_no_lasting_yes_or_a_special_reason_goes_to_the_person \
+  crates/labby-agent-host/src/map/tests/rules.rs:rules_that_cannot_be_read_leave_the_question_to_the_person \
+  crates/labby-agent-host/src/map/tests/rules.rs:a_connection_that_may_not_keep_rules_can_only_allow_once \
+  crates/labby-agent-host/src/approvals/question/tests.rs:no_rule_answers_codex_or_another_agent \
+  crates/labby-agent-host/src/approvals/question/tests.rs:no_rule_answers_a_question_that_says_it_is_about_safety_or_a_hook \
+  crates/labby-agent-host/src/approvals/question/tests.rs:no_rule_lets_a_command_out_of_the_sandbox \
+  crates/labby-agent-host/src/approvals/question/tests.rs:an_mcp_tool_that_runs_commands_has_no_rule \
+  crates/labby-agent-host/src/approvals/command/tests.rs:a_chained_or_rewritten_command_has_no_name \
+  crates/labby-agent-host/src/approvals/command/tests.rs:a_wrapper_has_no_name \
+  crates/labby-agent-host/src/approvals/folder/tests.rs:the_root_folder_home_and_what_is_around_them_are_never_trusted \
+  crates/labby-agent-host/src/approvals/folder/tests.rs:a_folder_of_settings_or_keys_is_never_trusted \
+  crates/labby-agent-host/src/approvals/folder/tests.rs:a_trusted_folder_never_covers_settings_in_it \
+  crates/labby/src/api/services/agent_host/regressions.rs:approval_rules_are_changed_by_a_person_who_signed_in \
+  crates/labby/src/api/services/agent_host/regressions.rs:only_a_person_who_signed_in_answers_an_agent_for_good \
+  crates/labby-agent-host/src/approvals/tests.rs:a_folder_made_to_look_like_a_repository_gets_no_git_rule \
+  crates/labby-agent-host/src/map/tests/rules.rs:a_client_cannot_say_that_a_rule_allowed_a_call \
+  crates/labby/src/dispatch/agent_host/approvals/tests.rs:every_action_but_the_list_needs_a_person_who_signed_in \
+  crates/labby/src/api/services/agent_host/relay/tests.rs:approval_rules_go_where_the_settings_do_and_folders_stay; do
+  require_test "${limit#*:}" "${limit%%:*}" \
     "Agent host must keep the test ${limit#*:}, a limit of what it approves"
 done
 require_present '^fn claude_is_told_to_keep_old_chats_whatever_else_it_is_told\(' \

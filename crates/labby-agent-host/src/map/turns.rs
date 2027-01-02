@@ -65,10 +65,12 @@ pub(super) fn message_of(body: &str, kind: &str) -> Value {
 }
 
 /// What an ACP v2 permission request says besides the call it is about.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default)]
 pub(super) struct Asked<'a> {
     pub(super) title: Option<&'a str>,
     pub(super) description: Option<&'a str>,
+    /// What the card shows of it in `_meta.labby.request`.
+    pub(super) about: Value,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +134,8 @@ struct Call {
     questions: u32,
     /// The host answered its question, as a client had asked for.
     by_setting: bool,
+    /// The person's rule that answered it.
+    approved_by: Option<Value>,
     finished: bool,
     started_at: Option<i64>,
     ended_at: Option<i64>,
@@ -147,6 +151,11 @@ struct Call {
     exit: Option<String>,
     /// Claude's adapter reports it.
     claudes: bool,
+    /// The agent reported it in an update. An ACP v1 agent that reports a call
+    /// only to ask about it sends a `tool_call`; one of v2 does not do that.
+    streamed: bool,
+    /// A subagent made it, which has no chat of its own.
+    of_subagent: bool,
 }
 
 impl Call {
@@ -1084,6 +1093,43 @@ impl ChatMapper {
         self.turn.as_ref()?.calls.get(call)?.mcp_tool.as_deref()
     }
 
+    /// Whether the agent streamed the call as one of this conversation itself.
+    pub(super) fn is_own(&self, tool_call_id: &str) -> bool {
+        let turn = self.turn.as_ref();
+        turn.and_then(|turn| turn.calls.get(tool_call_id))
+            .is_some_and(|call| !call.of_subagent && call.streamed)
+    }
+
+    /// Whether the turn has no such call yet, or one that nobody was asked about
+    /// and that no client runs.
+    pub(super) fn is_unasked(&self, tool_call_id: &str) -> bool {
+        let turn = self.turn.as_ref();
+        turn.and_then(|turn| turn.calls.get(tool_call_id))
+            .is_none_or(|call| {
+                !call.asked && !call.by_setting && !call.finished && call.client.is_none()
+            })
+    }
+
+    /// A rule of the person answered the question about the call, for the input
+    /// the question has. `by` is what the chat shows of the rule.
+    pub(super) fn approved_by_rule(&mut self, tool_call: &Value, by: Value) -> Vec<Value> {
+        if let Some(turn) = self.turn.as_mut()
+            && let Some(call) = text(tool_call, "toolCallId").and_then(|id| turn.calls.get_mut(id))
+        {
+            call.input = told_input(call, tool_call).or(call.input.take());
+        }
+        let mut actions = self.approved_by_setting(tool_call);
+        if let Some(turn) = self.turn.as_mut()
+            && let Some(call) = text(tool_call, "toolCallId").and_then(|id| turn.calls.get_mut(id))
+        {
+            call.approved_by = Some(by);
+            // With its name in it.
+            actions.pop();
+            actions.push(tool_ready(&turn.id, call));
+        }
+        actions
+    }
+
     /// The host approved the call because a client had asked for that, so it
     /// runs without a question.
     pub(super) fn approved_by_setting(&mut self, tool_call: &Value) -> Vec<Value> {
@@ -1238,6 +1284,7 @@ impl ChatMapper {
         call.questions += 1;
         let question = call.questions;
         call.by_setting = false;
+        call.approved_by = None;
         // A fresh confirmation waits on its own answer.
         call.readied = false;
         let described = asked.description.filter(|more| !more.trim().is_empty());
@@ -1278,6 +1325,13 @@ impl ChatMapper {
         }
         extend(&mut ready, call_meta(call));
         prompt::mark_needs_option(&mut ready, question, options);
+        if asked
+            .about
+            .as_object()
+            .is_some_and(|about| !about.is_empty())
+        {
+            ready["_meta"]["labby"]["request"] = asked.about;
+        }
         actions.push(ready);
         Some((question, actions))
     }
@@ -1721,7 +1775,9 @@ impl ChatMapper {
             let code = field(exit, "exit_code").as_i64();
             exit_note(text(exit, "signal"), code)
         });
+        call.streamed |= text(update, "sessionUpdate") == Some("tool_call_update");
         call.claudes |= meta.get("claudeCode").is_some();
+        call.of_subagent |= !field(field(meta, "claudeCode"), "parentToolUseId").is_null();
         let exited = exit.as_ref().is_some_and(|exit| call.exit != *exit);
         call.exit = exit.unwrap_or_else(|| call.exit.take());
         if let Some(raw) = update.get("rawOutput").filter(|raw| !raw.is_null()) {
@@ -2228,6 +2284,10 @@ fn call_meta(call: &Call) -> Map<String, Value> {
             times["durationMs"] = json!((ended - started).max(0));
         }
         meta.insert("labby".to_owned(), times);
+    }
+    if let Some(by) = &call.approved_by {
+        let labby = meta.entry("labby").or_insert_with(|| json!({}));
+        labby["approvedBy"] = by.clone();
     }
     let mut out = Map::new();
     if !meta.is_empty() {

@@ -50,7 +50,7 @@ pub use moving::PART_BYTES as MOVE_PART_BYTES;
 pub use owners::Limits;
 pub use server::automations::webhooks::{OpenedWebhook, Receipt, Webhooks};
 pub use server::{
-    ChatPage, Connection, Connector, Dispatcher, Host, ImportedChat, ListedChat, MAX_CHATS,
+    ChatPage, Connection, Connector, Dispatcher, Host, ImportedChat, ListedChat, MAX_CHATS, Rights,
     Skipped, agent_info, default_agents,
 };
 pub use state::{AloneAgent, Live, LiveSession, SessionPhase};

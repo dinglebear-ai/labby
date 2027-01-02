@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import {
+  BadgeCheck,
   Bell,
   Bot,
   Gauge,
@@ -66,6 +67,7 @@ export const SETTINGS_PAGES: readonly SettingsPage[] = [
   { id: 's-creds', label: 'Keys and passwords', href: '/settings/credentials/', keywords: ['credentials'], icon: Lock, group: 'Access', sub: 'Where the keys and passwords of Labby and your servers are kept. They are never shown in the browser.' },
   { id: 's-auth', label: 'Sign-in providers', href: '/settings/sign-in/', icon: KeyRound, group: 'Access', sub: 'How people sign in to this Labby.' },
   { id: 's-agent-accounts', label: 'Agent accounts', href: '/settings/accounts/', icon: Bot, group: 'Access', access: 'admin', sub: 'Your Claude and Codex logins that agent sessions on this Labby run under.' },
+  { id: 's-approvals', label: 'Approvals', href: '/settings/approvals/', icon: BadgeCheck, group: 'Access', access: 'admin', sub: 'What Claude may do in your chats without asking you again.' },
   { id: 's-doctor', label: 'Doctor', href: '/settings/doctor/', icon: ShieldCheck, group: 'Health', sub: 'Checks of this Labby: the machine, sign-in, access and features.' },
   { id: 's-notif', label: 'Notifications', href: '/settings/notifications/', icon: Bell, group: 'Health', access: 'admin', sub: 'What happened on this Labby earlier.' },
   { id: 's-devices', label: 'Agent devices', href: '/settings/devices/', icon: Laptop, group: 'Connections', access: 'admin', sub: 'Your other machines that run agent sessions through this Labby.' },

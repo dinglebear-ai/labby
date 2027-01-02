@@ -5,7 +5,7 @@
 use std::io::Write as _;
 
 use futures::{SinkExt as _, StreamExt as _};
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{Message, handshake::server::Request};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
 
 use super::*;
@@ -559,7 +559,7 @@ async fn a_device_is_its_owners_alone_and_no_secret_is_kept() {
     let ben = OwnerId::new("ben");
     let error = fixture
         .devices
-        .open_socket(&ben, "dev")
+        .open_socket(&ben, "dev", Rights::ForGood)
         .await
         .err()
         .unwrap();
@@ -622,14 +622,25 @@ async fn chats_go_both_ways_and_end_with_the_device() {
     let fixture = Fixture::added("ana", &server).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     fixture.labby(listener.local_addr().unwrap().port());
+    let lowered = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lowered);
     let echo = tokio::spawn(async move {
         loop {
             let (stream, _) = listener.accept().await.unwrap();
             // The first connection asks for /health and is closed.
-            if let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await {
-                while let Some(Ok(message)) = socket.next().await {
-                    drop(socket.send(message).await);
-                }
+            let once = Arc::clone(&seen);
+            #[allow(clippy::result_large_err, reason = "tungstenite asks for this type")]
+            let look = move |asked: &Request, answer| {
+                let lowered = asked.headers().contains_key(ONCE);
+                once.lock().unwrap().push(lowered);
+                Ok(answer)
+            };
+            if let Ok(mut socket) = tokio_tungstenite::accept_hdr_async(stream, look).await {
+                tokio::spawn(async move {
+                    while let Some(Ok(message)) = socket.next().await {
+                        drop(socket.send(message).await);
+                    }
+                });
             }
         }
     });
@@ -647,10 +658,18 @@ async fn chats_go_both_ways_and_end_with_the_device() {
             device.place = Place::parse(ready).map(|(place, _)| place);
         });
     let ana = OwnerId::new("ana");
-    let mut device = fixture.devices.open_socket(&ana, "dev").await.unwrap();
+    let mut device = fixture
+        .devices
+        .open_socket(&ana, "dev", Rights::ForGood)
+        .await
+        .unwrap();
     device.socket.send(Message::text("hello")).await.unwrap();
     let back = device.socket.next().await.unwrap().unwrap();
     assert_eq!(back.into_text().unwrap().as_str(), "hello");
+    // Somebody who may not answer for good may not on the device either.
+    let once = fixture.devices.open_socket(&ana, "dev", Rights::Once).await;
+    drop(once.unwrap());
+    assert_eq!(*lowered.lock().unwrap(), [false, true]);
     assert!(
         !fixture.calls().contains("made-up"),
         "the token is on a command line"
@@ -744,7 +763,7 @@ async fn no_token_is_read_for_a_port_labby_does_not_have() {
     });
     let error = fixture
         .devices
-        .open_socket(&ana, "dev")
+        .open_socket(&ana, "dev", Rights::ForGood)
         .await
         .err()
         .unwrap();
@@ -767,7 +786,7 @@ async fn a_device_that_is_away_says_why_and_is_left_alone_for_longer() {
     for _ in 0..AWAY_AFTER {
         let error = fixture
             .devices
-            .open_socket(&ana, "dev")
+            .open_socket(&ana, "dev", Rights::ForGood)
             .await
             .err()
             .unwrap();
@@ -790,7 +809,7 @@ async fn a_device_that_is_away_says_why_and_is_left_alone_for_longer() {
     let calls = fixture.calls();
     let error = fixture
         .devices
-        .open_socket(&ana, "dev")
+        .open_socket(&ana, "dev", Rights::ForGood)
         .await
         .err()
         .unwrap();
@@ -805,7 +824,13 @@ async fn a_device_that_is_away_says_why_and_is_left_alone_for_longer() {
 
     // It answered, so the next failure is the first again.
     fixture.put("down", "");
-    assert!(fixture.devices.open_socket(&ana, "dev").await.is_err());
+    assert!(
+        fixture
+            .devices
+            .open_socket(&ana, "dev", Rights::ForGood)
+            .await
+            .is_err()
+    );
     assert_eq!(seen().away.unwrap().1, 1);
     let view = fixture
         .act("ana", "remove", json!({"name": "dev", "forget": true}))

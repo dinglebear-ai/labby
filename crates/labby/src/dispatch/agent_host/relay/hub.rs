@@ -513,10 +513,17 @@ impl Hub {
             .catalog(&machine.owner)
             .await
             .map_err(tool_error)?;
+        // A Labby that takes them from another passes none on.
+        let approvals = match self.accounts.settings_from().await {
+            Ok(None) => self.settings.rules(&machine.owner).await,
+            Ok(Some(_)) => Some(Vec::new()),
+            Err(_) => None,
+        };
         Ok(SyncAnswer {
             catalog,
             machines: self.others(machine).await?,
             settings: (self.settings().await).and_then(|given| serde_json::to_value(given).ok()),
+            approvals: approvals.and_then(|rules| serde_json::to_value(rules).ok()),
         })
     }
 
