@@ -168,6 +168,18 @@ fn extracted_crates_do_not_depend_on_product_surfaces() {
                 "labby-web",
             ],
         ),
+        // Signing in must work for whoever calls a Labby, without the gateway.
+        (
+            "labby-sign-in",
+            &[
+                "clap",
+                "utoipa",
+                "labby",
+                "labby-gateway",
+                "labby-codemode",
+                "labby-web",
+            ],
+        ),
         (
             "labby-output",
             &[
@@ -230,12 +242,13 @@ fn enables_testkit(section: &toml::Value, name: &str) -> bool {
 }
 
 /// `labby-access/testkit` can run SQL in the store and skip the evidence that a
-/// migration needs, and `labby-core/testkit` can replace the home folder, so
-/// only test builds may turn them on.
+/// migration needs, `labby-core/testkit` can replace the home folder, and
+/// `labby-sign-in/testkit` can plant a session, so only test builds may turn
+/// them on.
 #[test]
 fn only_dev_dependencies_enable_testkits() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    for name in ["labby-access", "labby-core"] {
+    for name in ["labby-access", "labby-core", "labby-sign-in"] {
         let mut dev_uses = 0;
         for entry in fs::read_dir(&crates).expect("read crates") {
             let path = entry.expect("dir entry").path().join("Cargo.toml");

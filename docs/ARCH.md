@@ -90,6 +90,16 @@ but none of their code. Labby re-exports it as `labby::config`,
 `labby::installation`, and `labby::dispatch::helpers`. Following changes to the
 settings while Labby runs stays in `labby`, since it acts on running services.
 
+### `crates/labby-sign-in`
+
+`labby-sign-in` is how someone at a terminal signs in: to a Labby on another
+machine, and to the MCP servers of a Labby that runs over stdio. It keeps the
+session in the installation, opens the browser, listens for the callback on this
+machine only, and words its errors so that they say what to do next. The OAuth
+work itself is in `labby-auth`. It is a crate of its own because it needs
+`labby-core`, which builds on `labby-auth`. Labby re-exports it under
+`labby::oauth`.
+
 ### `crates/labby-output`
 
 `labby-output` is how the command line writes to a terminal: results, the

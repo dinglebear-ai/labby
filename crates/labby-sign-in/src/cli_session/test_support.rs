@@ -8,12 +8,12 @@ use rmcp::transport::auth::{
     CredentialStore, OAuthTokenResponse, StoredCredentials, VendorExtraTokenFields,
 };
 
-pub(crate) async fn seed_bridge_test_profile(
+pub async fn seed_bridge_test_profile(
     root: &Path,
     server: &Url,
 ) -> Result<labby_auth::upstream::store::SqliteCredentialStore> {
     let path = profile_path_for_root(root, server)?;
-    crate::installation::InstallationPaths::from_root(&path)?.prepare_root()?;
+    labby_core::installation::InstallationPaths::from_root(&path)?.prepare_root()?;
     let key = private_key(&path, true)?;
     publish_profile(
         &path,

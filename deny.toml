@@ -67,7 +67,7 @@ reason = "CLI parsing lives in `labby`."
 
 [[bans.deny]]
 name = "rmcp"
-wrappers = ["labby", "labby-auth", "labby-gateway"]
+wrappers = ["labby", "labby-auth", "labby-gateway", "labby-sign-in"]
 reason = "MCP server lives in `labby`."
 
 [[bans.deny]]
@@ -78,6 +78,7 @@ wrappers = [
     "labby-core",
     "labby-gateway",
     "labby-output",
+    "labby-sign-in",
     # The ACP SDK and its schema crate wrap anyhow in their own error types;
     # labby-agent-host itself uses thiserror.
     "agent-client-protocol",

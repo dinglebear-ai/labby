@@ -1,0 +1,677 @@
+use super::*;
+
+#[tokio::test]
+async fn explicit_root_and_exact_origin_never_borrow_another_profile() {
+    // Unit tests bypass the entrypoint that installs our TLS provider.
+    drop(rustls::crypto::ring::default_provider().install_default());
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let origin = server_url("https://one.example").unwrap();
+    let path = profile_path_for_root(first.path(), &origin).unwrap();
+    labby_core::installation::InstallationPaths::from_root(&path)
+        .unwrap()
+        .prepare_root()
+        .unwrap();
+    private_key(&path, true).unwrap();
+    publish_profile(
+        &path,
+        &SessionProfile {
+            registration: UpstreamOauthRegistration::Dynamic,
+            upstream_name: "operator-server-isolated".into(),
+        },
+    )
+    .unwrap();
+    assert!(
+        token_for_root(second.path(), &origin)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        token_for_root(first.path(), &server_url("https://two.example").unwrap())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        token_for_root(Path::new("relative"), &origin)
+            .await
+            .is_err()
+    );
+    assert!(
+        token_for_root(first.path(), &Url::parse("http://one.example").unwrap())
+            .await
+            .is_err()
+    );
+    assert!(!second.path().join("cli-sessions").exists());
+    assert_eq!(
+        read_profile(&path).unwrap().unwrap().upstream_name,
+        "operator-server-isolated"
+    );
+}
+
+#[test]
+fn hosted_login_prefers_native_dynamic_registration_and_preserves_explicit_clients() {
+    let server = server_url("https://lab.example").unwrap();
+    let mut metadata: rmcp::transport::auth::AuthorizationMetadata = serde_json::from_value(
+            serde_json::json!({
+                "issuer": "https://lab.example", "authorization_endpoint":"https://lab.example/authorize",
+                "token_endpoint":"https://lab.example/token", "registration_endpoint":"https://lab.example/register",
+                "native_callback_endpoint":"https://lab.example/native/callback",
+                "native_poll_endpoint_v2":"https://lab.example/native/poll",
+                "native_authorization_start_media_type":"application/vnd.labby.native-oauth-start+json"
+            })
+        ).unwrap();
+    assert!(
+        native_login::plan(&server, &metadata, None)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        native_login::plan(
+            &server,
+            &metadata,
+            Some(&UpstreamOauthRegistration::Dynamic)
+        )
+        .unwrap()
+        .is_some()
+    );
+    for selection in [
+        UpstreamOauthRegistration::Preregistered {
+            client_id: "existing-client".into(),
+            client_secret_env: None,
+        },
+        UpstreamOauthRegistration::ClientMetadataDocument {
+            url: "https://client.example/metadata.json".into(),
+        },
+    ] {
+        assert!(
+            native_login::plan(&server, &metadata, Some(&selection))
+                .unwrap()
+                .is_none()
+        );
+    }
+    metadata.additional_fields.remove("native_poll_endpoint_v2");
+    assert!(
+        native_login::plan(&server, &metadata, None).is_err(),
+        "partial advertised extension must not silently downgrade"
+    );
+    metadata.additional_fields.clear();
+    assert!(
+        native_login::plan(&server, &metadata, None)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn selected_profile_refreshes_expired_grant_and_fails_closed_on_rejection() {
+    use oauth2::{AccessToken, RefreshToken, basic::BasicTokenType};
+    use rmcp::transport::auth::{
+        CredentialStore, OAuthTokenResponse, StoredCredentials, VendorExtraTokenFields,
+    };
+    use wiremock::{
+        Mock, ResponseTemplate,
+        matchers::{body_string_contains, method, path as route},
+    };
+    // Unit tests bypass the entrypoint that installs our TLS provider.
+    drop(rustls::crypto::ring::default_provider().install_default());
+    for approved in [true, false] {
+        let server = wiremock::MockServer::start().await;
+        for (path, body) in [
+            (
+                "/.well-known/oauth-protected-resource/mcp",
+                serde_json::json!({"resource":format!("{}/mcp",server.uri()),"authorization_servers":[server.uri()]}),
+            ),
+            (
+                "/.well-known/oauth-authorization-server",
+                serde_json::json!({"issuer":server.uri(),"authorization_endpoint":format!("{}/authorize",server.uri()),"token_endpoint":format!("{}/token",server.uri()),"code_challenge_methods_supported":["S256"]}),
+            ),
+        ] {
+            Mock::given(route(path))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(&server)
+                .await;
+        }
+        Mock::given(route("/token")).and(method("POST")).and(body_string_contains("grant_type=refresh_token")).and(body_string_contains("refresh_token=selected-refresh"))
+                .respond_with(if approved {
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({"access_token":"fresh-selected-token","refresh_token":"rotated-selected-grant","token_type":"Bearer","expires_in":3600}))
+                } else { ResponseTemplate::new(400).set_body_json(serde_json::json!({"error":"invalid_grant"})) }).expect(1).mount(&server).await;
+        if approved {
+            Mock::given(route("/token"))
+                .and(method("POST"))
+                .and(body_string_contains("refresh_token=rotated-selected-grant"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "access_token":"bridge-refreshed-token", "refresh_token":"bridge-rotated-grant",
+                    "token_type":"Bearer", "expires_in":3600
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let key = private_key(dir.path(), true).unwrap();
+        publish_profile(
+            dir.path(),
+            &SessionProfile {
+                registration: UpstreamOauthRegistration::Preregistered {
+                    client_id: "selected-client".into(),
+                    client_secret_env: None,
+                },
+                upstream_name: "operator-server-selected".into(),
+            },
+        )
+        .unwrap();
+        let key_bytes = base64::engine::general_purpose::STANDARD
+            .decode(&key)
+            .unwrap();
+        let store = labby_auth::sqlite::SqliteStore::open_with_key(
+            dir.path().join("oauth.db"),
+            Some(
+                labby_auth::at_rest::TokenEncryptionKey::from_encoded(
+                    &base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key_bytes),
+                )
+                .unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+        let credentials = labby_auth::upstream::store::SqliteCredentialStore::new(
+            store.clone(),
+            labby_auth::upstream::encryption::load_key(&key).unwrap(),
+            "operator-server-selected",
+            SUBJECT,
+        );
+        let mut token = OAuthTokenResponse::new(
+            AccessToken::new("expired-selected-token".into()),
+            BasicTokenType::Bearer,
+            VendorExtraTokenFields::default(),
+        );
+        token.set_expires_in(Some(&Duration::from_secs(1)));
+        token.set_refresh_token(Some(RefreshToken::new("selected-refresh".into())));
+        credentials
+            .save(
+                StoredCredentials::new("selected-client".into(), Some(token), vec![], Some(1))
+                    .with_issuer(Some(server.uri())),
+            )
+            .await
+            .unwrap();
+        // HTTP is confined to the local fixture; the public selected-root API requires HTTPS.
+        let result = token_at_profile(dir.path(), &Url::parse(&server.uri()).unwrap()).await;
+        if approved {
+            assert_eq!(result.unwrap().as_deref(), Some("fresh-selected-token"));
+            let client = client_at_profile(
+                dir.path(),
+                &Url::parse(&server.uri()).unwrap(),
+                reqwest::Client::new(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            // A bridge remains alive while another CLI process updates the grant.
+            // Its next request must reload and refresh rather than freeze startup's bearer.
+            let mut saved = credentials.load().await.unwrap().unwrap();
+            saved.token_received_at = Some(1);
+            credentials.save(saved).await.unwrap();
+            assert_eq!(
+                client.get_access_token().await.unwrap(),
+                "bridge-refreshed-token"
+            );
+            // Another process logs out. A fresh store instance holds no loaded
+            // row, so its clear removes whatever is current.
+            labby_auth::upstream::store::SqliteCredentialStore::new(
+                store,
+                labby_auth::upstream::encryption::load_key(&key).unwrap(),
+                "operator-server-selected",
+                SUBJECT,
+            )
+            .clear()
+            .await
+            .unwrap();
+            assert!(matches!(
+                client.get_access_token().await,
+                Err(rmcp::transport::auth::AuthError::AuthorizationRequired)
+            ));
+        } else {
+            assert!(
+                result.is_err(),
+                "rejected refresh must not return stale credentials"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn logout_clears_only_the_selected_identity_and_is_idempotent() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = labby_auth::sqlite::SqliteStore::open(dir.path().join("oauth.db"))
+        .await
+        .unwrap();
+    publish_profile(
+        dir.path(),
+        &SessionProfile {
+            registration: UpstreamOauthRegistration::Dynamic,
+            upstream_name: "operator-server-selected".into(),
+        },
+    )
+    .unwrap();
+    for name in ["operator-server-selected", "operator-server-other"] {
+        store
+            .save_dynamic_client_registration(name, SUBJECT, name)
+            .await
+            .unwrap();
+    }
+    assert!(clear_profile_credentials(dir.path(), &store).await.unwrap());
+    assert!(!dir.path().join("client.json").exists());
+    assert!(
+        store
+            .find_dynamic_client_registration("operator-server-selected", SUBJECT)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store
+            .find_dynamic_client_registration("operator-server-other", SUBJECT)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("operator-server-other")
+    );
+    assert!(!clear_profile_credentials(dir.path(), &store).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_sign_in_that_never_finished_is_none() {
+    // Unit tests bypass the entrypoint that installs our TLS provider.
+    drop(rustls::crypto::ring::default_provider().install_default());
+    let root = tempfile::tempdir().unwrap();
+    let server = server_url("https://labby.example").unwrap();
+    let path = profile_path_for_root(root.path(), &server).unwrap();
+    labby_core::installation::InstallationPaths::from_root(&path)
+        .unwrap()
+        .prepare_root()
+        .unwrap();
+    private_key(&path, true).unwrap();
+    let found = client_at_profile(&path, &server, reqwest::Client::new()).await;
+    assert!(found.unwrap().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_command_that_waits_in_vain_names_what_holds_the_sign_in() {
+    let dir = tempfile::tempdir().unwrap();
+    for held in [Doing::SigningIn, Doing::Using] {
+        let holder = lock_profile(dir.path(), held).await.unwrap();
+        let error = lock_profile(dir.path(), Doing::Using).await.unwrap_err();
+        assert!(matches!(
+            error.downcast_ref(),
+            Some(Failure::Busy { doing, pid: Some(pid) })
+                if *doing == held && *pid == std::process::id()
+        ));
+        drop(holder);
+    }
+    // An older Labby holds it and wrote nothing: the words are of one before.
+    drop(lock_profile(dir.path(), Doing::SigningIn).await.unwrap());
+    let holder =
+        labby_auth::util::open_restricted_lock_file(&dir.path().join("session.lock")).unwrap();
+    holder
+        .set_modified(std::time::SystemTime::now() - MAX_HOLD)
+        .unwrap();
+    holder.try_lock().unwrap();
+    let error = lock_profile(dir.path(), Doing::Using).await.unwrap_err();
+    assert!(matches!(
+        error.downcast_ref(),
+        Some(Failure::Busy {
+            doing: Doing::Using,
+            pid: None
+        })
+    ));
+}
+
+#[test]
+fn explicit_login_can_repair_malformed_profile_contents() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut file =
+        labby_auth::util::create_restricted_secret_file(&dir.path().join("client.json")).unwrap();
+    file.write_all(b"{truncated").unwrap();
+    assert!(read_profile(dir.path()).is_err());
+    assert!(previous_profile_for_login(dir.path()).unwrap().is_none());
+    assert_eq!(
+        std::fs::read(dir.path().join("client.json")).unwrap(),
+        b"{truncated"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn explicit_login_does_not_ignore_unsafe_profile_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("other.json");
+    std::fs::write(&target, b"{truncated").unwrap();
+    std::os::unix::fs::symlink(&target, dir.path().join("client.json")).unwrap();
+    assert!(previous_profile_for_login(dir.path()).is_err());
+    assert_eq!(std::fs::read(target).unwrap(), b"{truncated");
+}
+
+#[tokio::test]
+async fn missing_builtin_cimd_uses_advertised_dynamic_registration() {
+    let server = wiremock::MockServer::start().await;
+    let metadata = serde_json::from_value(serde_json::json!({
+        "authorization_endpoint": format!("{}/authorize", server.uri()),
+        "token_endpoint": format!("{}/token", server.uri()),
+        "registration_endpoint": format!("{}/register", server.uri()),
+        "client_id_metadata_document_supported": true
+    }))
+    .unwrap();
+    assert!(matches!(
+        choose_registration(&Url::parse(&server.uri()).unwrap(), &metadata)
+            .await
+            .unwrap(),
+        UpstreamOauthRegistration::Dynamic
+    ));
+}
+
+#[tokio::test]
+async fn failed_replacement_preserves_active_profile_and_encrypted_credentials() {
+    use wiremock::{Mock, ResponseTemplate, matchers::path as route};
+    let server = wiremock::MockServer::start().await;
+    Mock::given(route("/.well-known/oauth-protected-resource/mcp"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "resource": format!("{}/mcp", server.uri()),
+            "authorization_servers": [server.uri()]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(route("/.well-known/oauth-authorization-server"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "issuer": server.uri(),
+            "authorization_endpoint": format!("{}/authorize", server.uri()),
+            "token_endpoint": format!("{}/token", server.uri()),
+            "code_challenge_methods_supported": ["S256"]
+        })))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let key = private_key(dir.path(), true).unwrap();
+    publish_profile(
+        dir.path(),
+        &SessionProfile {
+            registration: UpstreamOauthRegistration::Preregistered {
+                client_id: "working-client".into(),
+                client_secret_env: None,
+            },
+            upstream_name: "operator-server".into(),
+        },
+    )
+    .unwrap();
+    let before = std::fs::read(dir.path().join("client.json")).unwrap();
+    let store = labby_auth::sqlite::SqliteStore::open_with_key(dir.path().join("oauth.db"), None)
+        .await
+        .unwrap();
+    store
+        .upsert_upstream_oauth_credentials(labby_auth::types::UpstreamOauthCredentialRow {
+            upstream_name: "operator-server".into(),
+            subject: "gateway".into(),
+            client_id: "working-client".into(),
+            granted_scopes_json: "[]".into(),
+            token_blob: vec![17, 29, 41],
+            token_blob_nonce: vec![0; 12],
+            token_received_at: 100,
+            access_token_expires_at: 200,
+            refresh_token_present: true,
+        })
+        .await
+        .unwrap();
+    let error = login_locked(
+        dir.path(),
+        &key,
+        &Url::parse(&server.uri()).unwrap(),
+        Some(UpstreamOauthRegistration::Preregistered {
+            client_id: "replacement".into(),
+            client_secret_env: Some("LABBY_TEST_ABSENT_CLI_SECRET_2AB7F1".into()),
+        }),
+        labby_output::OutputFormat::from_json_flag(
+            false,
+            labby_output::ColorPolicy::Plain,
+            labby_output::RenderEnv::stderr(),
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("LABBY_TEST_ABSENT_CLI_SECRET_2AB7F1"),
+        "{error:#}"
+    );
+    assert_eq!(
+        std::fs::read(dir.path().join("client.json")).unwrap(),
+        before
+    );
+    let row = store
+        .find_upstream_oauth_credentials("operator-server", "gateway")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.client_id, "working-client");
+    assert_eq!(row.token_blob, [17, 29, 41]);
+    assert!(row.refresh_token_present);
+}
+
+#[tokio::test]
+async fn login_completion_cleans_retired_identity_and_preserves_active_session() {
+    for authorized in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            labby_auth::sqlite::SqliteStore::open_with_key(dir.path().join("oauth.db"), None)
+                .await
+                .unwrap();
+        let profile = |name: &str| SessionProfile {
+            registration: UpstreamOauthRegistration::Dynamic,
+            upstream_name: name.into(),
+        };
+        publish_profile(dir.path(), &profile("operator-server-active")).unwrap();
+        for name in ["operator-server-active", "operator-server-staged"] {
+            store
+                .save_dynamic_client_registration(name, SUBJECT, name)
+                .await
+                .unwrap();
+            store
+                .upsert_upstream_oauth_credentials(labby_auth::types::UpstreamOauthCredentialRow {
+                    upstream_name: name.into(),
+                    subject: SUBJECT.into(),
+                    client_id: name.into(),
+                    granted_scopes_json: "[]".into(),
+                    token_blob: vec![17, 29, 41],
+                    token_blob_nonce: vec![0; 12],
+                    token_received_at: 100,
+                    access_token_expires_at: 200,
+                    refresh_token_present: true,
+                })
+                .await
+                .unwrap();
+        }
+        let result = finish_login(
+            dir.path(),
+            &store,
+            profile("operator-server-staged"),
+            Some(profile("operator-server-active")),
+            if authorized {
+                Ok(())
+            } else {
+                Err(anyhow::anyhow!("authorization denied"))
+            },
+        )
+        .await;
+        assert_eq!(result.is_ok(), authorized);
+        let (active, retired) = if authorized {
+            ("operator-server-staged", "operator-server-active")
+        } else {
+            ("operator-server-active", "operator-server-staged")
+        };
+        assert_eq!(
+            read_profile(dir.path()).unwrap().unwrap().upstream_name,
+            active
+        );
+        assert!(
+            store
+                .find_upstream_oauth_credentials(active, SUBJECT)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            store
+                .find_dynamic_client_registration(active, SUBJECT)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(active)
+        );
+        assert!(
+            store
+                .find_upstream_oauth_credentials(retired, SUBJECT)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .find_dynamic_client_registration(retired, SUBJECT)
+                .await
+                .unwrap()
+                .is_none(),
+            "retired dynamic registration must be removed (authorized={authorized})"
+        );
+    }
+}
+
+#[test]
+fn registration_prefers_cimd_and_falls_back_only_when_advertised() {
+    let server = server_url("https://lab.example").unwrap();
+    assert!(matches!(default_registration(&server, true, true).unwrap(),
+            UpstreamOauthRegistration::ClientMetadataDocument { url }
+                if url == "https://lab.example/.well-known/labby-cli-client.json"));
+    assert!(matches!(
+        default_registration(&server, false, true).unwrap(),
+        UpstreamOauthRegistration::Dynamic
+    ));
+    assert!(default_registration(&server, false, false).is_err());
+}
+
+#[test]
+fn client_document_is_public_and_bound_to_the_configured_origin() {
+    let doc = client_metadata(&server_url("https://lab.example").unwrap()).unwrap();
+    assert_eq!(
+        doc,
+        serde_json::json!({
+            "client_id": "https://lab.example/.well-known/labby-cli-client.json",
+            "client_name": "Labby CLI",
+            "redirect_uris": ["http://127.0.0.1/auth/upstream/callback"],
+            "token_endpoint_auth_method": "none", "application_type": "native",
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"]
+        })
+    );
+}
+
+#[test]
+fn registration_profiles_preserve_client_binding_without_storing_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("client.json");
+    let selection = UpstreamOauthRegistration::Preregistered {
+        client_id: "known-client".into(),
+        client_secret_env: Some("CLI_SECRET".into()),
+    };
+    let mut file = labby_auth::util::create_restricted_secret_file(&path).unwrap();
+    file.write_all(&serde_json::to_vec(&selection).unwrap())
+        .unwrap();
+    assert!(
+        matches!(read_profile(dir.path()).unwrap().unwrap().registration,
+            UpstreamOauthRegistration::Preregistered { client_id, client_secret_env }
+                if client_id == "known-client" && client_secret_env.as_deref() == Some("CLI_SECRET"))
+    );
+    file.set_len(0).unwrap();
+    drop(file);
+    std::fs::write(&path, br#""https://client.example/id""#).unwrap();
+    assert!(
+        matches!(read_profile(dir.path()).unwrap().unwrap().registration,
+            UpstreamOauthRegistration::ClientMetadataDocument { url } if url == "https://client.example/id")
+    );
+}
+
+#[tokio::test]
+async fn non_login_targets_keep_existing_transport_behavior() {
+    drop(rustls::crypto::ring::default_provider().install_default());
+    assert!(
+        token(&Url::parse("http://127.0.0.1:8765/").unwrap())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        token(&Url::parse("https://example.com/gateway/").unwrap())
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn sessions_for_different_servers_are_isolated() {
+    let a = profile_path(&server_url("https://one.example").unwrap()).unwrap();
+    let b = profile_path(&server_url("https://two.example").unwrap()).unwrap();
+    assert_ne!(a, b);
+    assert_eq!(
+        a,
+        profile_path(&server_url("https://ONE.example:443/").unwrap()).unwrap()
+    );
+}
+
+#[test]
+fn missing_key_is_not_silently_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(private_key(dir.path(), false).is_err());
+    assert!(!dir.path().join("encryption.key").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn key_symlink_is_rejected_without_changing_its_target() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target");
+    std::fs::write(&target, "preserve me").unwrap();
+    symlink(&target, dir.path().join("encryption.key")).unwrap();
+    assert!(private_key(dir.path(), true).is_err());
+    assert_eq!(std::fs::read_to_string(target).unwrap(), "preserve me");
+}
+
+#[test]
+fn server_origins_are_canonical_and_credentials_are_rejected() {
+    assert_eq!(
+        server_url("https://EXAMPLE.com:443").unwrap().as_str(),
+        "https://example.com/"
+    );
+    for raw in [
+        "http://example.com",
+        "https://user:secret@example.com",
+        "https://example.com/mcp",
+        "https://example.com/?token=secret",
+        "https://example.com/#fragment",
+    ] {
+        assert!(server_url(raw).is_err(), "{raw}");
+    }
+}
+
+#[test]
+fn upstream_uses_the_exact_server_resource_and_operator_scopes() {
+    let config = upstream(
+        &server_url("https://lab.example").unwrap(),
+        &UpstreamOauthRegistration::Dynamic,
+    )
+    .unwrap();
+    assert_eq!(config.url.as_deref(), Some("https://lab.example/mcp"));
+    assert_eq!(
+        config.oauth.unwrap().scopes.unwrap(),
+        ["lab:read", "lab", "lab:admin"]
+    );
+}

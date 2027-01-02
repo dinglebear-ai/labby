@@ -527,6 +527,7 @@ Labby is written in Rust, in several parts called crates. [Cargo.toml](./Cargo.t
 | [crates/labby-gateway](./crates/labby-gateway) | Connects to your MCP servers, finds their tools, keeps their sign-ins and runs Code Mode for them. |
 | [crates/labby-codemode](./crates/labby-codemode) | Runs Code Mode scripts and snippets safely, and describes tools to them in TypeScript. |
 | [crates/labby-auth](./crates/labby-auth) | Sign-in: OAuth, tokens and sessions, also for the servers you connect. |
+| [crates/labby-sign-in](./crates/labby-sign-in) | Signing in from the command line, in your browser, and the session that Labby keeps for it. |
 | [crates/labby-access](./crates/labby-access) | Accounts, Teams and roles, and the database that keeps them. |
 | [crates/labby-core](./crates/labby-core) | Settings, where Labby keeps its files, and small helpers that the other parts share. |
 | [crates/labby-runtime](./crates/labby-runtime) | What the other parts share: errors, settings of the gateway, hiding secrets, and safe file paths. |
