@@ -183,13 +183,8 @@ pub(crate) fn code_mode_widget_callbacks_enabled() -> bool {
 static RESOLVED_DEV_MODE: AtomicBool = AtomicBool::new(false);
 static RESOLVED_WIDGET_CALLBACKS: AtomicBool = AtomicBool::new(false);
 static RESOLVED_INSTALL_ANDROID_SDK: AtomicBool = AtomicBool::new(false);
-static RESOLVED_SYMBOLS: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static RESOLVED_PROTECTED_MCP_TIMEOUT_SECS: OnceLock<Mutex<Option<u64>>> = OnceLock::new();
 static RESOLVED_CATALOG_NOTIFICATION_TIMEOUT_MS: OnceLock<Mutex<Option<u64>>> = OnceLock::new();
-fn resolved_symbols_cell() -> &'static Mutex<Option<String>> {
-    RESOLVED_SYMBOLS.get_or_init(|| Mutex::new(None))
-}
-
 fn resolved_protected_mcp_timeout_cell() -> &'static Mutex<Option<u64>> {
     RESOLVED_PROTECTED_MCP_TIMEOUT_SECS.get_or_init(|| Mutex::new(None))
 }
@@ -226,9 +221,7 @@ pub(crate) fn install_resolved_preferences(config: &LabConfig) {
     let symbols = std::env::var("LABBY_SYMBOLS")
         .ok()
         .or_else(|| config.output.symbols.clone());
-    *resolved_symbols_cell()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = symbols;
+    labby_output::theme::set_configured_symbols(symbols);
     let protected_mcp_timeout_secs = std::env::var("LABBY_PROTECTED_MCP_CONNECT_TIMEOUT_SECS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
@@ -265,13 +258,6 @@ pub(crate) fn resolved_widget_callbacks_enabled() -> bool {
 /// Read by the provision plan builder (`ActionKind::AndroidSdk`).
 pub(crate) fn resolved_install_android_sdk() -> bool {
     RESOLVED_INSTALL_ANDROID_SDK.load(Ordering::Acquire)
-}
-
-pub(crate) fn resolved_symbols() -> Option<String> {
-    resolved_symbols_cell()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
 }
 
 pub(crate) fn resolved_protected_mcp_connect_timeout_secs() -> Option<u64> {
@@ -4082,7 +4068,10 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
             resolved_widget_callbacks_enabled(),
             "code_mode.widget_callbacks should resolve true"
         );
-        assert_eq!(resolved_symbols().as_deref(), Some("ascii"));
+        assert_eq!(
+            labby_output::theme::configured_symbols().as_deref(),
+            Some("ascii")
+        );
         assert_eq!(resolved_protected_mcp_connect_timeout_secs(), Some(42));
         assert_eq!(
             resolved_catalog_notification_timeout(),
@@ -4095,7 +4084,7 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
         install_resolved_preferences(&LabConfig::default());
         assert!(!resolved_dev_mode());
         assert!(!resolved_widget_callbacks_enabled());
-        assert_eq!(resolved_symbols(), None);
+        assert_eq!(labby_output::theme::configured_symbols(), None);
         assert_eq!(resolved_protected_mcp_connect_timeout_secs(), None);
         assert_eq!(
             resolved_catalog_notification_timeout(),

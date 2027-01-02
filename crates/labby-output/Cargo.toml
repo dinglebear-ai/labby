@@ -1,0 +1,27 @@
+[package]
+name = "labby-output"
+description = "Terminal output for the Labby command line: results, colors, tables and progress."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["cli", "terminal", "output", "mcp"]
+categories = ["command-line-interface"]
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+indicatif.workspace = true
+serde.workspace = true
+# Fields are shown in the order that the command gives them.
+serde_json = { workspace = true, features = ["preserve_order"] }
+strip-ansi-escapes = "0.2"
+thiserror.workspace = true
+
+[lints]
+workspace = true

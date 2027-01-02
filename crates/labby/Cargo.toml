@@ -35,8 +35,8 @@ path = "tests/fixtures/live_harness_fixture.rs"
 test = false
 
 [dependencies]
-indicatif.workspace = true
 labby-access = { path = "../labby-access" }
+labby-output = { path = "../labby-output" }
 labby-agent-host = { path = "../labby-agent-host" }
 labby-auth = { path = "../labby-auth", features = ["http-axum", "upstream-oauth-rmcp"] }
 labby-browser = { path = "../labby-browser" }
@@ -99,7 +99,6 @@ chacha20poly1305 = "0.10"
 dashmap = "6"
 arc-swap = "1"
 tokio-util = { version = "0.7", features = ["rt", "compat", "codec"] }
-strip-ansi-escapes = "0.2"
 
 hex = "0.4"
 mime_guess = "2"
@@ -160,6 +159,7 @@ notify = { version = "8.2", optional = true, default-features = false, features 
 labby-winjob = { path = "../labby-winjob" }
 
 [dev-dependencies]
+strip-ansi-escapes = "0.2"
 tokio = { workspace = true, features = ["test-util"] }
 # Match the product auth provider; enabling rust_crypto here would activate
 # two providers in integration-test binaries and make implicit selection panic.
