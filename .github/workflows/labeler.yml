@@ -18,6 +18,6 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    uses: dinglebear-ai/workflows/.github/workflows/repository-labeler.yml@c6897f6b5922d37dbb608919ecdf000f53653f64
+    uses: dinglebear-ai/workflows/.github/workflows/repository-labeler.yml@6671208769f8bfeccb76f17b8adf23ce21a92e54
     with:
       runner-labels-json: '"ubuntu-24.04"'
