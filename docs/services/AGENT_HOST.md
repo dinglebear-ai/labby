@@ -2870,3 +2870,30 @@ so the `ahp-types` crate's own tests cover them.
 
 The official client also runs against a whole Labby: see
 [Agent host conformance](../dev/TESTING.md#agent-host-conformance).
+
+
+## Topic search
+
+The Phoenix Web thread picker always filters titles locally. To optionally
+recover a detached chat by topic, set `semantic_chat_search = true` under
+`[agent_host]` and configure an existing `[code_mode.semantic_search]`
+`tei_url`; restart Labby. It is disabled by default. No transcripts are
+indexed automatically. Before each search, the picker discloses the exact
+embedding URL and workspace and requires explicit consent. Use only a trusted
+embedding endpoint: it receives the query and up to three **initial human
+message excerpts** per chat (each at most 1,500 characters) and may keep its
+own request logs. Labby keeps neither raw transcripts nor vectors outside the
+request.
+
+Scope is limited to the signed-in owner's known, detached, single-workspace
+historical Claude and Codex sessions in the exact configured working folder.
+Each page considers at most 16 candidate sessions, in newest-first order;
+choose Search older chats to advance with renewed consent. Returned chats
+are ranked within that page, not globally. Active chats, other owners,
+multi-workspace sessions, borrowed accounts, multi-owner machine logins,
+unknown account homes, compressed transcripts, linked/ambiguous transcript
+files and unsupported adapters are not searched. Large transcripts are
+sampled from their first 2 MiB; a missing topic does not establish that no
+matching conversation exists. No adapter starts and no credentials are read
+or refreshed for topic search. Normal title search still works if TEI is
+unavailable. Topic search is supported on Unix hosts only.

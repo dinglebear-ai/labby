@@ -800,6 +800,49 @@ impl Accounts {
 }
 
 impl AccountResolver for Accounts {
+    async fn searchable_history_home(
+        &self,
+        owner: &OwnerId,
+        provider: ProviderKind,
+        account: &AccountId,
+    ) -> Option<PathBuf> {
+        let id = account.as_str().to_owned();
+        let who = owner.as_str().to_owned();
+        let kind = provider.as_str().to_owned();
+        // Project booleans only; never select the sealed credential.
+        let no_secret = self
+            .blocking(move |db| {
+                use rusqlite::OptionalExtension as _;
+                db.query_row(
+                    "SELECT sealed IS NULL FROM accounts WHERE id=?1 AND owner=?2 AND provider=?3
+                 AND NOT EXISTS (SELECT 1 FROM borrowed_accounts WHERE account_id=accounts.id)",
+                    rusqlite::params![id, who, kind],
+                    |row| row.get::<_, bool>(0),
+                )
+                .optional()
+                .map_err(Into::into)
+            })
+            .await
+            .ok()??;
+        if machine::is(account) {
+            // A shared OS login does not provide a reliable transcript boundary.
+            if self.machine.owners.as_slice() != [owner.clone()] {
+                return None;
+            }
+            self.machine.expect(owner, provider, account).ok()?;
+            return match provider {
+                ProviderKind::Claude => self.machine.claude_folder().ok(),
+                ProviderKind::Codex => self.machine.codex_home.clone(),
+                _ => None,
+            };
+        }
+        match provider {
+            ProviderKind::Codex => codex::home(&self.codex_root, account).ok(),
+            ProviderKind::Claude if no_secret => claude::home(&self.codex_root, account).ok(),
+            _ => None,
+        }
+    }
+
     async fn session_config(
         &self,
         owner: &OwnerId,

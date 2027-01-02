@@ -1793,6 +1793,7 @@ async fn run_http(
         let resuming = async move {
             crate::dispatch::agent_host::resume_installation_host(
                 &config.agent_host,
+                config.code_mode.semantic_search.tei_url.as_deref(),
                 agent_tokens,
                 gate,
             )

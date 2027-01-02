@@ -62,6 +62,8 @@ export interface PhoenixSessionSummary {
   changes?: { files: number; added: number; removed: number }
   /** The name of the project it works on. */
   project?: string
+  /** Exact single working directory URI for scoped topic search. */
+  workspace?: string
 }
 
 export interface PhoenixSessionList {

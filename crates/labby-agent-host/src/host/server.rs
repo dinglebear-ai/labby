@@ -24,6 +24,7 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch}
 use tokio::task::JoinHandle;
 
 pub(super) mod automations;
+mod history_search;
 mod import;
 mod looks;
 mod upkeep;
@@ -584,6 +585,7 @@ pub(super) struct Inner<S, P, A, M> {
     readers: Arc<Semaphore>,
     /// Held while an import adds chats.
     importing: tokio::sync::Mutex<()>,
+    history_search: OnceLock<history_search::Search>,
     mcp_tokens: OnceLock<Arc<dyn McpTokens>>,
     library: OnceLock<Arc<dyn Library>>,
     pub(super) workspaces: OnceLock<PathBuf>,
@@ -726,6 +728,7 @@ where
                 starting: AtomicUsize::new(0),
                 readers: Arc::new(Semaphore::new(MAX_READERS)),
                 importing: tokio::sync::Mutex::default(),
+                history_search: OnceLock::new(),
                 mcp_tokens: OnceLock::new(),
                 library: OnceLock::new(),
                 workspaces: OnceLock::new(),
@@ -793,6 +796,13 @@ where
     }
 
     /// Have clients sign in to the agent `provider` with AHP's `authenticate`.
+    /// Enable explicit, ephemeral chat topic search against the configured TEI endpoint.
+    pub fn set_history_search(&self, endpoint: &str) {
+        if let Some(search) = history_search::Search::new(endpoint) {
+            drop(self.inner.history_search.set(search));
+        }
+    }
+
     pub fn set_sign_in(&self, provider: ProviderKind, spec: crate::SignInSpec) {
         self.inner.dispatcher.lock().set_sign_in(provider, spec);
     }
@@ -1362,6 +1372,9 @@ where
                     rpc_codes::INVALID_REQUEST,
                     "initialize or reconnect first",
                 ));
+            }
+            if matches!(method, "_labby/historySearchInfo" | "_labby/historySearch") {
+                return history_search::command(inner, conn, method, raw).await;
             }
             if method == "resolveSessionConfig" {
                 return resolve_session_config(inner, conn, raw).await;
