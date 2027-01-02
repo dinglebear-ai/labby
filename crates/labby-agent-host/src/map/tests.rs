@@ -4278,6 +4278,7 @@ mod exits;
 mod proposed;
 mod remembered;
 mod reports;
+mod rules;
 mod summary;
 mod unshown;
 mod usage;

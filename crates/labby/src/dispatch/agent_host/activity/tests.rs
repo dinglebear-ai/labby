@@ -87,6 +87,7 @@ impl Fixture {
                 accounts: Arc::new(accounts),
                 links: peers::Links::new(None, "ann-subject", None),
                 devices: Ok(Devices::open(folder.path(), "no-ssh-here".into()).unwrap()),
+                approvals: Err(ToolError::internal_message("no approvals here")),
                 caller: UsageCaller {
                     is_admin,
                     people: people.into(),

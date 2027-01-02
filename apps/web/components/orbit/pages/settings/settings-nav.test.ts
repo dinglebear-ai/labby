@@ -13,7 +13,7 @@ test('settings pages follow the prototype groups in order', () => {
   assert.deepEqual([...new Set(listed.map((page) => page.group))], ['Gateway', 'Access', 'Health', 'Connections', 'Lifecycle'])
   assert.deepEqual(listed.map((page) => page.label), [
     'Overview', 'Core', 'Surfaces', 'Features', 'Advanced',
-    'People and admins', 'Teams', 'Credentials', 'Sign-in providers', 'Agent accounts',
+    'People and admins', 'Teams', 'Credentials', 'Sign-in providers', 'Agent accounts', 'Approvals',
     'Doctor', 'Notifications',
     'Agent devices', 'OAuth relay', 'Extract',
     'Setup', 'Service and updates', 'Backup and restore', 'Design system',
@@ -26,6 +26,7 @@ test('settings offers People and admins only to a configured admin', () => {
   assert.equal(labels({ status: 'unauthenticated' }).includes('People and admins'), false)
   assert.equal(labels(authenticated({ isAdmin: false })).includes('Notifications'), false)
   assert.equal(labels(authenticated({ isAdmin: false })).includes('Agent accounts'), false)
+  assert.equal(labels(authenticated({ isAdmin: false })).includes('Approvals'), false)
   assert.equal(labels(authenticated({ isAdmin: false })).includes('Agent devices'), false)
   assert.equal(labels(authenticated({ isAdmin: false })).includes('OAuth relay'), false)
   // platform.manage alone: the server refuses the page's writes and its allowlist reads.

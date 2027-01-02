@@ -155,7 +155,8 @@ fn a_clients_options_reach_claude_beside_its_login() {
     assert_eq!(
         params["_meta"]["claudeCode"]["options"],
         json!({"allowedTools": ["mcp__gateway"],
-            "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1", "CLAUDE_CODE_OAUTH_TOKEN": "tok-a"},
+            "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1", "CLAUDE_CODE_OAUTH_TOKEN": "tok-a",
+                "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1"},
             "settings": {"cleanupPeriodDays": 36500}})
     );
 }
@@ -173,7 +174,7 @@ fn a_session_that_only_reads_gets_no_tool_that_changes_anything() {
         json!({"tools": ["WebSearch"], "allowedTools": ["WebSearch", "mcp__labby__codemode_read"],
             "settingSources": [], "strictMcpConfig": true,
             "settings": {"cleanupPeriodDays": 36500},
-            "env": {"CLAUDE_CODE_DISABLE_ATTACHMENTS": "1",
+            "env": {"CLAUDE_CODE_DISABLE_ATTACHMENTS": "1", "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1",
                 "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_CODE_OAUTH_TOKEN": "tok-a"}})
     );
     request.extras.mcp_servers = vec![json!({"name": "files", "command": "files", "args": []})];

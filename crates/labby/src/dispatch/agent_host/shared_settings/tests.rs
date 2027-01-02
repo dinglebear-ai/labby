@@ -207,3 +207,37 @@ async fn a_choice_waits_for_the_settings_being_taken() {
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert_eq!(machine.file(), after);
 }
+
+#[test]
+fn a_rule_in_another_form_does_not_hold_the_others_up() {
+    let rule = json!({"id": "a", "tool": "Bash", "match": "git log", "on": true,
+        "agent": "claude", "made_at": 1, "new_field": [1]});
+    let given = vec![json!({"id": 7}), rule, json!("made up")];
+    let read: Vec<String> = (readable(given).into_iter())
+        .map(|rule| rule.matches)
+        .collect();
+    assert_eq!(read, ["git log"]);
+}
+
+/// A rule that is being saved is saved before its owner's next choice, which
+/// then clears it, also when nobody waits for it any more.
+#[tokio::test]
+async fn a_choice_waits_for_the_rules_being_taken() {
+    let machine = labby(Some(MACHINE));
+    let folder = machine.folder.path();
+    let approvals = Approvals::new(folder.join("rules.sqlite3"), folder.to_owned());
+    let settings = machine.settings.clone().with_approvals(approvals.clone());
+    let owner = OwnerId::new("ana");
+    let rule = json!({"id": "a", "tool": "Bash", "match": "git log", "on": true,
+        "agent": "claude", "made_at": 1});
+    for _ in 0..20 {
+        let held = settings.hold().await;
+        let taking = settings.take_rules(&owner, Some(readable(vec![rule.clone()])), &held);
+        drop(tokio::time::timeout(std::time::Duration::ZERO, taking).await);
+        drop(held);
+        let held = settings.hold().await;
+        settings.take_rules(&owner, None, &held).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        assert_eq!(approvals.list(&owner).await.unwrap().rules, []);
+    }
+}
