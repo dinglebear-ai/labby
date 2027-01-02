@@ -363,7 +363,7 @@ fn repeated_search_reuses_local_fields_without_reusing_query_backed_rows() {
     ));
     let preamble = generate_discovery_js(&[tool], 0.5, &[]).unwrap();
     let script = format!(
-        r#"{preamble}
+        r"{preamble}
         let round = 0;
         globalThis.callTool = async (id) => {{
             if (id.endsWith('semantic_rank')) return {{ranked:[{{id:'remote',score:1}},{{id:'missing',score:0.5}}]}};
@@ -374,7 +374,7 @@ fn repeated_search_reuses_local_fields_without_reusing_query_backed_rows() {
           const hits=[];
           for(let i=0;i<2;i++) hits.push((await codemode.search('état')).results.map(x=>x.path).sort());
           globalThis.result=JSON.stringify(hits);
-        }})();"#
+        }})();"
     );
     let mut config = crate::js::Config::default();
     config.memory_limit(8 * 1024 * 1024);
