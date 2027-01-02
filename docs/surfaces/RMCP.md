@@ -169,7 +169,7 @@ upstream follow the same redirect policy.
 ### Native protocol adoption
 
 - SSE subscriptions allow three consecutive failed reconnect GETs. Successful
-  GET establishment resets that budget. Retry delays use address jitter and
+  GET establishment resets that budget. Retry delays use jitter per address and
   stay within 15 seconds and one third of the request timeout. A server retry
   hint above that cap stops reconnection; Labby never reconnects earlier than
   a server hint or replays an uncertain POST.

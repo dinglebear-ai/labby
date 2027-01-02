@@ -202,7 +202,7 @@ provides two text entry points:
   The admin can remove it with `code_mode.read_tool_enabled = false`; a
   direct call then fails with `unknown_tool`.
 - `codemode` is the full execution surface for `lab` and `lab:admin`. The
-  optional `codemode_ui` tool has the same run authority and adds the
+  optional `codemode_ui` tool has the same execution authority and adds the
   Lab-owned trace inspector.
 
 On the root route, a caller without `lab:admin` is served without the upstreams
@@ -892,7 +892,7 @@ seconds Labby looks for upstreams connected or changed since. An upstream that
 refuses the stream is asked again after 5 minutes. A stream ends when the person
 signs out of the upstream or may no longer use it, and the client's whole
 subscription ends within a minute when their own access to Labby ends. Listening
-for these fields needs an run scope, like the extension's requests.
+for these fields needs an execute scope, like the extension's requests.
 
 Six limits follow:
 

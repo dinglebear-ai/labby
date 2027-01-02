@@ -537,7 +537,7 @@ it fails. The current entries fall into six groups:
 | Labby's own event types | The scenarios grade the first type offering a mode, `labby.notification.created`, which the fixture's controls cannot drive |
 | Gateway naming | Labby lists upstream types as `{upstream}/{name}`, while the fixture's controls speak the upstream's own names |
 | Missing `Mcp-Name` | Labby accepts a missing header on its own `events/*` requests on purpose, because current rmcp clients omit it |
-| Webhooks | Labby delivers only to `https` addresses on public addresses, and the runner's receiver is loopback `http`, so no webhook delivery check is graded here; webhook delivery is covered only by Labby's own tests |
+| Webhooks | Labby delivers only to `https` URLs on public addresses, and the runner's receiver is loopback `http`, so no webhook delivery check is graded here; webhook delivery is covered only by Labby's own tests |
 | Silent upstream changes | The fixture adds an event type without declaring `listChanged`, so Labby, which relays an upstream's own list changes, never hears of it |
 | File Uploads | The pinned runner reads upload requests only in the older `upload_required` shape, while Labby answers in the current draft's `input_required` shape |
 

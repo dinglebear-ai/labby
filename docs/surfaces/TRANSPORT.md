@@ -8,7 +8,7 @@ updated: "2027-01-02"
 
 An app can reach Labby's MCP server in 3 ways. This page describes each of them, and how the app signs in.
 
-Labby supports three MCP transports over one run layer: stdio, streamable
+Labby supports three MCP transports over one shared layer: stdio, streamable
 HTTP over TCP, and streamable HTTP over a Unix-domain socket. Transport choice
 does not change the catalog, schemas, envelopes, or destructive-op policy.
 
