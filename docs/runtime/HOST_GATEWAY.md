@@ -65,7 +65,7 @@ Provisioning runs as root. Root actions are limited to:
   service. `LABBY_HOST_WATCHDOG=1` adds the watchdog units described under
   [System Service](#system-service). Two checks before the restart can change an
   existing configuration: with OAuth active, a missing token encryption key is
-  [generated](OAUTH.md#credential-encryption-key-lifecycle); with the Microsandbox
+  [generated](OAUTH.md#the-encryption-key); with the Microsandbox
   runner, a changeable image name is replaced by its digest, and an image that the
   `labby` user does not have yet is pulled by that digest.
 

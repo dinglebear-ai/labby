@@ -13,7 +13,7 @@ Two things are decided separately:
 - **Who can sign in.** Your settings decide that: `LABBY_AUTH_ADMIN_EMAIL`, the list of allowed users, and allowed domains.
 - **What a person may do.** Their Team, their Project and whether they are an admin decide that. Labby keeps this in the access store, `$LABBY_HOME/access.db` (schema v9, see [what is in it](../access-control/DATA_MODEL.md)).
 
-A browser session gets full admin access (`lab:admin`) when its email is in `LABBY_AUTH_ADMIN_EMAIL`, which holds one address or several with commas. Everyone else becomes an admin only through `access.platform_admin.grant`. See [what a browser session may do](../runtime/OAUTH.md#browser-session-scopes-and-domain-admission).
+A browser session gets full admin access (`lab:admin`) when its email is in `LABBY_AUTH_ADMIN_EMAIL`, which holds one address or several with commas. Everyone else becomes an admin only through `access.platform_admin.grant`. See [what a browser session may do](../runtime/OAUTH.md#who-gets-in-and-what-they-may-do).
 
 ## Let someone in
 

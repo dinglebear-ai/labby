@@ -27,7 +27,7 @@ allowlisted identity, not only `LABBY_AUTH_ADMIN_EMAIL`, could therefore call
 The fix changes admission from the deploy onward. It does not undo anything
 written before the deploy. The exposure window runs from the first allowlist
 entry other than the configured admin until the fixed build is running on the
-host. See the [browser session scopes](./OAUTH.md#browser-session-scopes-and-domain-admission)
+host. See the [browser session scopes](./OAUTH.md#who-gets-in-and-what-they-may-do)
 for the current behavior.
 
 ## 1. Preserve evidence first
