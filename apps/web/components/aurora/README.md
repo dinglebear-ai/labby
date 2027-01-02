@@ -1,5 +1,5 @@
-# Aurora component contract
+# Aurora's shared values
 
-Shared Aurora design-system constants. Source of truth for token naming is `app/globals.css` (CSS vars) and `docs/design/design-system-contract.md` (semantics).
+The values that Labby's design system, Aurora, shares between components. The names of its colors and sizes come from the CSS variables in `app/globals.css`, and what each is for is in `docs/design/design-system-contract.md`.
 
-**One-way dependency rule:** `components/aurora/**` must NOT import from `components/ui/**`. Token module depends on nothing in the primitive tree. Primitives may depend on this module.
+**Nothing in `components/aurora/**` may import from `components/ui/**`.** The other way round is fine.

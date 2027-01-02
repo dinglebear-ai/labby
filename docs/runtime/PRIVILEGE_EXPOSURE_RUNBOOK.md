@@ -38,7 +38,7 @@ Before changing anything:
 2. Take SQLite-consistent copies of `$LABBY_HOME/access.db` and
    `$LABBY_HOME/auth.db` (online backup API or `VACUUM INTO`, or stop the service
    and copy each database with its WAL). Do not copy a live database file alone;
-   see [OPERATIONS.md](../OPERATIONS.md#oauth-auth-state) and
+   see [OPERATIONS.md](../OPERATIONS.md#keep-the-sign-in-data-safe) and
    [MIGRATION.md](../access-control/MIGRATION.md).
 3. Copy `$LABBY_HOME/.env`, `$LABBY_HOME/config.toml`, and every
    `.env.bak.*` and `config.toml.bak.*` file, preserving mode `0600`.
@@ -108,7 +108,7 @@ Rotate every credential an admin-scoped caller could read or replace:
 - the JWT signing key (`LABBY_AUTH_KEY_PATH`, default `~/.labby/auth-jwt.pem`).
   Replacing it and restarting every issuer invalidates issued access JWTs;
   browser sessions and database-backed refresh grants need separate revocation.
-  See [OPERATIONS.md](../OPERATIONS.md#oauth-auth-state);
+  See [OPERATIONS.md](../OPERATIONS.md#keep-the-sign-in-data-safe);
 - every `[[artifacts.sources]]` bearer token, and every upstream bearer or API key stored in `.env`.
 
 Do not rotate `LABBY_TOKEN_ENCRYPTION_KEY` as part of this step without a plan:

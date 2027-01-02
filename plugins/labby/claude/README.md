@@ -1,7 +1,7 @@
-# Labby for claude
+# Labby for Claude
 
-This directory is a self-contained Labby Agent Plugin. Install this directory with a client that supports Agent Plugins 1.0. It includes the six Labby skills and, where supported, a stdio MCP connection through `npx -y @dinglebear/labby mcp`.
+This package teaches your agent how to use Labby. It has the six Labby skills and a connection that starts Labby with `npx -y @dinglebear/labby mcp`. Install this folder with an app that supports Agent Plugins 1.0.
 
-The client-native files in hidden directories are provided for clients that load skills and MCP settings directly. Copy the skill folders to that client's documented skills location and merge MCP settings with existing settings; do not overwrite existing config.
+If your app loads skills and MCP settings from files, copy the skill folders to where it looks for skills, and add the connection to the settings you already have. Don't replace your settings file. The hidden folders hold the same files for such apps.
 
-Generated from `plugins/labby/.apm/skills` by `python3 scripts/generate-native-plugins.py`.
+Don't edit anything here. `python3 scripts/generate-native-plugins.py` makes it from `plugins/labby/.apm/skills`.
