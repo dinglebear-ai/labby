@@ -1228,7 +1228,7 @@ Validation steps:
 Labby-issued access JWTs also require a nonempty `azp` authorized-party client
 ID with no leading or trailing whitespace. The verified value is carried in a
 separate request extension and exposed as optional `authorized_client_id` in
-[gateway client observations](../services/GATEWAY.md#inbound-clients). It is
+[gateway client observations](../services/GATEWAY.md#who-is-connected-to-labby). It is
 not derived from the self-declared MCP client name/version. A token issued with
 a refresh token also has `grant_family`, a random name of that grant which stays
 the same when it is renewed. It is no credential. Open agent host connections
@@ -1622,7 +1622,7 @@ does not leak backend origins, backend paths, private IPs, or token env var
 names.
 
 Full route configuration and curl verification examples live in
-[GATEWAY.md](../services/GATEWAY.md#gateway-managed-protected-mcp-routes).
+[GATEWAY.md](../services/GATEWAY.md#give-a-server-an-address-of-its-own).
 
 ## Direct Stdio Proxy OAuth
 

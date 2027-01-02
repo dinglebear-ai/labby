@@ -12,14 +12,14 @@ Upstream servers are first-class providers in the merged MCP tool catalog. After
 
 If gateway-wide `[code_mode].enabled = true`, raw upstream tools are hidden from
 `list_tools()` and exposed through the primary synthetic `codemode` tool.
-That mode is documented in [GATEWAY.md](./GATEWAY.md#gateway-code-mode).
+That mode is documented in [GATEWAY.md](./GATEWAY.md#save-room-with-code-mode).
 
 Labby also exposes a separate `gateway` management surface for editing and reloading upstream definitions. That management surface is documented in [GATEWAY.md](./GATEWAY.md).
 
 Gateway-managed protected MCP routes are a different mode: they publish an
 inline public MCP route with Labby-owned OAuth protected-resource metadata and
 proxy the whole Streamable HTTP MCP route to a backend. Use
-[GATEWAY.md — Gateway-Managed Protected MCP Routes](./GATEWAY.md#gateway-managed-protected-mcp-routes)
+[GATEWAY.md — Gateway-Managed Protected MCP Routes](./GATEWAY.md#give-a-server-an-address-of-its-own)
 for that setup instead of `[[upstream]]` tool merging.
 
 The reusable upstream pool lives in `crates/labby-gateway/src/upstream/`; `crates/labby/src/dispatch/upstream.rs` is the Labby product compatibility and adaptation boundary. The runtime proxy path described in this document is wired into the MCP surface. The HTTP API exposes `/v1/gateway` for gateway management and authenticated `/v1/palette/execute` for bounded, contract-checked launcher calls.
@@ -123,7 +123,7 @@ the spawn guard. Those actions are not destructive solely because they mutate
 restartable configuration or spawn a restartable child; permanent or
 hard-to-recover loss is the separate destructive criterion. Clients must use
 the flags in the generated action catalog as the policy authority. See
-[GATEWAY.md](./GATEWAY.md#stdio-gateways).
+[GATEWAY.md](./GATEWAY.md#run-a-server-on-this-computer).
 
 The Linux host service requires filesystem isolation for every stdio child.
 Each child receives a private temporary directory and read-only access to the
@@ -172,7 +172,7 @@ For SSH, use dedicated service-owned input files outside these protected homes,
 project the key and known-hosts file explicitly, and disable dependence on
 home-directory SSH configuration. Pass the remote executable as part of one
 fixed remote shell command rather than as a separate absolute local argument.
-See the [SSH examples](./GATEWAY.md#stdio-gateways).
+See the [SSH examples](./GATEWAY.md#run-a-server-on-this-computer).
 
 Grant only the narrow directory needed by that upstream; these values expand
 the child filesystem trust boundary and should be reviewed like executable or
