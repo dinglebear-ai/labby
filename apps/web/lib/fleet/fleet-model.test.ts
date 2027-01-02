@@ -21,7 +21,7 @@ const edge = (origin: string, upstream: string, calls: number, clientName = 'Cla
 
 test('agents group into devices by network origin, and local is the gateway host', () => {
   const model = buildFleetModel({ clients: [client('100.64.0.7', 'Claude Code', 'claude-code/2.1'), client('local', 'Phoenix')], edges: [], servers })
-  assert.deepEqual(model.devices.map((device) => device.label).sort(), ['100.64.0.7', 'Gateway host'])
+  assert.deepEqual(model.devices.map((device) => device.label).sort(), ['100.64.0.7', 'This machine'])
   assert.deepEqual(model.devices.find((device) => device.id === '100.64.0.7')?.userAgents, ['claude-code/2.1'])
 })
 

@@ -131,7 +131,7 @@ export function agentHostAction<T>(action: string, params: object, { device, sig
     action: `agent_host.${action}`,
     params: typeof device === 'object' ? { ...params, relay: true, account_id: device.account_id } : params,
     signal,
-    serviceLabel: 'Agent host',
+    serviceLabel: 'Agent service',
     url: device === undefined ? agentHostActionUrl() : agentHostPeerActionUrl(typeof device === 'string' ? device : device.machine),
     createError: (message, status, code, param, body) => new AgentAccountsApiError(message, status, code, param, body),
   })

@@ -100,7 +100,7 @@ test('renders execute call rows with expandable redacted params', async () => {
     />,
   )
 
-  assert.match(container.textContent ?? '', /Execute/)
+  assert.match(container.textContent ?? '', /Run/)
   assert.match(container.textContent ?? '', /1 call/)
   assert.ok(container.querySelector('[aria-label="Read only"]'))
   assert.match(container.textContent ?? '', /github/)
@@ -110,7 +110,7 @@ test('renders execute call rows with expandable redacted params', async () => {
   // Params are collapsed until the call row is expanded.
   assert.doesNotMatch(container.textContent ?? '', /\[redacted\]/)
   await clickButton(container, (text) => text.includes('search_issues'))
-  assert.match(container.textContent ?? '', /Redacted Params/)
+  assert.match(container.textContent ?? '', /Inputs, secrets hidden/)
   assert.match(container.textContent ?? '', /\[redacted\]/)
   assert.doesNotMatch(container.textContent ?? '', /raw-secret-token/)
   await unmount()
@@ -136,7 +136,7 @@ test('renders actionable recovery, cause, safety, and evidence', async () => {
           recovery: {
             action: 'revise_and_retry',
             same_arguments: 'discouraged',
-            guidance: 'Inspect the output, change the command, and retry only after revision.',
+            guidance: 'View the output, change the command, and retry only after revision.',
           },
           side_effects: 'possible',
           cause: 'Exit code 7',
@@ -254,10 +254,10 @@ test('minimizes and restores the inspector', async () => {
   )
 
   assert.match(container.textContent ?? '', /containers/)
-  await clickButtonByLabel(container, 'Minimize inspector')
-  assert.ok(container.querySelector('[aria-label="Restore inspector"]'))
+  await clickButtonByLabel(container, 'Make the details smaller')
+  assert.ok(container.querySelector('[aria-label="Show the details again"]'))
   assert.doesNotMatch(container.textContent ?? '', /containers/)
-  await clickButtonByLabel(container, 'Restore inspector')
+  await clickButtonByLabel(container, 'Show the details again')
   assert.match(container.textContent ?? '', /containers/)
   await unmount()
 })
@@ -304,7 +304,7 @@ test('renders upstream MCP UI resources below the minimized inspector', async ()
       await Promise.resolve()
     })
 
-    assert.ok(container.querySelector('[aria-label="Restore inspector"]'))
+    assert.ok(container.querySelector('[aria-label="Show the details again"]'))
     assert.doesNotMatch(container.textContent ?? '', /run_command/)
     assert.match(container.textContent ?? '', /MCP App/)
     assert.match(container.textContent ?? '', /quick-shell/)
@@ -354,7 +354,7 @@ test('an MCP UI resource without HTML says so', async () => {
   try {
     const { container, unmount } = await renderMcpUi([{ uri: 'ui://demo/app.html', mimeType: 'image/png', blob: 'AA==' }])
     assert.ok(container.querySelector('iframe') === null)
-    assert.match(container.textContent ?? '', /MCP UI resource did not return HTML\./)
+    assert.match(container.textContent ?? '', /The app's card is empty./)
     assert.doesNotMatch(container.textContent ?? '', /reader unavailable/)
     await unmount()
   } finally {
@@ -383,9 +383,9 @@ test('refreshing a trace with the same MCP UI keeps a restored inspector open', 
     <CodeModeInspector initialTrace={trace} />,
   )
 
-  assert.ok(container.querySelector('[aria-label="Restore inspector"]'))
-  await clickButtonByLabel(container, 'Restore inspector')
-  assert.ok(container.querySelector('[aria-label="Minimize inspector"]'))
+  assert.ok(container.querySelector('[aria-label="Show the details again"]'))
+  await clickButtonByLabel(container, 'Show the details again')
+  assert.ok(container.querySelector('[aria-label="Make the details smaller"]'))
 
   await rerender(
     <CodeModeInspector
@@ -396,8 +396,8 @@ test('refreshing a trace with the same MCP UI keeps a restored inspector open', 
     />,
   )
 
-  assert.ok(container.querySelector('[aria-label="Minimize inspector"]'))
-  assert.ok(container.querySelector('[aria-label="Restore inspector"]') === null)
+  assert.ok(container.querySelector('[aria-label="Make the details smaller"]'))
+  assert.ok(container.querySelector('[aria-label="Show the details again"]') === null)
   await unmount()
 })
 
@@ -638,7 +638,7 @@ test('selects the latest history entry and shows failure metadata', async () => 
   // upstream/tool are derived from the history call id.
   assert.match(container.textContent ?? '', /gateway_alpha/)
   assert.match(container.textContent ?? '', /downloader_beta.transfer_info/)
-  assert.match(container.textContent ?? '', /Result not retained in history/)
+  assert.match(container.textContent ?? '', /The result was not kept/)
   assert.match(container.textContent ?? '', /#6/)
   assert.match(container.textContent ?? '', /#7/)
 
@@ -954,7 +954,7 @@ test('a copy that fails says so next to the block, and a later copy clears it', 
 
   setClipboard(undefined)
   await clickButtonByLabel(container, 'Copy')
-  assert.equal(alert(), 'Could not copy: Clipboard access is unavailable in this browser.')
+  assert.equal(alert(), 'Could not copy: This browser does not allow copying.')
 
   setClipboard({ writeText: async () => { throw new Error('Write permission denied.') } })
   await clickButtonByLabel(container, 'Copy')
@@ -1132,7 +1132,7 @@ test('renders a warning for malformed bridge payloads', async () => {
     instance?.ontoolresult?.({ structuredContent: { kind: 'tool_explorer' } })
   })
 
-  assert.match(container.textContent ?? '', /Ignored malformed bridge payload/)
+  assert.match(container.textContent ?? '', /A message from the app could not be read/)
   await unmount()
 })
 
@@ -1140,7 +1140,7 @@ test('renders empty state without bridge data', async () => {
   installTestDom()
   const { container, unmount } = await renderClient(<CodeModeInspector />)
 
-  assert.match(container.textContent ?? '', /Waiting for an MCP Apps tool result/)
+  assert.match(container.textContent ?? '', /Waiting for a run to show/)
   await unmount()
 })
 
@@ -1168,7 +1168,7 @@ test('updates from the openai:set_globals event detail.globals', async () => {
   try {
     const { container, unmount } = await renderClient(<CodeModeInspector />)
     // Empty until the host pushes tool output.
-    assert.match(container.textContent ?? '', /Waiting for an MCP Apps tool result/)
+    assert.match(container.textContent ?? '', /Waiting for a run to show/)
 
     await act(async () => {
       globalThis.window.dispatchEvent(
@@ -1206,7 +1206,7 @@ test('surfaces a warning for malformed window.openai payloads', async () => {
   globalThis.window.openai = { toolOutput: { kind: 'tool_explorer' } }
   try {
     const { container, unmount } = await renderClient(<CodeModeInspector />)
-    assert.match(container.textContent ?? '', /Ignored malformed bridge payload/)
+    assert.match(container.textContent ?? '', /A message from the app could not be read/)
     await unmount()
   } finally {
     globalThis.window.openai = undefined
@@ -1236,7 +1236,7 @@ test('clears the trace when openai:set_globals carries a null toolOutput', async
 
     // Host cleared the result — the stale trace is dropped, not left as "connected".
     assert.doesNotMatch(container.textContent ?? '', /axon/)
-    assert.match(container.textContent ?? '', /Waiting for an MCP Apps tool result/)
+    assert.match(container.textContent ?? '', /Waiting for a run to show/)
     await unmount()
   } finally {
     globalThis.window.openai = undefined
@@ -1264,7 +1264,7 @@ test('openai:set_globals with an unchanged toolOutput preserves expansion state'
     const { container, unmount } = await renderClient(<CodeModeInspector />)
     // Expand the call row — its redacted params become visible.
     await clickButton(container, (text) => text.includes('containers'))
-    assert.match(container.textContent ?? '', /Redacted Params/)
+    assert.match(container.textContent ?? '', /Inputs, secrets hidden/)
 
     // The host fires set_globals for ANY global change. A re-broadcast of the
     // same toolOutput must not collapse the operator's open panel.
@@ -1275,7 +1275,7 @@ test('openai:set_globals with an unchanged toolOutput preserves expansion state'
         }),
       )
     })
-    assert.match(container.textContent ?? '', /Redacted Params/)
+    assert.match(container.textContent ?? '', /Inputs, secrets hidden/)
 
     // Nor may an unrelated-key change, where the sync handler falls back to
     // the unchanged live toolOutput snapshot.
@@ -1286,7 +1286,7 @@ test('openai:set_globals with an unchanged toolOutput preserves expansion state'
         }),
       )
     })
-    assert.match(container.textContent ?? '', /Redacted Params/)
+    assert.match(container.textContent ?? '', /Inputs, secrets hidden/)
     await unmount()
   } finally {
     globalThis.window.openai = undefined
@@ -1409,7 +1409,7 @@ test('history menu has overflow room and a bounded list when the inspector is mi
     })),
   }} />)
   try {
-    await clickButtonByLabel(view.container, 'Minimize inspector')
+    await clickButtonByLabel(view.container, 'Make the details smaller')
     const summary = view.container.querySelector('summary[aria-label="Run history"]')!
     assert.ok(summary)
     const details = summary.closest('details')!
@@ -1419,6 +1419,6 @@ test('history menu has overflow room and a bounded list when the inspector is mi
     assert.match(menu.className, /max-h-56/)
     assert.match(menu.className, /overflow-y-auto/)
     assert.match(menu.textContent ?? '', /Run #1.*Run #2.*Run #3/)
-    assert.ok(view.container.querySelector('[aria-label="Restore inspector"]'))
+    assert.ok(view.container.querySelector('[aria-label="Show the details again"]'))
   } finally { await view.unmount() }
 })

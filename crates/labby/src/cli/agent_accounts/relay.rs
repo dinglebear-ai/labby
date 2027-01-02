@@ -75,17 +75,16 @@ pub struct ShareArgs {
 pub struct RemoveArgs {
     /// The machine's name.
     pub machine: String,
-    /// Skip the confirmation prompt.
+    /// Do not ask first.
     #[arg(short = 'y', long, alias = "no-confirm")]
     pub yes: bool,
 }
 
 #[derive(Debug, Args)]
 pub struct JoinArgs {
-    /// Also add the main Labby as a trusted MCP upstream, including skills.
-    /// Requires LABBY_PUBLIC_URL and LABBY_OAUTH_ENCRYPTION_KEY on this server.
-    /// Restart and run `labby server auth login NAME` here after joining.
-    /// Leaving the relay does not remove this separate OAuth connection.
+    /// Also add the main Labby as a server you trust, including its skills. Needs LABBY_PUBLIC_URL
+    /// and LABBY_OAUTH_ENCRYPTION_KEY on this server. After joining, restart and run `labby server
+    /// auth login NAME` here. Leaving the main Labby does not remove this sign-in.
     #[arg(long, value_name = "NAME", value_parser = clap::builder::NonEmptyStringValueParser::new())]
     pub main_upstream: Option<String>,
     /// The main Labby's address, when the code does not hold it.
@@ -120,7 +119,7 @@ pub enum SettingsFrom {
 
 #[derive(Debug, Args)]
 pub struct LeaveArgs {
-    /// Skip the confirmation prompt.
+    /// Do not ask first.
     #[arg(short = 'y', long, alias = "no-confirm")]
     pub yes: bool,
 }
@@ -165,7 +164,7 @@ pub async fn run(
         if let Some(name) = main_upstream {
             let add = main_upstream_params(&result, &name)?;
             live.dispatch_action("gateway.add", add).await.inspect_err(|_| {
-                eprintln!("The relay joined successfully. Check the upstream separately before retrying. The join code is spent.");
+                eprintln!("This machine joined. Check the server itself before you try again. The code is used up.");
             })?;
             result["main_upstream"] = json!({"name": name, "requires_sign_in": true});
             eprintln!(
@@ -184,7 +183,7 @@ fn main_upstream_params(result: &Value, name: &str) -> Result<Value, ToolError> 
     // Only the normalized address of the successful join, never the invite or key.
     let address = result["joined"]["url"].as_str().ok_or_else(|| {
         ToolError::internal_message(
-            "The relay joined without reporting its address. No upstream was added.",
+            "This machine joined, but the main Labby did not say its address, so no server was added.",
         )
     })?;
     Ok(json!({"spec": {

@@ -11,6 +11,6 @@ test('gateway display names clean up configured identifier delimiters and common
 
 test('gateway display names preserve names that are already presentation-ready', () => {
   assert.equal(gatewayDisplayName('Asana'), 'Asana')
-  assert.equal(gatewayDisplayName('Gateway beta Control Plane'), 'Gateway beta Control Plane')
+  assert.equal(gatewayDisplayName('Gateway beta Labby'), 'Gateway beta Labby')
   assert.equal(gatewayDisplayName('YTDL'), 'YTDL')
 })

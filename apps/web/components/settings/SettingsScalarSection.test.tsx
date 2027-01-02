@@ -440,7 +440,7 @@ test('SettingsScalarSection announces the reason a field was refused until Reset
     await click(view.container.querySelector('[data-slot="checkbox"]'))
     await click([...view.container.querySelectorAll('button')].find((button) => button.textContent?.includes('Save changes')) ?? null)
     const alert = view.container.querySelector('[role="alert"]')
-    assert.match(alert?.textContent ?? '', /Enter an IP address or DNS host name/)
+    assert.match(alert?.textContent ?? '', /Enter an IP address or the name of the machine/)
     assert.equal(input.getAttribute('aria-invalid'), 'true')
     assert.ok(alert && input.getAttribute('aria-describedby')?.split(' ').includes(alert.id))
 

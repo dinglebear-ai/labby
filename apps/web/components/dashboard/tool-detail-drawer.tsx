@@ -41,10 +41,10 @@ export function ToolDetailDrawer({
       onClose={onClose}
       icon={<Activity className="size-5" />}
       title={<span className="font-mono">{tool ?? ''}</span>}
-      subtitle={`Upstream target · ${WINDOW_LABELS[window]}`}
+      subtitle={`Server called · ${WINDOW_LABELS[window]}`}
     >
       {error && !detail ? (
-        <ErrorNotice message="Couldn't load target details." onRetry={() => mutate()} />
+        <ErrorNotice message="The details could not be loaded." onRetry={() => mutate()} />
       ) : !detail || isLoading ? (
         <div className="flex flex-col gap-6">
           <Skeleton className="h-20 w-full" />
@@ -62,10 +62,10 @@ export function ToolDetailDrawer({
                 tone: detail.failed > 0 ? 'error' : 'success',
               },
               {
-                label: 'Avg tokens',
+                label: 'Average tokens',
                 value: detail.tokens_collected ? formatCompactNumber(detail.avg_tokens) : '—',
               },
-              { label: 'Avg latency', value: formatDuration(detail.avg_elapsed_ms) },
+              { label: 'Average response time', value: formatDuration(detail.avg_elapsed_ms) },
             ]}
           />
 

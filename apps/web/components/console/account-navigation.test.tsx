@@ -39,7 +39,7 @@ test("account menu only offers links the current page boundary can open", async 
   } finally { globalThis.fetch = originalFetch }
 })
 
-test("Phoenix unavailable notice retains the reason and hides inaccessible destinations", async () => {
+test("Phoenix can’t be reached notice retains the reason and hides inaccessible destinations", async () => {
   const { PhoenixUnavailableNotice } = await import("./phoenix-unavailable-notice")
   const { ShellRoute } = await import("./orbit-shell.test-helpers")
   const { renderClient } = await import("@/lib/testing/dom-test-utils")

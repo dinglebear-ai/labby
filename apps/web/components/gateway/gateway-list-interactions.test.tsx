@@ -109,9 +109,9 @@ test('list import renders errors and skips from a successful API envelope', asyn
     return defaultResponse(action)
   })
   try {
-    await view.click('Scan configs')
-    await view.wait(() => assert.ok(document.querySelector('[aria-label="Import all MCP configs"]')))
-    await view.click('Import all MCP configs')
+    await view.click('Look for servers')
+    await view.wait(() => assert.ok(document.querySelector('[aria-label="Import all servers"]')))
+    await view.click('Import all servers')
     await view.wait(() => {
       assert.match(document.body.textContent ?? '', /Missing command in \/fixture.json/)
       assert.match(document.body.textContent ?? '', /removed.*previously removed.*restore/)
@@ -141,7 +141,7 @@ test('creating a server supersedes an outstanding edit hydration', async () => {
     await view.wait(() => assert.match(view.container.textContent ?? '', /restricted/))
     await view.click('More actions')
     await view.click('Edit server')
-    await view.wait(() => assert.match(document.body.textContent ?? '', /Loading configuration for restricted/))
+    await view.wait(() => assert.match(document.body.textContent ?? '', /Loading the settings of restricted/))
     assert.ok(document.querySelector('#name') === null)
     await view.click('Add server')
     await view.wait(() => assert.ok(document.querySelector('#name')))
@@ -218,13 +218,13 @@ for (const result of [
       return defaultResponse(action)
     })
     try {
-      await view.click('Scan configs')
-      await view.wait(() => assert.ok(document.querySelector('[aria-label="Import all MCP configs"]')))
-      await view.click('Import all MCP configs')
-      await view.wait(() => assert.match(document.querySelector('[aria-label="MCP config import results"]')?.textContent ?? '',
+      await view.click('Look for servers')
+      await view.wait(() => assert.ok(document.querySelector('[aria-label="Import all servers"]')))
+      await view.click('Import all servers')
+      await view.wait(() => assert.match(document.querySelector('[aria-label="What was imported"]')?.textContent ?? '',
         new RegExp(`${result.imported.length} imported, ${result.skipped.length} skipped, ${result.errors.length} failed`)))
       if (result.errors.length) assert.match(document.body.textContent ?? '', /Cannot read config/)
-      if (result.skipped.length) assert.match(document.body.textContent ?? '', /existing: skipped.*already configured/)
+      if (result.skipped.length) assert.match(document.body.textContent ?? '', /existing: skipped.*already added/)
     } finally { await view.cleanup() }
   })
 }
@@ -260,7 +260,7 @@ test('the server list opens on every server, so a disabled one stays in view und
 const chipOf = (container: Element, label: string) => [...container.querySelectorAll<HTMLElement>('.orbit-filter-chip')].find(button => button.textContent?.startsWith(label))!
 const rowNames = (container: Element) => [...container.querySelectorAll('[data-orbit-row]')].map(row => row.getAttribute('data-orbit-row'))
 
-test('a server that is disabled from its row menu stays in the list as Disabled', async () => {
+test('a server that is disabled from its row menu stays in the list as Off', async () => {
   let enabled = true
   const row = () => ({ ...summary, enabled, connected: enabled })
   const view = await mountList((action) => {
@@ -272,11 +272,11 @@ test('a server that is disabled from its row menu stays in the list as Disabled'
   try {
     await view.wait(() => assert.deepEqual(rowNames(view.container), ['restricted', 'other']))
     await view.click('More actions')
-    await view.click('Disable server')
-    await view.wait(() => assert.match(document.body.textContent ?? '', /Disable server\?/))
-    await view.click('Disable server')
+    await view.click('Turn off server')
+    await view.wait(() => assert.match(document.body.textContent ?? '', /Turn off server\?/))
+    await view.click('Turn off server')
     await view.wait(() => assert.equal(enabled, false))
-    await view.wait(() => assert.match(view.container.querySelector('[data-orbit-row="restricted"]')?.textContent ?? 'row is gone', /Disabled/))
+    await view.wait(() => assert.match(view.container.querySelector('[data-orbit-row="restricted"]')?.textContent ?? 'row is gone', /Off/))
     assert.match(chipOf(view.container, 'All').textContent ?? '', /2/)
     assert.equal(rowNames(view.container).length, 2)
   } finally { await view.cleanup() }
@@ -297,7 +297,7 @@ test('every status chip opens exactly the servers it counts', async () => {
     await view.wait(() => assert.equal(rowNames(view.container).length, 5))
     for (const [label, expected] of [
       ['Connected', ['restricted']],
-      ['Degraded', ['warned']],
+      ['Needs attention', ['warned']],
       ['Offline', ['down', 'gone']],
       ['All', ['restricted', 'warned', 'down', 'gone', 'paused']],
     ] as const) {
@@ -320,7 +320,7 @@ test('a disabled server without a catalog does not make the capability totals in
       : defaultResponse(action))
     try {
       await view.wait(() => assert.equal(rowNames(view.container).length, 2))
-      assert.equal(/totals are incomplete/.test(view.container.textContent ?? ''), shown)
+      assert.equal(/counts are incomplete/.test(view.container.textContent ?? ''), shown)
     } finally { await view.cleanup() }
   }
 })
@@ -332,7 +332,7 @@ test('the scan panel lists every config it counts', async () => {
   }))
   const view = await mountList((action) => action === 'gateway.discover' ? configs : defaultResponse(action))
   try {
-    await view.click('Scan configs')
+    await view.click('Look for servers')
     await view.wait(() => assert.match(view.container.textContent ?? '', /9 found/))
     for (const { name } of configs) assert.ok(view.container.querySelector(`[title="${name}"]`), `${name} is listed`)
     assert.ok([...view.container.querySelectorAll('button')].some(button => button.textContent?.trim() === 'Restore'), 'the removed config can be restored')
@@ -365,8 +365,8 @@ test('slash goes to the visible search field and leaves dialogs and browser shor
   const tools = await mountList(defaultResponse)
   try {
     await tools.wait(() => assert.match(tools.container.textContent ?? '', /restricted/))
-    await tools.click('Gateway actions, search and filters')
-    await tools.click('Tools inventory')
+    await tools.click('Server actions, search and filters')
+    await tools.click('List of tools')
     await tools.wait(() => assert.ok(tools.container.querySelector('[aria-label="Search tools"]')))
     const event = new tools.window.KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true })
     await act(async () => { document.body.dispatchEvent(event as unknown as Event); await new Promise(resolve => setTimeout(resolve, 10)) })
@@ -386,27 +386,27 @@ test('hidden more filters still name the active server status without changing t
   const view = await mountList(defaultResponse)
   try {
     await view.wait(() => assert.deepEqual(rowNames(view.container), ['restricted']))
-    await view.click('Gateway actions, search and filters')
+    await view.click('Server actions, search and filters')
     await view.click('More filters')
     await view.click('Toggle filters')
-    await view.click('Healthy status filter')
+    await view.click('Connected status filter')
     await view.click('HTTP')
-    await view.wait(() => assert.ok(view.container.querySelector('[aria-label="Healthy status filter"][aria-pressed="true"]')))
+    await view.wait(() => assert.ok(view.container.querySelector('[aria-label="Connected status filter"][aria-pressed="true"]')))
     await view.click('Toggle filters')
-    await view.click('Gateway actions, search and filters')
+    await view.click('Server actions, search and filters')
     await view.click('Hide more filters')
     await view.wait(() => assert.ok(view.container.querySelector('[data-gateway-filters]') === null))
-    assert.match(view.container.querySelector('[aria-label="Active server filters"]')?.textContent ?? '', /Healthy, HTTP/)
+    assert.match(view.container.querySelector('[aria-label="Active server filters"]')?.textContent ?? '', /Connected, HTTP/)
     assert.deepEqual(rowNames(view.container), ['restricted'])
-    await view.click('Gateway actions, search and filters')
+    await view.click('Server actions, search and filters')
     await view.click('More filters')
     await view.click('Toggle filters')
-    await view.wait(() => assert.ok(view.container.querySelector('[aria-label="Healthy status filter"][aria-pressed="true"]')))
+    await view.wait(() => assert.ok(view.container.querySelector('[aria-label="Connected status filter"][aria-pressed="true"]')))
     assert.ok(view.container.querySelector('[aria-label="HTTP"][aria-pressed="true"]'))
     await view.click('HTTP')
-    await view.click('Healthy status filter')
+    await view.click('Connected status filter')
     await view.click('Toggle filters')
-    await view.click('Gateway actions, search and filters')
+    await view.click('Server actions, search and filters')
     await view.click('Hide more filters')
     assert.ok(view.container.querySelector('[aria-label="Active server filters"]') === null)
   } finally { await view.cleanup() }

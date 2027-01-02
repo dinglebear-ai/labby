@@ -109,7 +109,7 @@ test('the Code Mode switch the disabled notice points to is shown and works at e
     return { ...config, enabled: true }
   }
   const { container, control } = await mountPage()
-  assert.match(container.textContent ?? '', /enabled with the switch above/)
+  assert.match(container.textContent ?? '', /turn it on above/)
   // 256px is 1280px at 500% zoom.
   for (const width of [256, 320, 390, 700, 768, 1023, 1024, 1280]) {
     setWidth(width)
@@ -134,7 +134,7 @@ test('a narrow screen shows that Code Mode settings are unavailable, with the sw
   setWidth(320)
   assert.ok(isShown(control))
   assert.equal(control.disabled, true)
-  assert.ok(container.querySelector('[aria-label="Code Mode settings unavailable"]'))
+  assert.ok(container.querySelector('[aria-label="Code Mode settings can’t be shown"]'))
 })
 
 test('the switch group does not call Code Mode disabled before its settings arrive', async () => {

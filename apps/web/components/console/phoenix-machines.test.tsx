@@ -284,7 +284,7 @@ test('an open chat says that its machine is away, and what is asked of it says s
   panel.hosts.attic.away = true
   panel.hosts.attic.drop()
   await panel.when(() => /The connection to attic is down/.test(panel.text()))
-  assert.equal(dot(), 'Phoenix unavailable')
+  assert.equal(dot(), 'Phoenix can’t be reached')
   await panel.when(() => /lost its connection/.test(panel.alert()))
   await panel.write('hello')
   await panel.press('Send message')

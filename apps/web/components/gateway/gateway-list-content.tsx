@@ -1,5 +1,6 @@
 'use client'
 
+import { serverStateDot } from './server-state'
 import { summarizeCapabilities } from '@/lib/gateway-capabilities'
 import dynamic from 'next/dynamic'
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
@@ -52,7 +53,7 @@ import { CodeModeHeaderToggle } from './code-mode-toggle'
 import { isEditableTarget, isInsideOverlay } from '@/components/console/orbit-shortcuts'
 import { gatewayBatchActions } from './gateway-batch-actions'
 import { gatewayDisplayName } from '@/lib/gateway-display-name'
-import { describeGatewayOperationalState } from '@/lib/gateway-operational-state'
+import { describeGatewayOperationalState, showsAsConnected } from '@/lib/gateway-operational-state'
 
 // The lens behind the "All" chip, so the first view shows every server that chip counts.
 const DEFAULT_GATEWAY_LENS: GatewayPrimaryLens = 'configured'
@@ -60,8 +61,8 @@ const DEFAULT_DENSITY: 'comfortable' | 'condensed' = 'comfortable'
 const BULK_RELOAD_CONCURRENCY = 4
 const CAPABILITY_KINDS = ['tools', 'resources', 'prompts', 'skills'] as const
 const IMPORT_SKIP_LABELS = {
-  already_configured: 'already configured',
-  conflict: 'configuration conflicts with an existing server',
+  already_configured: 'already added',
+  conflict: 'you already have a server with this name',
   tombstoned: 'previously removed; restore it to import again',
 } as const
 type GatewayLayout = CollectionViewMode
@@ -168,9 +169,9 @@ export function GatewayRuntimeRefreshNotice({
   return (
     <div role="alert" className="flex flex-wrap items-center gap-3 px-4 py-2 text-sm text-aurora-warn">
       <div>
-        <p>Connection status may be out of date. {getErrorMessage(error, 'The latest runtime refresh failed.')}</p>
+        <p>Connection status may be out of date. {getErrorMessage(error, 'Labby could not get the latest details.')}</p>
         <p className="text-xs text-aurora-text-muted">
-          {updatedAt !== undefined ? <>Last successful refresh: <time dateTime={new Date(updatedAt).toISOString()}>{new Date(updatedAt).toLocaleTimeString()}</time>.</> : 'No successful runtime refresh yet.'}
+          {updatedAt !== undefined ? <>Last successful refresh: <time dateTime={new Date(updatedAt).toISOString()}>{new Date(updatedAt).toLocaleTimeString()}</time>.</> : 'Labby has not read the details yet.'}
         </p>
       </div>
       <Button variant="outline" size="sm" onClick={onRetry}>Retry connection status</Button>
@@ -212,8 +213,8 @@ export function GatewayListContent() {
 
   useEffect(() => {
     if (!catalogWarmError) return
-    toast.error('Tool catalog refresh failed', {
-      description: getErrorMessage(catalogWarmError, 'The current capability counts may be incomplete.'),
+    toast.error('The tools could not be refreshed', {
+      description: getErrorMessage(catalogWarmError, 'The counts may be incomplete.'),
       action: {
         label: 'Retry',
         onClick: () => void retryCatalogWarm(),
@@ -233,21 +234,14 @@ export function GatewayListContent() {
   const summary = useMemo(() => {
     const enabled = items.filter((gateway) => gateway.enabled ?? true).length
     const operationalStates = items.map((gateway) => describeGatewayOperationalState(gateway))
-    const healthy = operationalStates.filter((state) => state.kind === 'healthy').length
+    const healthy = operationalStates.filter(showsAsConnected).length
     const disconnected = operationalStates.filter((state) => state.kind === 'disconnected').length
     const capabilities = Object.fromEntries(CAPABILITY_KINDS.map(kind => [kind, summarizeCapabilities(items.map(gateway => gateway.status), kind)]))
     const enabledStatuses = items.filter((gateway) => gateway.enabled ?? true).map((gateway) => gateway.status)
     const tools = capabilities.tools.discovered
 
     const serverStates = items.map((gateway) => {
-      const base = { id: gateway.id, name: gatewayDisplayName(gateway.name) }
-      const operational = describeGatewayOperationalState(gateway)
-      if (operational.kind === 'idle') return { ...base, color: 'var(--aurora-text-muted)', state: operational.label.toLowerCase() }
-      if (operational.kind === 'disabled') return { ...base, color: 'var(--aurora-text-muted)', state: 'disabled' }
-      if (operational.kind === 'disconnected') return { ...base, color: 'var(--aurora-error)', state: 'disconnected' }
-      if (operational.kind === 'degraded') return { ...base, color: 'var(--aurora-warn)', state: 'needs attention' }
-      if (operational.kind === 'discovering') return { ...base, color: 'var(--aurora-accent-primary)', state: 'discovering' }
-      return { ...base, color: 'var(--aurora-success)', state: 'healthy' }
+      return { id: gateway.id, name: gatewayDisplayName(gateway.name), ...serverStateDot(gateway) }
     })
 
     return {
@@ -391,9 +385,9 @@ export function GatewayListContent() {
       const discovered = await discoverExternalConfigs()
       setDiscoveredConfigs(discovered)
       const importable = discovered.filter((server) => !server.already_configured && !server.tombstoned).length
-      toast.success(`${discovered.length} configs found, ${importable} available to import`)
+      toast.success(`${discovered.length} servers found, ${importable} available to import`)
     } catch (requestError) {
-      toast.error(getErrorMessage(requestError, 'Failed to scan MCP configs'))
+      toast.error(getErrorMessage(requestError, 'Labby could not look for servers'))
     } finally {
       setIsDiscoveringConfigs(false)
     }
@@ -409,14 +403,14 @@ export function GatewayListContent() {
         if (result.imported.length) toast.warning(message)
         else toast.error(message)
       } else if (result.skipped.length || !result.imported.length) toast.info(message)
-      else toast.success(`${result.imported.length} servers imported disabled`)
+      else toast.success(`${result.imported.length} servers imported and off`)
       try {
         setDiscoveredConfigs(await discoverExternalConfigs())
       } catch (requestError) {
-        toast.error(getErrorMessage(requestError, 'Import finished, but scanning configs again failed'))
+        toast.error(getErrorMessage(requestError, 'The import is done, but Labby could not look again'))
       }
     } catch (requestError) {
-      toast.error(getErrorMessage(requestError, 'Failed to import MCP configs'))
+      toast.error(getErrorMessage(requestError, 'The servers could not be imported'))
     } finally {
       setIsImportingConfigs(false)
     }
@@ -426,11 +420,11 @@ export function GatewayListContent() {
     setIsImportingConfigs(true)
     try {
       const gateway = await restoreImportTombstone(server)
-      toast.success(`${gateway.name} restored disabled`)
+      toast.success(`${gateway.name} is back, and off`)
       const refreshed = await discoverExternalConfigs()
       setDiscoveredConfigs(refreshed)
     } catch (requestError) {
-      toast.error(getErrorMessage(requestError, 'Failed to restore MCP config import'))
+      toast.error(getErrorMessage(requestError, 'The import could not be undone'))
     } finally {
       setIsImportingConfigs(false)
     }
@@ -450,7 +444,7 @@ export function GatewayListContent() {
       setFormOpen(true)
     } catch (error) {
       if (controller.signal.aborted || editRequest.current !== controller) return
-      const message = getErrorMessage(error, 'Failed to load server configuration for editing')
+      const message = getErrorMessage(error, "The server's settings could not be loaded")
       setEditError(message)
       toast.error(message)
     } finally {
@@ -470,7 +464,7 @@ export function GatewayListContent() {
         toast.error(result.error || result.message)
       }
     } catch (requestError) {
-      toast.error(getErrorMessage(requestError, 'Failed to test server'))
+      toast.error(getErrorMessage(requestError, 'The test could not run'))
     }
   }
 
@@ -478,14 +472,14 @@ export function GatewayListContent() {
     try {
       const result = await reloadGateway(gateway.id)
       if (result.success) {
-        toast.success(`Server reloaded: ${result.new_tool_count} tools discovered`)
+        toast.success(`Server reloaded: ${result.new_tool_count} tools found`)
       } else if (result.pending) {
         toast.info(result.message)
       } else {
         toast.error(result.message)
       }
     } catch (requestError) {
-      toast.error(getErrorMessage(requestError, 'Failed to reload server'))
+      toast.error(getErrorMessage(requestError, 'The server could not be reloaded'))
     }
   }
 
@@ -522,9 +516,9 @@ export function GatewayListContent() {
   const handleDelete = async (gateway: Gateway) => {
     try {
       await removeGateway(gateway.id)
-      toast.success('Server removed successfully')
+      toast.success('Server removed')
     } catch (requestError) {
-      toast.error(getErrorMessage(requestError, 'Failed to remove server'))
+      toast.error(getErrorMessage(requestError, 'The server could not be removed'))
     }
   }
 
@@ -547,16 +541,16 @@ export function GatewayListContent() {
             ? {
                 preview: {
                   label: aggressive
-                    ? `last preview: ${totalMatched} matched (aggressive)`
-                    : `last preview: ${totalMatched} matched`,
+                    ? `last check: ${totalMatched} found (full)`
+                    : `last check: ${totalMatched} found`,
                   occurredAt,
                 },
               }
             : {
                 cleanup: {
                   label: aggressive
-                    ? `last cleanup: ${totalKilled} killed (aggressive)`
-                    : `last cleanup: ${totalKilled} killed`,
+                    ? `last clean-up: ${totalKilled} stopped (full)`
+                    : `last clean-up: ${totalKilled} stopped`,
                   occurredAt,
                 },
               }),
@@ -565,18 +559,18 @@ export function GatewayListContent() {
       if (dryRun) {
         toast.success(
           aggressive
-            ? `Aggressive cleanup preview completed. ${totalMatched} processes matched.`
-            : `Runtime cleanup preview completed. ${totalMatched} processes matched.`,
+            ? `Checked what a full clean-up would stop. ${totalMatched} processes found.`
+            : `Checked what a clean-up would stop. ${totalMatched} processes found.`,
         )
       } else {
         toast.success(
           aggressive
-            ? `Aggressive cleanup completed. ${totalKilled} processes terminated.`
-            : `Runtime cleanup completed. ${totalKilled} processes terminated.`,
+            ? `Full clean-up done. ${totalKilled} processes stopped.`
+            : `Clean-up done. ${totalKilled} processes stopped.`,
         )
       }
     } catch (requestError) {
-      toast.error(getErrorMessage(requestError, 'Failed to cleanup server runtime'))
+      toast.error(getErrorMessage(requestError, "The server's processes could not be cleaned up"))
     }
   }
 
@@ -586,25 +580,25 @@ export function GatewayListContent() {
       delete next[gateway.id]
       return next
     })
-    toast.success('Cleared row cleanup history')
+    toast.success('Clean-up history cleared')
   }
 
   const handleToggleEnabled = async (gateway: Gateway) => {
     if (gateway.enabled ?? true) {
       try {
         await disableGateway(gateway.id)
-        toast.success('Server disabled. Catalog change sent and runtime cleanup requested.')
+        toast.success('The server is off. Connected apps were told, and its processes are being stopped.')
       } catch (requestError) {
-        toast.error(getErrorMessage(requestError, 'Failed to disable server'))
+        toast.error(getErrorMessage(requestError, 'The server could not be turned off'))
       }
       return
     }
 
     try {
       await enableGateway(gateway.id)
-      toast.success('Server enabled. Catalog change sent to clients.')
+      toast.success('The server is on. Connected apps were told.')
     } catch (requestError) {
-      toast.error(getErrorMessage(requestError, 'Failed to update server state'))
+      toast.error(getErrorMessage(requestError, 'The server could not be changed'))
     }
   }
 
@@ -630,20 +624,20 @@ export function GatewayListContent() {
   return (
     <>
       <GatewayRuntimeRefreshNotice error={runtimeError} updatedAt={runtimeUpdatedAt} onRetry={() => { void retryRuntime().catch(() => undefined) }} />
-      {loadingEditId ? <p role="status" className="px-4 py-2 text-sm text-aurora-text-muted">Loading configuration for {loadingEditId}…</p> : null}
+      {loadingEditId ? <p role="status" className="px-4 py-2 text-sm text-aurora-text-muted">Loading the settings of {loadingEditId}…</p> : null}
       {editError ? <p role="alert" className="px-4 py-2 text-sm text-destructive">{editError}</p> : null}
       {primaryView === 'tools' && (toolInventoryError || items.some(item => item.warnings.some(warning => warning.code === 'tool_inventory_unavailable'))) ? (
         <div role="status" className="flex items-center gap-3 px-4 py-2 text-sm text-aurora-text-muted">
-          Tool inventory is incomplete. <Button variant="outline" size="sm" onClick={() => void retryToolInventory()}>Retry tool inventory</Button>
+          The list of tools is not complete. <Button variant="outline" size="sm" onClick={() => void retryToolInventory()}>Try again</Button>
         </div>
       ) : null}
       {importResult ? (
-        <section aria-label="MCP config import results" className={cn(AURORA_STRONG_PANEL, 'm-4 p-4 space-y-2')}>
+        <section aria-label="What was imported" className={cn(AURORA_STRONG_PANEL, 'm-4 p-4 space-y-2')}>
           <div className="flex items-center justify-between gap-3">
             <p role="status" className="text-sm font-medium">{importResult.imported.length} imported, {importResult.skipped.length} skipped, {importResult.errors.length} failed</p>
             <Button variant="ghost" size="sm" onClick={() => setImportResult(null)}>Dismiss import results</Button>
           </div>
-          {importResult.imported.length ? <p className="text-sm text-aurora-text-muted">Imported disabled: {importResult.imported.map(item => item.config.name).join(', ')}</p> : null}
+          {importResult.imported.length ? <p className="text-sm text-aurora-text-muted">Imported, and off: {importResult.imported.map(item => item.config.name).join(', ')}</p> : null}
           {importResult.errors.map((item, index) => <p key={`error-${index}`} className="text-sm text-destructive">{item.name}: {item.message}</p>)}
           {importResult.skipped.map((item, index) => <p key={`skip-${index}`} className="text-sm text-aurora-text-muted">{item.name}: skipped — {IMPORT_SKIP_LABELS[item.reason] ?? item.reason}</p>)}
         </section>
@@ -770,7 +764,7 @@ export function GatewayListView({
       if (saved === 'table' || saved === 'cards' || saved === 'list') setLayout(saved)
       else if (window.matchMedia('(max-width: 640px)').matches) setLayout('cards')
     } catch {
-      toast.warning('Gateway layout could not be loaded; using the default for this session.')
+      toast.warning('Your layout could not be loaded, so this is the standard one.')
     }
   }, [])
 
@@ -779,13 +773,13 @@ export function GatewayListView({
     try {
       window.localStorage.setItem('labby.gateway.layout', next)
     } catch {
-      toast.warning('Gateway layout changed for this session but could not be saved.')
+      toast.warning('The layout changed, but it could not be saved.')
     }
   }
-  // Each chip opens the servers its count names; "Degraded" is apart from "Offline", as in the status column.
+  // Each chip opens the servers its count names; "Needs attention" is apart from "Offline", as in the status column.
   const chipLens: Record<ServerStatusChip, GatewayPrimaryLens> = { all: 'configured', connected: 'healthy', degraded: 'degraded', offline: 'disconnected' }
   const activeChip = (Object.keys(chipLens) as ServerStatusChip[]).find((chip) => chipLens[chip] === gatewayFilters.primaryLens) ?? 'all'
-  const degradedCount = summary.serverStates.filter((state) => state.state === 'needs attention').length
+  const degradedCount = summary.serverStates.filter((state) => state.state === 'Needs attention').length
   // "Reload all" acts on the visible servers that run; a disabled one has nothing to reload.
   const reloadableGateways = filteredGateways.filter((gateway) => gateway.enabled ?? true)
   const downloadSnapshot = () => {
@@ -806,17 +800,17 @@ export function GatewayListView({
           <OrbitPageHead
             eyebrow="Gateway"
             title="Tools"
-            sub="Every tool your servers expose, and whether callers can reach it."
+            sub="Every tool of your servers, and whether your apps can use it."
             actions={<OrbitButton icon={<ArrowLeft />} onClick={onBackToGateways}>Back to servers</OrbitButton>}
           />
         ) : (
           <OrbitPageHead
             eyebrow="Gateway"
             title="Servers"
-            sub="Upstream MCP servers over HTTP, stdio, Unix socket or OpenAPI. Labby routes every call through them."
+            sub="The MCP servers that Labby connects to. Your apps reach all of them through Labby."
             actions={
               <>
-                <OrbitButton icon={<ScanSearch />} disabled={isDiscoveringConfigs || isImportingConfigs} onClick={onDiscoverConfigs}>Scan configs</OrbitButton>
+                <OrbitButton icon={<ScanSearch />} disabled={isDiscoveringConfigs || isImportingConfigs} onClick={onDiscoverConfigs}>Look for servers</OrbitButton>
                 <OrbitButton icon={<RefreshCw />} aria-label="Reload visible servers" disabled={isReloadingVisible || reloadableGateways.length === 0} onClick={() => onReloadVisible(reloadableGateways)}>Reload all</OrbitButton>
                 <OrbitButton tone="primary" icon={<Plus />} onClick={onCreate}>Add server</OrbitButton>
               </>
@@ -825,7 +819,7 @@ export function GatewayListView({
         )}
 
         {(summary.incompleteCapabilities ?? 0) > 0 ? (
-          <OrbitBanner title="Capability totals are incomplete.">Some catalogs have not been discovered or need a refresh.</OrbitBanner>
+          <OrbitBanner title="The counts are incomplete.">Some servers have not been read yet, or need a refresh.</OrbitBanner>
         ) : null}
 
         {showToolsView ? null : (
@@ -836,7 +830,7 @@ export function GatewayListView({
             chips={[
               { id: 'all', label: 'All', count: summary.totalServers },
               { id: 'connected', label: 'Connected', count: summary.healthy },
-              { id: 'degraded', label: 'Degraded', count: degradedCount },
+              { id: 'degraded', label: 'Needs attention', count: degradedCount },
               { id: 'offline', label: 'Offline', count: summary.disconnected },
             ]}
             active={activeChip}
@@ -845,12 +839,12 @@ export function GatewayListView({
             <CollectionViewToggle value={layout} onChange={selectLayout} ariaLabel="Server view" />
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <button type="button" className="orbit-icon-btn" title="Gateway actions" aria-label="Gateway actions, search and filters"><MoreHorizontal size={16} aria-hidden="true" /></button>
+                <button type="button" className="orbit-icon-btn" title="Server actions" aria-label="Server actions, search and filters"><MoreHorizontal size={16} aria-hidden="true" /></button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem onClick={() => onPrimaryLensChange('tools')}><SlidersHorizontal className="size-3.5" />Tools inventory</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => onPrimaryLensChange('tools')}><SlidersHorizontal className="size-3.5" />List of tools</DropdownMenuItem>
                 <DropdownMenuItem onClick={() => setShowToolbar((value) => !value)}><Search className="size-3.5" />{showToolbar ? 'Hide more filters' : 'More filters'}</DropdownMenuItem>
-                <DropdownMenuItem onClick={downloadSnapshot}><Download className="size-3.5" />Download diagnostics snapshot</DropdownMenuItem>
+                <DropdownMenuItem onClick={downloadSnapshot}><Download className="size-3.5" />Download troubleshooting details</DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <div className="px-2 py-1.5"><CodeModeHeaderToggle /></div>
               </DropdownMenuContent>
@@ -904,15 +898,15 @@ export function GatewayListView({
                 <GatewayTableSkeleton presentation={layout} />
               ) : errorMessage ? (
                 <div className={cn(AURORA_STRONG_PANEL, 'p-8 text-center')}>
-                  <p className="text-aurora-error">Failed to load servers</p>
+                  <p className="text-aurora-error">The servers could not be loaded</p>
                   <p className="mt-1 text-sm text-aurora-text-muted">{errorMessage}</p>
                 </div>
               ) : showToolsView ? (
                 filteredToolRows.length === 0 ? (
                   itemsCount === 0 || summary.tools === 0 ? (
                     <EmptyState
-                      title="No discovered tools"
-                      description="Reload or add a server to build the aggregated tools inventory."
+                      title="No tools yet"
+                      description="Reload or add a server to see its tools here."
                       action={itemsCount === 0 ? { label: 'Add Server', onClick: onCreate } : undefined}
                     />
                   ) : (
@@ -927,8 +921,8 @@ export function GatewayListView({
               ) : filteredGateways.length === 0 ? (
                 itemsCount === 0 ? (
                   <EmptyState
-                    title="No servers configured"
-                    description="Get started by adding your first MCP server connection to manage upstream server tools."
+                    title="No servers yet"
+                    description="Add your first server, and its tools show up here."
                     action={{ label: 'Add Server', onClick: onCreate }}
                   />
                 ) : (
@@ -1004,8 +998,8 @@ function McpConfigImportReviewPanel({
             onClick={() => onImport()}
             disabled={isImporting || importable.length === 0}
             className={cn(gatewayActionTone('accent'), 'size-8 hover:bg-aurora-hover-bg hover:text-aurora-text-primary')}
-            aria-label="Import all MCP configs"
-            title="Import all MCP configs"
+            aria-label="Import all servers"
+            title="Import all servers"
           >
             <Download className={cn('size-3.5', isImporting && 'animate-pulse')} />
           </Button>
@@ -1015,7 +1009,7 @@ function McpConfigImportReviewPanel({
       {discoveredConfigs.length > 0 ? (
         <details className="group mt-3 rounded-aurora-1 border border-aurora-border-strong bg-aurora-panel/60">
           <summary className="cursor-pointer px-3 py-2 text-xs font-semibold text-aurora-text-muted transition-colors hover:text-aurora-text-primary">
-            Review scanned configs
+            Look at what was found
           </summary>
           <div className="grid gap-2 border-t border-aurora-border-subtle p-2">
             {discoveredConfigs.map((server) => (
@@ -1064,7 +1058,7 @@ function McpConfigImportReviewPanel({
           </div>
         </details>
       ) : (
-        <p className="mt-3 text-xs text-aurora-text-muted">No external MCP configs found.</p>
+        <p className="mt-3 text-xs text-aurora-text-muted">No servers found in other apps.</p>
       )}
     </section>
   )

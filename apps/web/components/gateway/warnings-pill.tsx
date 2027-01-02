@@ -27,7 +27,7 @@ export function WarningsPill({ warnings: observedWarnings, className, gatewayNam
       <PopoverTrigger asChild>
         <button
           type="button"
-          aria-label={`${count} gateway warnings`}
+          aria-label={`${count} warnings`}
           className={cn(
             'inline-flex h-6 min-w-8 items-center justify-center gap-1 rounded-full border border-aurora-warn/28 bg-[color-mix(in_srgb,var(--aurora-warn)_12%,transparent)] px-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-aurora-warn shadow-[inset_0_1px_0_rgba(255,255,255,0.02)] transition-colors hover:bg-[color-mix(in_srgb,var(--aurora-warn)_18%,transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aurora-warn/35',
             className,
@@ -43,7 +43,7 @@ export function WarningsPill({ warnings: observedWarnings, className, gatewayNam
         className="w-72 border-aurora-border-strong bg-aurora-panel-strong p-3 text-aurora-text-primary"
       >
         <div className="space-y-1.5">
-          {showStale ? <p className="text-xs leading-5 text-aurora-text-muted">{staleCount} likely stale runtime processes. Open runtime details to inspect.</p> : null}
+          {showStale ? <p className="text-xs leading-5 text-aurora-text-muted">{staleCount} leftover processes. Open the details to see them.</p> : null}
           {leadWarning ? (
             <p className="text-xs font-semibold uppercase tracking-[0.16em] text-aurora-warn">
               {leadWarning.code}

@@ -81,7 +81,7 @@ test('hides operator-only controls for a platform admin who is not a configured 
       assert.doesNotMatch(text, /Allowed users/)
       assert.match(
         view.container.querySelector('[role="alert"]')?.textContent ?? '',
-        /configured administrator/i,
+        /main admin/i,
       )
       assert.deepEqual(calls, [])
     },

@@ -24,7 +24,7 @@ export function CodeModeHeaderToggle() {
   const canToggle = Boolean(codeModeConfig) && !isLoading && !isSaving
 
   const status = error
-    ? 'Code Mode settings unavailable'
+    ? 'Code Mode settings can’t be shown'
     : codeModeConfig
       ? `Code Mode ${codeModeConfig.enabled ? 'enabled' : 'disabled'}`
       : 'Code Mode settings loading'
@@ -35,9 +35,9 @@ export function CodeModeHeaderToggle() {
     setIsSaving(true)
     try {
       await setCodeModeConfig({ enabled })
-      toast.success(enabled ? 'Code Mode enabled.' : 'Code Mode disabled.')
+      toast.success(enabled ? 'Code Mode is on.' : 'Code Mode is off.')
     } catch (requestError) {
-      toast.error(getErrorMessage(requestError, 'Failed to update Code Mode'))
+      toast.error(getErrorMessage(requestError, 'Code Mode could not be changed'))
       // Re-fetch config so UI reflects actual server state after a failure.
       await mutate(CODE_MODE_CONFIG_KEY)
     } finally {

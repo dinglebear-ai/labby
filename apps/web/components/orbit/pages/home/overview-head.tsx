@@ -1,5 +1,6 @@
 'use client'
 
+import { serverStateDot } from '@/components/gateway/server-state'
 import { summarizeCapabilities } from '@/lib/gateway-capabilities'
 import * as React from 'react'
 import Link from 'next/link'
@@ -22,7 +23,7 @@ import { gatewaysNeedingAttention } from './attention-model'
 /**
  * The Home Overview page head from the Orbit prototype: the "Home" eyebrow,
  * the Overview title with a live status badge, the map hero's heartbeat line
- * ("calls · servers healthy"), and the window, refresh and Needs attention
+ * ("calls · servers connected"), and the window, refresh and Needs attention
  * actions. Below it sit the stat tiles (each a drill-down) and the fleet
  * health strip.
  */
@@ -89,16 +90,6 @@ function formatAgo(seconds: number): string {
   return `updated ${Math.floor(seconds / 3600)}h ago`
 }
 
-function gatewayTone(gateway: Gateway): { color: string; state: string } {
-  const operational = describeGatewayOperationalState(gateway)
-  if (operational.kind === 'idle') return { color: 'var(--aurora-text-muted)', state: operational.label.toLowerCase() }
-  if (operational.kind === 'disabled') return { color: 'var(--aurora-text-muted)', state: 'disabled' }
-  if (operational.kind === 'disconnected') return { color: 'var(--aurora-error)', state: 'disconnected' }
-  if (operational.kind === 'degraded') return { color: 'var(--aurora-warn)', state: 'needs attention' }
-  if (operational.kind === 'discovering') return { color: 'var(--aurora-accent-strong)', state: 'discovering' }
-  return { color: 'var(--aurora-success)', state: 'healthy' }
-}
-
 function StatTile({ stat }: { stat: HeroStat }) {
   const mayOpen = useMayOpenPage()
   const content = (
@@ -120,19 +111,19 @@ function FleetHealth({ gateways, healthy, total }: { gateways: Gateway[]; health
   const mayOpen = useMayOpenPage()
   const content = (
     <>
-      <span className="hs-fleet-label">Fleet health</span>
+      <span className="hs-fleet-label">Your servers</span>
       <span className="hs-fleet-squares">
         {gateways.map((gateway) => {
-          const tone = gatewayTone(gateway)
+          const tone = serverStateDot(gateway)
           return <span key={gateway.id} title={`${gateway.name} — ${tone.state}`} style={{ background: tone.color }} />
         })}
       </span>
-      <span className="hs-fleet-count">{healthy}/{total} healthy</span>
+      <span className="hs-fleet-count">{healthy}/{total} connected</span>
     </>
   )
   return mayOpen('/gateways')
-    ? <Link href="/gateways" className="hs-fleet" title="Fleet health — one square per server. Click to open Gateway.">{content}</Link>
-    : <div className="hs-fleet" title="Fleet health — one square per server.">{content}</div>
+    ? <Link href="/gateways" className="hs-fleet" title="Your servers, one square each. Click to open Gateway.">{content}</Link>
+    : <div className="hs-fleet" title="Your servers, one square each.">{content}</div>
 }
 
 export function OverviewHead({
@@ -145,6 +136,7 @@ export function OverviewHead({
   onRefresh,
   loadedAt,
   metricsStale = false,
+  children,
 }: {
   gateways: Gateway[]
   /** Until the server list is `ready`, server counts are unknown rather than zero. */
@@ -157,6 +149,8 @@ export function OverviewHead({
   /** Epoch ms of the last successful metrics load, for the "updated Ns ago" ticker. */
   loadedAt: number | null
   metricsStale?: boolean
+  /** Shown between the title and the figures: the map, on a phone. */
+  children?: React.ReactNode
 }) {
   const secondsSinceLoad = useSecondsSince(loadedAt)
   const mayOpen = useMayOpenPage()
@@ -169,8 +163,8 @@ export function OverviewHead({
   const discovering = activeGatewayStates.filter(({ operational }) => operational.kind === 'discovering')
   const idle = activeGatewayStates.filter(({ operational }) => operational.kind === 'idle')
   const troubled = gatewaysNeedingAttention(gateways, isDismissed)
-  const healthyCount = activeGatewayStates.filter(({ operational }) => operational.kind === 'healthy').length
-  const allHealthy = activeGatewayStates.length > 0 && healthyCount === activeGatewayStates.length
+  const healthyCount = activeGatewayStates.filter(({ operational }) => operational.kind === 'healthy' || operational.kind === 'discovering').length
+  const allHealthy = discovering.length === 0 && activeGatewayStates.length > 0 && healthyCount === activeGatewayStates.length
   const pulseTone: OrbitTone = attention.length > 0
     ? 'warn'
     : discovering.length > 0
@@ -180,20 +174,20 @@ export function OverviewHead({
         : 'neutral'
   const known = serversRead === 'ready'
   const pulseLabel = !known
-    ? serversRead === 'failed' ? 'servers unavailable' : 'loading servers'
+    ? serversRead === 'failed' ? 'servers can’t be shown' : 'loading servers'
     : gateways.length === 0
     ? 'no servers'
     : activeGatewayStates.length === 0
-      ? 'no active servers'
+      ? 'all servers are off'
       : attention.length > 0
         ? troubled.length === 0
-          ? 'no unacknowledged alerts'
+          ? 'no new problems'
           : `${troubled.length} need${troubled.length === 1 ? 's' : ''} attention`
         : discovering.length > 0
-          ? `${discovering.length} discovering`
+          ? `${discovering.length} still reading tools`
           : idle.length > 0
             ? `${idle.length} not checked or idle`
-            : 'all systems nominal'
+            : 'everything works'
 
   const activeStatuses = gateways.filter(gateway => gateway.enabled !== false).map(gateway => gateway.status)
   const promptSummary = summarizeCapabilities(activeStatuses, 'prompts')
@@ -201,13 +195,13 @@ export function OverviewHead({
   const partialCatalog = (live.incompleteTools ?? 0) > 0 || promptSummary.incomplete > 0 || resourceSummary.incomplete > 0
   const usageHref = `/usage/?window=${activeWindow}`
   const stats: HeroStat[] = [
-    { label: 'Connected', value: known ? live.connectedServers : '—', tone: known ? 'success' : 'default', href: '/gateways/' },
+    { label: 'Connected', value: known ? healthyCount : '—', tone: known ? 'success' : 'default', href: '/gateways/' },
     { label: 'Offline', value: known ? live.offlineServers : '—', tone: !known ? 'default' : live.offlineServers > 0 ? 'warning' : 'success', href: '/gateways/' },
     { label: 'Tools', value: known ? live.exposedTools : '—', tone: 'secondary', href: '/tools/' },
     { label: 'Prompts', value: known ? promptSummary.exposed : '—', tone: 'info', href: '/gateways/' },
     { label: 'Resources', value: known ? resourceSummary.exposed : '—', tone: 'info', href: '/gateways/' },
     {
-      label: 'Upstream calls',
+      label: 'Calls',
       value: metrics ? formatCompactNumber(metrics.tool_calls.total) : '—',
       tone: metrics ? 'info' : 'default',
       href: usageHref,
@@ -219,13 +213,13 @@ export function OverviewHead({
       href: `${usageHref}&outcome=failed`,
     },
     {
-      label: 'Tokens (sample)',
+      label: 'Tokens (a part)',
       value: metrics?.collected.tokens ? formatCompactNumber(metrics.tokens.total) : '—',
       tone: metrics?.collected.tokens ? 'tertiary' : 'default',
       href: `${usageHref}&focus=tokens`,
     },
     {
-      label: 'P95 latency',
+      label: 'Slowest 5% of calls',
       value: metrics ? `${Math.round(metrics.latency.p95)}ms` : '—',
       tone: metrics ? 'info' : 'default',
       href: `${usageHref}&focus=latency`,
@@ -234,8 +228,8 @@ export function OverviewHead({
 
   // The prototype's heartbeat line: calls in the window, then fleet health.
   const sub = [
-    metrics ? `${metrics.tool_calls.total.toLocaleString('en-US')} ${metrics.tool_calls.total === 1 ? 'call' : 'calls'} · ${WINDOW_LABELS[activeWindow].toLowerCase()}` : 'No usage sample for this window',
-    known ? `${healthyCount} of ${live.totalServers} server${live.totalServers === 1 ? '' : 's'} healthy` : 'server health unknown',
+    metrics ? `${metrics.tool_calls.total.toLocaleString('en-US')} ${metrics.tool_calls.total === 1 ? 'call' : 'calls'} · ${WINDOW_LABELS[activeWindow].toLowerCase()}` : 'No numbers for this time',
+    known ? `${healthyCount} of ${live.totalServers} server${live.totalServers === 1 ? '' : 's'} connected` : 'servers not checked',
   ].join(' · ')
 
   return (
@@ -255,7 +249,7 @@ export function OverviewHead({
               title="Refresh"
               aria-label="Refresh"
             >
-              {secondsSinceLoad === null ? 'No usage sample' : `${metricsStale || secondsSinceLoad > 90 ? 'Stale · ' : ''}${formatAgo(secondsSinceLoad)}`}
+              {secondsSinceLoad === null ? 'No numbers yet' : `${metricsStale || secondsSinceLoad > 90 ? 'Old numbers · ' : ''}${formatAgo(secondsSinceLoad)}`}
             </OrbitButton>
             <WindowChips value={activeWindow} onChange={onWindowChange} />
             {troubled.length > 0 ? (
@@ -274,13 +268,14 @@ export function OverviewHead({
         }
       />
 
+      {children}
       <div className="hs-tiles" data-mobile-grid2="1">
         {stats.map((stat) => <StatTile key={stat.label} stat={stat} />)}
       </div>
 
       {partialCatalog ? (
-        <p role="status" className="hs-note" title="Tools, prompts and resources show observed exposed counts. Some server catalogs have not been discovered or need refresh.">
-          Partial catalog <span className="orbit-muted">· Counts reflect discovered servers</span>
+        <p role="status" className="hs-note" title="These are the tools, prompts and resources Labby knows of. Some servers have not been read yet, or need a refresh.">
+          Not complete <span className="orbit-muted">· Only servers that were read</span>
         </p>
       ) : null}
 

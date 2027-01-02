@@ -25,7 +25,7 @@ test('tool browser presents auth, availability, and request-id failures distinct
   )
   assert.deepEqual(
     toolBrowserError(new GatewayApiError('denied', 403, 'forbidden'), 'fallback'),
-    { message: 'Administrator access is required.', status: 403, requestId: undefined },
+    { message: 'Only an admin can see this.', status: 403, requestId: undefined },
   )
   assert.deepEqual(
     toolBrowserError(new GatewayApiError('boom', 503, 'backend_unreachable', 'req-7'), 'fallback'),
@@ -200,11 +200,11 @@ test('a completed empty browse names Code Mode being disabled, instead of lookin
   )
   try {
     // The page browses once on mount; that completed empty browse must explain itself.
-    await waitFor(() => assert.match(view.container.textContent ?? '', /Code Mode is disabled/))
+    await waitFor(() => assert.match(view.container.textContent ?? '', /Code Mode is off/))
     const form = view.container.querySelector('form'); assert.ok(form)
     await act(async () => { form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })) })
-    await waitFor(() => assert.match(view.container.textContent ?? '', /Code Mode is disabled/))
-    assert.doesNotMatch(view.container.textContent ?? '', /Search, or browse the live catalog without a query/)
+    await waitFor(() => assert.match(view.container.textContent ?? '', /Code Mode is off/))
+    assert.doesNotMatch(view.container.textContent ?? '', /Search, or leave it empty to see everything/)
   } finally { await view.unmount() }
 })
 
@@ -234,12 +234,12 @@ test('the summary describes the executed query, not the live input box', () => {
   assert.equal(resultsSummary(summaryState({ executedQuery: 'zzz' })), 'No matching tools')
   assert.equal(
     resultsSummary(summaryState({ executedQuery: '' })),
-    'No tools exposed by any connected server.',
+    'No tools shared by any connected server.',
     'only an executed *empty* browse may make a claim about the whole gateway',
   )
   assert.equal(
     resultsSummary(summaryState({ executedQuery: null })),
-    'Search, or browse the live catalog without a query',
+    'Search, or leave it empty to see everything',
     'before any search there is nothing to report',
   )
 })
@@ -260,7 +260,7 @@ test('a failed Code Mode config read never yields a confident gateway-wide claim
   )
   assert.equal(
     resultsSummary(summaryState({ executedQuery: '', codeModeEnabled: false })),
-    'Code Mode is disabled, so this catalog is empty. Enable it from Gateway.',
+    'Code Mode is off, so there is nothing here. Turn it on under Gateway.',
   )
 })
 

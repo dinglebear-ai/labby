@@ -71,7 +71,7 @@ test('Home keeps the cause of any other transport failure and drops the internal
   ])
   assert.match(refused?.reason ?? '', /HTTP 502 Bad Gateway/)
   assert.doesNotMatch(refused.reason, /::|Transport \[/)
-  assert.equal(slow?.reason, 'The gateway timed out while waiting for http://127.0.0.1:22550/slow to respond during MCP initialization.')
+  assert.equal(slow?.reason, 'http://127.0.0.1:22550/slow took too long to answer.')
 })
 
 test('text without spaces wraps inside the Home cards', () => {

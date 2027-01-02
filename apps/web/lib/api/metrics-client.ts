@@ -498,7 +498,7 @@ async function parseJsonResponse<T>(response: Response): Promise<T> {
   try {
     payload = JSON.parse(raw)
   } catch (error) {
-    throw new Error(`invalid JSON response from gateway: ${response.status}`, { cause: error })
+    throw new Error(`Labby's answer could not be read: ${response.status}`, { cause: error })
   }
   if (!response.ok) {
     const message =
@@ -588,7 +588,7 @@ function assertAttributionFiltersApplied(
   )
   if (!matches) {
     throw new MetricsApiError(
-      'This gateway does not support precise client and agent usage filters. Upgrade it before opening this identity drill-down.',
+      'This Labby is too old to show one app or agent. Update it first.',
       409,
       'usage_attribution_filters_unsupported',
     )
@@ -778,7 +778,7 @@ export async function fetchUsageSlice(sinceMs: number, untilMs: number, signal?:
   )
   const clients = new Map<string, number>()
   for (const edge of result.client_edges ?? []) {
-    const name = edge.client_name ?? edge.agent_id ?? 'Unknown client'
+    const name = edge.client_name ?? edge.agent_id ?? 'Unknown app'
     clients.set(name, (clients.get(name) ?? 0) + edge.calls)
   }
   return {
@@ -865,7 +865,7 @@ export async function fetchDashboardChangeToken(
   const latest = response.calls[0]
   const marker = response.latest_ingested_call_id
   if (marker === undefined || (marker !== null && (!Number.isSafeInteger(marker) || marker <= 0))) {
-    throw new MetricsApiError('This gateway does not expose an ingestion-order usage marker for change detection.', 409, 'usage_change_token_unsupported')
+    throw new MetricsApiError("This Labby can't tell when new usage comes in.", 409, 'usage_change_token_unsupported')
   }
   return { latestCallId: marker, tsUnix: latest?.ts_unix ?? null }
 }
@@ -916,14 +916,14 @@ export async function fetchDashboardMetrics(
     const enriched = enrichDashboardWithObservability(metrics, observation.entries, window, now)
     return {
       ...enriched,
-      sampleProvenance: `Retained observability dimensions are a bounded sample of up to 500 rows/2 MiB observed at ${new Date(observation.observedAt).toISOString()}${observation.truncated ? ' (truncated)' : ''}; token, surface, and Code Mode counts are not complete-window totals.`,
+      sampleProvenance: `The numbers for tokens, ways in and Code Mode come from the last 500 entries, read at ${new Date(observation.observedAt).toISOString()}${observation.truncated ? ' (truncated)' : ''}. They are not complete.`,
     }
   }
   return {
     ...metrics,
     warnings: [
       ...(metrics.warnings ?? []),
-      `Retained observability is unavailable: ${resolvedLogMode?.error ?? observabilityError ?? 'server logs were skipped'}. Token, surface, and Code Mode fan-out dimensions are not available for this view.`,
+      `Labby's records could not be read: ${resolvedLogMode?.error ?? observabilityError ?? 'server logs were skipped'}. So tokens, ways in and Code Mode are not shown here.`,
     ],
   }
 }
@@ -1009,7 +1009,7 @@ export async function fetchAgentDetail(
   }
   if (target.kind === 'client' && (!target.filter.client_name || !target.filter.client_version)) {
     throw new MetricsApiError(
-      'This client record does not include the exact initialized name and version needed for a precise drill-down.',
+      "This app did not say its exact name and version, so it can't be shown by itself.",
       422,
       'usage_client_identity_incomplete',
     )
@@ -1229,6 +1229,6 @@ export async function fetchServerVolumeMetrics(window: MetricsWindow, options?: 
     { ...usageMetricsParams(window, Date.now(), undefined, { buckets: true }), include_upstream_timeseries: true },
     options,
   )
-  if (!result.upstream_timeseries) throw new MetricsApiError('This gateway does not support transactional server call history.', 409, 'server_volume_unsupported')
+  if (!result.upstream_timeseries) throw new MetricsApiError('This Labby does not support transactional server call history.', 409, 'server_volume_unsupported')
   return result
 }

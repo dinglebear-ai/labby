@@ -67,9 +67,9 @@ export function CleanupResultPanel({ result, onClose }: CleanupResultPanelProps)
     <Sheet open={!!result} onOpenChange={(open) => !open && onClose()}>
       <SheetContent className="sm:max-w-md">
         <SheetHeader>
-          <SheetTitle>Cleanup Results</SheetTitle>
+          <SheetTitle>Clean-up results</SheetTitle>
           <SheetDescription>
-            Runtime cleanup results for {gateway.name}
+            Clean-up results for {gateway.name}
           </SheetDescription>
         </SheetHeader>
 
@@ -97,38 +97,38 @@ export function CleanupResultPanel({ result, onClose }: CleanupResultPanelProps)
               >
                 {isPreview
                   ? cleanup.aggressive
-                    ? 'Aggressive cleanup preview'
-                    : 'Runtime cleanup preview'
+                    ? 'What a full clean-up would stop'
+                    : 'What a clean-up would stop'
                   : cleanup.aggressive
-                    ? 'Aggressive cleanup completed'
-                    : 'Runtime cleanup completed'}
+                    ? 'Full clean-up done'
+                    : 'Clean-up done'}
               </p>
               <p className="text-sm text-aurora-text-muted mt-0.5">
                 {totalPrimary} process{totalPrimary === 1 ? '' : 'es'} {laneVerb}.
               </p>
               <p className="mt-2 text-xs text-aurora-text-muted">
-                Server-side tracked matches, local leaked session workers, and the aggressive fallback lane are reported separately below.
+                Below: processes of this server, leftovers of local apps, and what the full clean-up found.
               </p>
             </div>
           </div>
 
           <div className="space-y-3">
-            <DetailMicroLabel>Cleanup breakdown</DetailMicroLabel>
+            <DetailMicroLabel>What was stopped</DetailMicroLabel>
             {/* Mock stat-card chrome — see gateway-detail-chrome.tsx. */}
             <div style={DETAIL_STAT_GRID_STYLE}>
               <DetailStatCard
-                label="Server runtime"
+                label="Server processes"
                 value={isPreview ? cleanup.gateway_matched : cleanup.gateway_killed}
                 sub={laneLabel}
               />
               <DetailStatCard
-                label="Local client/session"
+                label="Local apps"
                 value={isPreview ? cleanup.local_matched : cleanup.local_killed}
                 sub={laneLabel}
               />
               {cleanup.aggressive && (
                 <DetailStatCard
-                  label="Aggressive fallback"
+                  label="Full clean-up"
                   value={isPreview ? cleanup.aggressive_matched : cleanup.aggressive_killed}
                   sub={laneLabel}
                 />
@@ -137,9 +137,9 @@ export function CleanupResultPanel({ result, onClose }: CleanupResultPanelProps)
           </div>
 
           <div className="space-y-4">
-            {renderMatches('Server runtime patterns', cleanup.gateway_matches)}
-            {renderMatches('Local client/session patterns', cleanup.local_matches)}
-            {cleanup.aggressive && renderMatches('Aggressive fallback patterns', cleanup.aggressive_matches)}
+            {renderMatches('Process name patterns', cleanup.gateway_matches)}
+            {renderMatches('Name patterns of local apps', cleanup.local_matches)}
+            {cleanup.aggressive && renderMatches('Name patterns of the full clean-up', cleanup.aggressive_matches)}
           </div>
         </div>
 

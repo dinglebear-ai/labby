@@ -62,13 +62,13 @@ test('detail page falls back to Overview when the last warning clears, and dates
     const open = async (label: string) => act(async () => { tab(label)!.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, button: 0 }) as unknown as Event) })
     const panel = () => view.container.querySelector('[role="tabpanel"][data-state="active"]')?.textContent ?? ''
 
-    await wait(() => Boolean(tab('Runtime')), 'the page loads')
-    await open('Runtime')
+    await wait(() => Boolean(tab('Process')), 'the page loads')
+    await open('Process')
     assert.match(panel(), /Process age0s/)
     assert.match(panel(), /Dec 25, 2026, 5:05\sPM UTC/)
 
     await open('Warnings')
-    assert.match(panel(), /Prompts discovery is unavailable/)
+    assert.match(panel(), /Prompts of files could not be read/)
     promptsFail = false
     await act(async () => { await refresh?.() })
     await wait(() => !tab('Warnings'), 'the warning clears')

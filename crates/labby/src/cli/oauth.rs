@@ -26,10 +26,10 @@ pub struct OauthArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum OauthCommand {
-    /// Run a local OAuth callback relay that forwards to a machine or explicit target.
+    /// Help with a sign-in on this machine, by passing the answer on to another one.
     #[command(name = "local")]
     RelayLocal(RelayLocalArgs),
-    /// Manage the public OAuth callback relay sidecar registry.
+    /// Manage the list of public sign-in helpers.
     #[command(name = "registry")]
     RelayRegistry(RelayRegistryArgs),
 }
@@ -58,12 +58,12 @@ pub struct RelayRegistryArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum RelayRegistryCommand {
-    /// List public callback relay machines and the ones set in config.toml.
+    /// List the machines that get sign-ins passed on, and the ones set in config.toml.
     List,
-    /// Check whether a callback relay machine's target answers.
+    /// Check whether one of these machines answers.
     ///
-    /// Only opens a connection; no callback is sent. A target listens while a
-    /// sign-in is waiting there, so one that does not is often fine.
+    /// This only opens a connection, and no sign-in is sent. A machine listens while a sign-in is
+    /// waiting there, so one that does not answer is often fine.
     Check {
         #[arg(long)]
         machine: String,
@@ -71,18 +71,18 @@ pub enum RelayRegistryCommand {
         #[arg(long, default_value_t = false)]
         config: bool,
     },
-    /// Import a standalone callback-relay registry JSON file.
+    /// Load the list from a JSON file.
     ///
-    /// Destructive: replaces the entire sidecar registry. Requires `-y` /
-    /// `--yes` when stdin is not a TTY; otherwise prompts for confirmation.
+    /// This replaces the whole list. It asks you first; use `-y` / `--yes` when there is no
+    /// terminal to ask in.
     Import {
         #[arg(long)]
         file: PathBuf,
-        /// Skip confirmation for this destructive action.
+        /// Do not ask before doing this.
         #[arg(short = 'y', long, alias = "no-confirm")]
         yes: bool,
     },
-    /// Register or update a public callback relay machine.
+    /// Add one of these machines, or change it.
     Register {
         #[arg(long)]
         machine: String,
@@ -93,23 +93,23 @@ pub enum RelayRegistryCommand {
         #[arg(long, default_value_t = false)]
         disabled: bool,
     },
-    /// Remove a public callback relay machine.
+    /// Remove one of these machines.
     ///
-    /// Destructive: deletes the entry. Requires `-y` / `--yes` when stdin is
-    /// not a TTY; otherwise prompts for confirmation.
+    /// This deletes the entry. It asks you first; use `-y` / `--yes` when there is no terminal to
+    /// ask in.
     Remove {
         #[arg(long)]
         machine: String,
-        /// Skip confirmation for this destructive action.
+        /// Do not ask before doing this.
         #[arg(short = 'y', long, alias = "no-confirm")]
         yes: bool,
     },
-    /// Disable a public callback relay machine without removing it.
+    /// Turn one of these machines off without removing it.
     Disable {
         #[arg(long)]
         machine: String,
     },
-    /// Enable a public callback relay machine.
+    /// Turn one of these machines on.
     Enable {
         #[arg(long)]
         machine: String,

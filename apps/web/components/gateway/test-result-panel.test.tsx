@@ -14,8 +14,8 @@ test('probe panel renders known empty and unavailable families distinctly', asyn
  const view = await renderClient(<TestResultPanel result={{gateway:{name:'linear'} as Gateway,result}} onClose={()=>{}} />)
  const markup = document.body.innerHTML
  assert.match(markup,/0\/0/)
- assert.match(markup,/Not discovered/)
- assert.match(markup,/Discovery failed/)
+ assert.match(markup,/Not read yet/)
+ assert.match(markup,/Could not be read/)
  await view.unmount()
 })
 

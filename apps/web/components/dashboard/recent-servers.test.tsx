@@ -10,19 +10,19 @@ test('compact rows preserve actual gateway navigation status transport and expos
   const html = renderToStaticMarkup(<RecentServers gateways={[gateway]}/>)
   assert.ok(html.includes(`href="${gatewayDetailHref(gateway.id).replace('/?', '?')}"`))
   assert.match(html, /Actual server/)
-  assert.match(html, /aria-label="Healthy"/)
+  assert.match(html, /aria-label="Connected"/)
   assert.match(html, />stdio</)
-  assert.match(html, /42 exposed downstream tools/)
+  assert.match(html, /42 tools your apps can use/)
   assert.match(html, /py-2/)
 })
 test('same panel labels loading empty error and disconnected states without fabricated counts', () => {
   assert.match(renderToStaticMarkup(<RecentServers gateways={[]} loading/>), /Loading recent servers/)
-  assert.match(renderToStaticMarkup(<RecentServers gateways={[]}/>), /No servers configured/)
+  assert.match(renderToStaticMarkup(<RecentServers gateways={[]}/>), /No servers yet/)
   const error = renderToStaticMarkup(<RecentServers gateways={[gateway]} error/>)
   assert.match(error, /Recent servers are unavailable/)
   assert.doesNotMatch(error, /Actual server/)
   const disconnected = renderToStaticMarkup(<RecentServers gateways={[{ ...gateway, status: { ...gateway.status, connected: false } }]}/>)
-  assert.match(disconnected, /aria-label="Disconnected"/)
+  assert.match(disconnected, /aria-label="Offline"/)
 })
 test('at most five supplied rows are shown without sorting them', () => {
   const html = renderToStaticMarkup(<RecentServers gateways={Array.from({ length: 7 }, (_, index) => ({ ...gateway, id: String(index), name: `Server ${index}` }))}/>)
@@ -33,15 +33,15 @@ test('at most five supplied rows are shown without sorting them', () => {
 
 test('disabled servers are not reported as disconnected failures', () => {
   const html = renderToStaticMarkup(<RecentServers gateways={[{ ...gateway, enabled: false, status: { ...gateway.status, connected: false } }]}/> )
-  assert.match(html, /aria-label="Disabled"/)
-  assert.doesNotMatch(html, /aria-label="Disconnected"/)
+  assert.match(html, /aria-label="Off"/)
+  assert.doesNotMatch(html, /aria-label="Offline"/)
 })
 
 test('recent server status uses the shared discovering and attention semantics', () => {
   const warming = renderToStaticMarkup(
     <RecentServers gateways={[{ ...gateway, status: { ...gateway.status, healthy: false, catalog_warming: true } }]}/>,
   )
-  assert.match(warming, /aria-label="Discovering"/)
+  assert.match(warming, /aria-label="Connected"/)
   assert.doesNotMatch(warming, /aria-label="Needs attention"/)
 
   const stale = renderToStaticMarkup(
@@ -52,7 +52,7 @@ test('recent server status uses the shared discovering and attention semantics',
 test('scoped availability labels have room and never render unknown as zero', () => {
  const unknown = {state:'unknown' as const, discovered:null, exposed:null}
  const html = renderToStaticMarkup(<RecentServers gateways={[{...gateway,status:{...gateway.status,capability_observation:{scope:'credential',tools:unknown,resources:unknown,prompts:unknown,skills:unknown}}}]}/> )
- assert.match(html,/Not discovered/)
+ assert.match(html,/Not read yet/)
  assert.doesNotMatch(html,/w-\[30px\]/)
  assert.match(html,/max-w-\[140px\]/)
 })

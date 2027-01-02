@@ -89,21 +89,21 @@ type Surface = { name: string; element: () => Promise<React.ReactElement>; serve
 const many = Array.from({ length: 40 }, (_, index) => server(`server-${String(index).padStart(2, '0')}`))
 
 const SURFACES: Surface[] = [
-  { name: 'Home overview', shows: /Fleet health[\s\S]*alpha/, adminOpens: ['/gateways', '/usage/', '/tools', '/attention', '/gateway'],
+  { name: 'Home overview', shows: /Your servers[\s\S]*alpha/, adminOpens: ['/gateways', '/usage/', '/tools', '/attention', '/gateway'],
     element: async () => { const { OverviewSheetPage } = await import('@/components/orbit/pages/home/overview-page'); return <OverviewSheetPage /> } },
-  { name: 'Home overview without servers', servers: [], shows: /No servers configured/, adminOpens: ['/gateways'],
+  { name: 'Home overview without servers', servers: [], shows: /No servers yet/, adminOpens: ['/gateways'],
     element: async () => { const { OverviewSheetPage } = await import('@/components/orbit/pages/home/overview-page'); return <OverviewSheetPage /> } },
   { name: 'Home map', shows: /waiting to import/, adminOpens: ['/imports'],
     element: async () => { const { default: MapHost } = await import('@/components/orbit/home-map'); return <MapHost kind="gateway" activity={false} /> } },
   { name: 'Home map with more servers than it draws', servers: many, shows: /\+\d+ (idle|more) servers/, adminOpens: ['/gateways'],
     element: async () => { const { default: MapHost } = await import('@/components/orbit/home-map'); return <MapHost kind="gateway" activity={false} /> } },
-  { name: 'Home map without servers', servers: [], shows: /No servers configured/, adminOpens: ['/gateways'],
+  { name: 'Home map without servers', servers: [], shows: /No servers yet/, adminOpens: ['/gateways'],
     element: async () => { const { default: MapHost } = await import('@/components/orbit/home-map'); return <MapHost kind="gateway" activity={false} /> } },
   { name: 'gateway inspector', shows: /calls in 24 h/, adminOpens: ['/host', '/settings/doctor'],
     element: async () => { const { CoreInspector } = await import('@/components/orbit/map-inspector'); return <CoreInspector onClose={() => {}} /> } },
   { name: 'server inspector', shows: /Test connection/, adminOpens: ['/gateway'],
     element: async () => { const { ServerInspector } = await import('@/components/orbit/map-inspector'); return <ServerInspector id="alpha" onClose={() => {}} /> } },
-  { name: 'Loadouts', shows: /Publishing and hosted routes/, adminOpens: ['/create', '/routes'],
+  { name: 'Loadouts', shows: /Public addresses/, adminOpens: ['/create', '/routes'],
     element: async () => { const { LoadoutsPage } = await import('@/components/orbit/pages/gateway/loadouts-page'); return <LoadoutsPage /> } },
 ]
 
@@ -183,7 +183,7 @@ test('the skills of one server offer Server settings only to a session that may 
   const { SkillsPageContent } = await import('@/components/skills/skills-page-content')
   for (const [capabilities, offered] of [[VIEWER, false], [PLATFORM_ADMIN, true]] as const) {
     await mount(<SkillsPageContent upstream="alpha" />, capabilities, [server('alpha')])
-    assert.match(text(), /Upstream status/)
+    assert.match(text(), /Server status/)
     assert.equal(/Server settings/.test(text()), offered)
     await mounted.pop()!()
   }
@@ -219,10 +219,10 @@ test('server volume bars are disabled when they open nothing', async () => {
 test('the gateway inspector offers the Import queue only to a session that may open it', async () => {
   const { CoreInspector } = await import('@/components/orbit/map-inspector')
   await mount(<CoreInspector onClose={() => {}} />, VIEWER, [])
-  assert.doesNotMatch(text(), /Find local MCP configs/)
+  assert.doesNotMatch(text(), /Find servers on this machine/)
   await mounted.pop()!()
   await mount(<CoreInspector onClose={() => {}} />, PLATFORM_ADMIN, [])
-  assert.match(text(), /Find local MCP configs/)
+  assert.match(text(), /Find servers on this machine/)
 })
 
 test('the bell offers Open Gateway only to a session that may open Servers', async () => {
@@ -231,7 +231,7 @@ test('the bell offers Open Gateway only to a session that may open Servers', asy
   for (const [capabilities, offered] of [[VIEWER, false], [TEAM_ADMIN, true]] as const) {
     const { container } = await mount(bell, capabilities, [])
     await press(container.querySelector('[aria-label="Notifications"]')!)
-    assert.match(text(), /Gateway status requires administrator access/)
+    assert.match(text(), /Only an admin can see this/)
     assert.equal(/Open Gateway/.test(text()), offered)
     await mounted.pop()!()
   }
@@ -241,7 +241,7 @@ test('the capability banner offers Open Doctor only to a session that may open S
   const { CapabilityHealthBanner } = await import('@/components/console/capability-health-banner')
   for (const [capabilities, offered] of [[VIEWER, false], [PLATFORM_ADMIN, true]] as const) {
     await mount(<CapabilityHealthBanner />, capabilities, [])
-    assert.match(text(), /Capability health is unavailable/)
+    assert.match(text(), /Labby could not check your servers/)
     assert.equal(/Open Doctor/.test(text()), offered)
     await mounted.pop()!()
   }

@@ -44,7 +44,7 @@ interface FilterPillProps {
   compact?: boolean
   /**
    * Overrides the button's accessible name. The Status group's labels
-   * ("Healthy", "Enabled", "Disconnected") are the same words the Gateway
+   * ("Connected", "Turned on", "Offline") are the same words the Gateway
    * hero's stat chips use for their own toggle buttons elsewhere on the
    * page — screen-reader and voice-control users navigating by name can't
    * tell the two apart without this (bead lab-gxbhf). Leave unset for groups
@@ -54,11 +54,11 @@ interface FilterPillProps {
 }
 
 const GATEWAY_STATUS_OPTIONS: Array<{ value: GatewayStatusFacet; label: string }> = [
-  { value: 'configured', label: 'Configured' },
-  { value: 'healthy', label: 'Healthy' },
-  { value: 'disconnected', label: 'Disconnected' },
-  { value: 'enabled', label: 'Enabled' },
-  { value: 'disabled', label: 'Disabled' },
+  { value: 'configured', label: 'Added' },
+  { value: 'healthy', label: 'Connected' },
+  { value: 'disconnected', label: 'Offline' },
+  { value: 'enabled', label: 'Turned on' },
+  { value: 'disabled', label: 'Off' },
 ]
 
 const TRANSPORT_OPTIONS: Array<{ value: GatewayTransportFacet; label: string }> = [
@@ -72,7 +72,7 @@ export function gatewayFacetLabel(group: 'status' | 'transport', value: string):
 
 const EXPOSURE_OPTIONS: Array<{ value: ToolsExposureFilter; label: string }> = [
   { value: 'all', label: 'All' },
-  { value: 'exposed', label: 'Exposed only' },
+  { value: 'exposed', label: 'Shared only' },
   { value: 'hidden', label: 'Hidden only' },
 ]
 
@@ -151,7 +151,7 @@ export function GatewayFilters({
   const activeFilterCount = activeChips.length
   const searchPlaceholder = mode === 'tools'
     ? 'Search tools, descriptions, or servers'
-    : 'Search servers, commands, or endpoints'
+    : 'Search servers, commands or addresses'
 
   const filterGroups = (
     <div className="space-y-4">
@@ -169,7 +169,7 @@ export function GatewayFilters({
             ))}
           </FilterGroup>
 
-          <FilterGroup label="Transport">
+          <FilterGroup label="Connection type">
             {TRANSPORT_OPTIONS.map((option) => (
               <FilterPill
                 key={option.value}
@@ -193,7 +193,7 @@ export function GatewayFilters({
             ))}
           </FilterGroup>
 
-          <FilterGroup label="Exposure">
+          <FilterGroup label="Sharing">
             {EXPOSURE_OPTIONS.map((option) => (
               <FilterPill
                 key={option.value}
@@ -204,7 +204,7 @@ export function GatewayFilters({
             ))}
           </FilterGroup>
 
-          <FilterGroup label="Transport">
+          <FilterGroup label="Connection type">
             {TRANSPORT_OPTIONS.map((option) => (
               <FilterPill
                 key={option.value}

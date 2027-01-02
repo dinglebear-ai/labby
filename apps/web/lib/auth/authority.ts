@@ -40,7 +40,7 @@ export type AuthorityCacheKey = readonly [
 
 export class MalformedAuthorityResponseError extends Error {
   constructor(message: string) {
-    super(`Malformed authority response: ${message}`)
+    super(`Labby gave an answer this page can't read: ${message}`)
     this.name = 'MalformedAuthorityResponseError'
   }
 }

@@ -53,13 +53,13 @@ test('truncation outranks exclusions', () => {
   // different reason and is the more misleading one to hide.
   const both = row({ upstream: 'gh', skills: [skill], excluded_count: 2, truncated: true })
   assert.equal(skillsRowStatus(both), 'truncated')
-  assert.match(skillsRowSummary(both), /cut short/)
+  assert.match(skillsRowSummary(both), /more than Labby can list/)
 })
 
 test('exclusions are surfaced when the catalog is otherwise complete', () => {
   const excluded = row({ upstream: 'gh', skills: [skill], excluded_count: 2 })
   assert.equal(skillsRowStatus(excluded), 'excluded')
-  assert.match(skillsRowSummary(excluded), /2 rejected as unverifiable/)
+  assert.match(skillsRowSummary(excluded), /2 turned down because they could not be checked/)
 })
 
 test('an empty listing is not reported as proof of no skills', () => {
@@ -70,9 +70,9 @@ test('an empty listing is not reported as proof of no skills', () => {
   assert.match(skillsRowSummary(empty), /may still serve skills by URI/)
 })
 
-test('a healthy row reports exposed versus discovered counts', () => {
-  assert.equal(skillsRowSummary(row({ upstream: 'gh', skills: [skill] })), '1/1 exposed')
-  assert.equal(skillsRowSummary(row({ upstream: 'gh', skills: [skill, skill] })), '2/2 exposed')
+test('a connected row reports exposed versus discovered counts', () => {
+  assert.equal(skillsRowSummary(row({ upstream: 'gh', skills: [skill] })), '1/1 shared')
+  assert.equal(skillsRowSummary(row({ upstream: 'gh', skills: [skill, skill] })), '2/2 shared')
 })
 
 test('rows needing attention sort first, then alphabetically', () => {
@@ -141,10 +141,10 @@ test('rejections are grouped into plain-language remediation buckets', () => {
     { uri: 'skill://a/two/SKILL.md', reason: 'invalid_frontmatter', detail: 'bad tools' },
     { uri: 'bad', reason: 'invalid_skill_uri' },
   ])
-  assert.equal(groups[0]?.label, 'Invalid manifest frontmatter')
+  assert.equal(groups[0]?.label, 'The top of SKILL.md is not right')
   assert.equal(groups[0]?.items.length, 2)
-  assert.match(groups[0]?.guidance ?? '', /SEP-2640/)
-  assert.equal(groups[1]?.label, 'Invalid skill URI')
+  assert.match(groups[0]?.guidance ?? '', /it needs a name and a description/)
+  assert.equal(groups[1]?.label, "The skill's address is not right")
 })
 
 test('every backend rejection code has specific remediation guidance', () => {
@@ -162,6 +162,6 @@ test('every backend rejection code has specific remediation guidance', () => {
     const [group] = groupSkillRejections([{ reason, uri: 'skill://fixture/SKILL.md' }])
     assert.ok(group)
     assert.notEqual(group.label, reason.replaceAll('_', ' '))
-    assert.notEqual(group.guidance, 'Review the validation detail and correct the upstream manifest before refreshing.')
+    assert.notEqual(group.guidance, 'Read the details, fix the skill where it comes from, then refresh.')
   }
 })

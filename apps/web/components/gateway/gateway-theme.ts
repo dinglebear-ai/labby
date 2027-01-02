@@ -37,19 +37,19 @@ export function gatewayActionTone(variant: 'default' | 'accent' = 'default') {
 }
 
 export function gatewayStatusTone(kind: GatewayOperationalKind) {
-  if (kind === 'healthy') {
+  if (kind === 'healthy' || kind === 'discovering') {
     return {
-      dot: 'bg-aurora-accent-strong shadow-[0_0_0_4px_rgba(103,203,250,0.08)]',
-      text: 'text-aurora-accent-strong',
-      label: 'Healthy',
+      dot: 'bg-aurora-success shadow-[0_0_0_4px_color-mix(in_srgb,var(--aurora-success)_10%,transparent)]',
+      text: 'text-aurora-success',
+      label: 'Connected',
     }
   }
 
   if (kind === 'disconnected') {
     return {
-      dot: 'bg-aurora-error shadow-[0_0_0_4px_rgba(199,132,144,0.08)]',
+      dot: 'bg-aurora-error shadow-[0_0_0_4px_color-mix(in_srgb,var(--aurora-error)_10%,transparent)]',
       text: 'text-aurora-error',
-      label: 'Disconnected',
+      label: 'Offline',
     }
   }
 
@@ -57,20 +57,12 @@ export function gatewayStatusTone(kind: GatewayOperationalKind) {
     return {
       dot: 'bg-aurora-text-muted',
       text: 'text-aurora-text-muted',
-      label: kind === 'idle' ? 'Not checked' : 'Disabled',
-    }
-  }
-
-  if (kind === 'discovering') {
-    return {
-      dot: 'bg-aurora-accent-primary shadow-[0_0_0_4px_rgba(103,203,250,0.06)]',
-      text: 'text-aurora-accent-strong',
-      label: 'Discovering',
+      label: kind === 'idle' ? 'Not checked' : 'Off',
     }
   }
 
   return {
-    dot: 'bg-aurora-warn shadow-[0_0_0_4px_rgba(198,163,107,0.08)]',
+    dot: 'bg-aurora-warn shadow-[0_0_0_4px_color-mix(in_srgb,var(--aurora-warn)_10%,transparent)]',
     text: 'text-aurora-warn',
     label: 'Needs attention',
   }
@@ -84,15 +76,15 @@ export function gatewayConnectionTone(enabled: boolean, connected: boolean, oper
     return {
       dot: 'bg-aurora-text-muted',
       text: 'text-aurora-text-muted',
-      label: 'Disabled',
+      label: 'Off',
     }
   }
 
   if (!connected) {
     return {
-      dot: 'bg-aurora-error shadow-[0_0_0_4px_rgba(199,132,144,0.08)]',
+      dot: 'bg-aurora-error shadow-[0_0_0_4px_color-mix(in_srgb,var(--aurora-error)_10%,transparent)]',
       text: 'text-aurora-error',
-      label: 'Disconnected',
+      label: 'Offline',
     }
   }
 

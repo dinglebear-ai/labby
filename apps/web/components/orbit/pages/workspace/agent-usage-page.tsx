@@ -37,7 +37,7 @@ type Filter = { by: UsageDimension; key: string | null; name: string }
 
 function failure(reason: unknown): string {
   return reason instanceof AgentAccountsApiError && reason.status === 404
-    ? 'This gateway does not run agent chats, so it records no token use.'
+    ? 'This Labby does not run agent chats, so it records no token use.'
     : getErrorMessage(reason, 'The token use could not be read.')
 }
 
@@ -177,7 +177,7 @@ export function AgentUsagePage({ views }: { views?: React.ReactNode }): React.Re
         <OrbitPageHead
           eyebrow="Workspace"
           title="Agent usage"
-          sub="How many tokens agent chats on this gateway used, and whose they were."
+          sub="How many tokens agent chats on this Labby used, and whose they were."
           actions={<OrbitButton icon={<RefreshCw aria-hidden="true" className={loading ? 'animate-spin' : undefined} />} disabled={loading} onClick={() => void load()}>Refresh</OrbitButton>} />
         {views}
         <div className="orbit-toolbar">

@@ -32,6 +32,6 @@ export function resolveStashOwner(authority: AuthoritySnapshot | undefined): Sta
 
 export function stashOwnerUnsupportedMessage(reason: Extract<StashOwnerResolution, { ok: false }>['reason']): string {
   return reason === 'installation'
-    ? 'File Stash is not available in the installation workspace. Switch to a Personal or Team workspace.'
-    : 'This Project is not bound to a Team, so it has no File Stash. Switch to a Personal or Team workspace.'
+    ? 'Switch to your own space or to a team.'
+    : 'This project has no team, so it has no Stash. Switch to your own space or to a team.'
 }

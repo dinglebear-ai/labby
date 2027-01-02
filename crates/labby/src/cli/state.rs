@@ -22,28 +22,27 @@ pub enum StateCommand {
     /// Migrate an existing AccessStore offline using LABBY_ACCESS_MIGRATION_EVIDENCE.
     #[command(skip)]
     MigrateAccess,
-    /// Manage offline access-store migrations.
+    /// Update the people and teams data while Labby is stopped.
     Access(StateAccessArgs),
-    /// Export an authenticated disaster-recovery bundle using LABBY_RECOVERY_KEY_PATH.
+    /// Make a signed backup with LABBY_RECOVERY_KEY_PATH.
     Export {
         #[arg(long)]
         output: PathBuf,
     },
-    /// Verify a bundle's HMAC, schema, compatibility, paths, sizes, and digests.
+    /// Check that a backup is complete, unchanged and fits this Labby.
     Verify {
         #[arg(long)]
         bundle: PathBuf,
     },
-    /// Restore an authenticated bundle offline using LABBY_RECOVERY_KEY_PATH.
+    /// Restore a signed backup with LABBY_RECOVERY_KEY_PATH, while Labby is stopped.
     ///
-    /// Destructive: replaces the installation's files with the backup's and
-    /// removes files the backup does not hold. Export the current state first
-    /// if you may need it. Requires `-y` / `--yes` when stdin is not a TTY;
-    /// otherwise shows what will be removed and prompts for confirmation.
+    /// This replaces Labby's files with the backup's, and removes files that the backup does not
+    /// have. Make a backup of what you have now first if you may need it. It shows what will be
+    /// removed and asks you first; use `-y` / `--yes` when there is no terminal to ask in.
     Restore {
         #[arg(long)]
         bundle: PathBuf,
-        /// Skip confirmation for this destructive action.
+        /// Do not ask before doing this.
         #[arg(short = 'y', long, alias = "no-confirm")]
         yes: bool,
     },
@@ -57,7 +56,7 @@ pub struct StateAccessArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum StateAccessCommand {
-    /// Migrate the access store offline using verified migration evidence.
+    /// Update the people and teams data while Labby is stopped, after checking the proof file.
     Migrate,
 }
 
@@ -88,7 +87,7 @@ fn confirm_restore(preview: &RestorePreview, yes: bool) -> Result<()> {
         return Err(ToolError::Sdk {
             sdk_kind: "confirmation_required".to_string(),
             message: format!(
-                "Nothing was restored because interactive confirmation is disabled. {effect} Export the current state first if you may need it, then pass --yes to confirm."
+                "Nothing was restored, because there is no terminal to ask you in. {effect} Make a backup of what you have now first if you may need it, then add --yes."
             ),
         }
         .into());
@@ -181,12 +180,12 @@ pub async fn run(args: StateArgs, format: OutputFormat) -> Result<ExitCode> {
         }
         if let Some(removed) = outcome.entries_removed {
             write_line(format_args!(
-                "Restored {} durable-state entries and removed {removed} file(s) the backup does not hold (manifest v{})",
+                "Restored {} entries and removed {removed} file(s) the backup does not hold (manifest v{})",
                 outcome.entries_verified, outcome.manifest_version
             ))?;
         } else {
             write_line(format_args!(
-                "{} durable-state entries verified (manifest v{})",
+                "{} entries checked (manifest v{})",
                 outcome.entries_verified, outcome.manifest_version
             ))?;
         }

@@ -56,7 +56,7 @@ export function AllowedUsersPanel() {
       const data = await authAdminApi.listAllowedEmails()
       setEntries(data)
     } catch (err) {
-      setLoadError(getErrorMessage(err, 'Failed to load allowed users'))
+      setLoadError(getErrorMessage(err, 'The list of people could not be loaded'))
     } finally {
       setIsLoading(false)
     }
@@ -82,9 +82,9 @@ export function AllowedUsersPanel() {
       await loadEntries()
     } catch (err) {
       if (err instanceof AuthAdminApiError && err.status === 422) {
-        setAddError(err.message || 'This email is already in the allowlist.')
+        setAddError(err.message || 'This person is already allowed.')
       } else {
-        setAddError(getErrorMessage(err, 'Failed to add email'))
+        setAddError(getErrorMessage(err, 'This address could not be added'))
       }
     } finally {
       setIsAdding(false)
@@ -95,10 +95,10 @@ export function AllowedUsersPanel() {
     setRemovingEmail(entry.email)
     try {
       await authAdminApi.removeAllowedEmail(entry.email)
-      toast.success(`${entry.email} removed from the allowlist.`)
+      toast.success(`${entry.email} can no longer sign in.`)
       await loadEntries()
     } catch (err) {
-      toast.error(getErrorMessage(err, 'Failed to remove email'))
+      toast.error(getErrorMessage(err, 'This address could not be removed'))
     } finally {
       setRemovingEmail(null)
     }
@@ -165,7 +165,7 @@ export function AllowedUsersPanel() {
         <button
           type="submit"
           disabled={isAdding || !addEmail.trim()}
-          aria-label="Add email to allowlist"
+          aria-label="Allow this email address"
           className={cn(
             'inline-flex items-center gap-1.5 rounded-aurora-1 border border-aurora-accent-primary/60 bg-aurora-accent-primary/10 px-3 py-2 text-sm font-medium text-aurora-accent-primary',
             'hover:bg-aurora-accent-primary/20 disabled:cursor-not-allowed disabled:opacity-50',
@@ -198,7 +198,7 @@ export function AllowedUsersPanel() {
           </div>
         ) : entries.length === 0 ? (
           <div className="rounded-aurora-1 border border-aurora-border-strong border-dashed p-6 text-center text-sm text-aurora-text-muted">
-            No users in the allowlist yet.
+            Nobody else is allowed yet.
           </div>
         ) : (
           <div className="relative min-w-0 max-w-full overflow-x-auto">
@@ -272,8 +272,8 @@ export function AllowedUsersPanel() {
             <AlertDialogTitle>Remove user?</AlertDialogTitle>
             <AlertDialogDescription>
               {pendingRemove
-                ? `${pendingRemove.email} will be signed out, can no longer sign in, and loses the Team, Project, and administrator access this entry granted.`
-                : 'This user will be signed out, can no longer sign in, and loses the Team, Project, and administrator access this entry granted.'}
+                ? `${pendingRemove.email} will be signed out, can no longer sign in, and loses the teams, projects and admin rights they had through this list.`
+                : 'This user will be signed out, can no longer sign in, and loses the teams, projects and admin rights they had through this list.'}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

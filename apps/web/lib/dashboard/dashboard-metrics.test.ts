@@ -107,7 +107,7 @@ test('formatDuration scales ms to seconds', () => {
   assert.equal(formatDuration(45000), '45s')
 })
 
-test('disabled servers with retained healthy status are not counted as healthy or offline', () => {
+test('disabled servers with retained connected status are not counted as connected or offline', () => {
   const stats = buildLiveFleetStats([gateway({ enabled: false, connected: true, healthy: true }), gateway({ enabled: true, connected: true, healthy: true })])
   assert.equal(stats.totalServers, 2)
   assert.equal(stats.connectedServers, 1)

@@ -38,7 +38,7 @@ export function useAnswer<T>(read: (signal: AbortSignal) => Promise<T>, fallback
     } catch (reason) {
       if (controller.signal.aborted || isAbortError(reason)) return
       setError(reason instanceof AgentAccountsApiError && reason.status === 404 && reason.code !== 'not_found'
-        ? 'This gateway does not run agent chats, so there is nothing to show.'
+        ? 'This Labby does not run agent chats, so there is nothing to show.'
         : getErrorMessage(reason, fallback))
     }
     reading.current = undefined

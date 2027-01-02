@@ -87,7 +87,7 @@ export function RelaySettingsPage(): React.ReactElement {
     } catch (reason) {
       if (signal?.aborted || isAbortError(reason)) return
       setLoadError(reason instanceof OauthRelayApiError && reason.status === 404
-        ? 'Relays can be managed here only once this gateway asks people to sign in.'
+        ? 'Relays can be managed here only once this Labby asks people to sign in.'
         : getErrorMessage(reason, 'Could not load the relays.'))
     }
   }, [])
@@ -104,7 +104,7 @@ export function RelaySettingsPage(): React.ReactElement {
   function apply(next: RelayList, said: string): void {
     setList(next)
     setLoadError(undefined)
-    setNotice(next.restart_required ? `${said} This gateway uses the change once it is restarted.` : said)
+    setNotice(next.restart_required ? `${said} This Labby uses the change once it is restarted.` : said)
   }
 
   async function check(relay: RelayMachine): Promise<void> {
@@ -266,7 +266,7 @@ export function RelaySettingsPage(): React.ReactElement {
             </p>
           ) : null}
           {registered?.map(row)}
-          {list?.config_unreadable ? <Problem>This gateway could not read its config.toml, so relays set there are not listed.</Problem> : null}
+          {list?.config_unreadable ? <Problem>Labby could not read its settings file, config.toml, so relays set there are not listed.</Problem> : null}
         </SettingsCard>
         {configured.length ? (
           <SettingsCard title="Set in config.toml" description={<>Targets that <code>labby auth relay local</code> can pass a callback on to. Change them under <code>[oauth.machines]</code> in config.toml.</>}>

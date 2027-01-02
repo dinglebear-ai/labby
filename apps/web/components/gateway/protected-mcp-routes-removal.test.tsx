@@ -59,23 +59,23 @@ async function mount(page: 'routes' | 'panel' | 'server', routes: unknown[], res
 }
 
 for (const [page, open] of [
-  ['routes', async () => { await click('Actions for r1'); await click('Remove protected route') }],
-  ['panel', async () => { await click('Remove protected route r1') }],
-  ['server', async () => { await click('Remove protected route r1') }],
+  ['routes', async () => { await click('Actions for r1'); await click('Remove protected address') }],
+  ['panel', async () => { await click('Remove protected address r1') }],
+  ['server', async () => { await click('Remove protected address r1') }],
 ] as const) {
   test(`removing a protected route asks first on the ${page} view`, async () => {
     const { writes, cleanup } = await mount(page, [route])
     try {
       await open()
       assert.equal(writes.length, 0, 'nothing is removed before confirmation')
-      assert.match(dialog()?.textContent ?? '', /configuration of r1\b/)
+      assert.match(dialog()?.textContent ?? '', /settings of r1\b/)
       assert.match(dialog()?.textContent ?? '', /https:\/\/mcp\.example\.test\/alpha/)
       await click('Cancel', dialog()!)
       assert.ok(dialog() === null)
       assert.equal(writes.length, 0)
 
       await open()
-      await click('Remove route', dialog()!)
+      await click('Remove address', dialog()!)
       assert.deepEqual(writes, [{ action: 'gateway.protected_route.remove', params: { name: 'r1', confirm: true } }])
       assert.ok(dialog() === null)
     } finally { await cleanup() }
@@ -89,12 +89,12 @@ test('a loadout route says the removal waits for a restart, and a failed removal
   ))
   try {
     await click('Actions for r2')
-    await click('Remove protected route')
+    await click('Remove protected address')
     assert.match(dialog()?.textContent ?? '', /restart/i)
-    await click('Remove route', dialog()!)
+    await click('Remove address', dialog()!)
     assert.match(dialog()?.querySelector('[role="alert"]')?.textContent ?? '', /config is locked/)
     fail = false
-    await click('Remove route', dialog()!)
+    await click('Remove address', dialog()!)
     assert.ok(dialog() === null)
     assert.deepEqual(writes.map((write) => write.action), ['gateway.protected_route.stage_remove', 'gateway.protected_route.stage_remove'])
   } finally { await cleanup() }
@@ -105,11 +105,11 @@ test('removing the route that was last edited does not reopen the editor', async
   try {
     await click('Actions for r1')
     await click('Edit')
-    assert.match(document.querySelector('[role="dialog"]')?.textContent ?? '', /Edit route/)
+    assert.match(document.querySelector('[role="dialog"]')?.textContent ?? '', /Edit address/)
     await click('Close')
     await click('Actions for r1')
-    await click('Remove protected route')
-    await click('Remove route', dialog()!)
+    await click('Remove protected address')
+    await click('Remove address', dialog()!)
     assert.equal(writes.length, 1)
     assert.ok(document.querySelector('[role="dialog"]') === null)
   } finally { await cleanup() }
@@ -118,20 +118,20 @@ test('removing the route that was last edited does not reopen the editor', async
 const change = (base: typeof route | typeof subset, operation: 'add' | 'update' | 'remove') => ({ ...base, restart_required: true, pending_operation: operation })
 
 for (const [name, target, others, expected, denied] of [
-  ['a mounted direct route', route, [], /stops answering immediately/, /restart/],
-  ['a disabled route', { ...route, enabled: false }, [], /is disabled, so no client loses access/, /immediately/],
-  ['a mounted loadout route', subset, [], /stops answering after the next Labby restart/, /immediately/],
-  ['a direct route while another change waits', route, [change(subset, 'update')], /stops answering after the next Labby restart/, /immediately/],
-  ['an added route that never mounted', change({ ...subset, name: 'r1' }, 'add'), [], /was not mounted yet, so no client uses it/, /lose access/],
+  ['a mounted direct route', route, [], /stops working right away/, /restart/],
+  ['a disabled route', { ...route, enabled: false }, [], /is off, so no app loses anything/, /right away/],
+  ['a mounted loadout route', subset, [], /stops working after the next Labby restart/, /right away/],
+  ['a direct route while another change waits', route, [change(subset, 'update')], /stops working after the next Labby restart/, /right away/],
+  ['an added route that never mounted', change({ ...subset, name: 'r1' }, 'add'), [], /was not in use yet, so no app needs it/, /lose it/],
   // A staged rename shows the new name as added while the old one still answers.
-  ['an added route among other changes', change({ ...subset, name: 'r1' }, 'add'), [change(subset, 'remove')], /remaining route changes take effect immediately/, /no client uses it/],
+  ['an added route among other changes', change({ ...subset, name: 'r1' }, 'add'), [change(subset, 'remove')], /the other changes work right away/, /no app needs it/],
   // A direct route staged to a loadout goes offline at once when it is removed.
-  ['a route with its own change', change({ ...subset, name: 'r1' }, 'update'), [], /lose access immediately, or after the next Labby restart if/, /stops answering/],
+  ['a route with its own change', change({ ...subset, name: 'r1' }, 'update'), [], /lose it right away, or after the next restart if/, /stops working/],
 ] as const) {
   test(`the confirmation says when clients lose ${name}`, async () => {
     const { cleanup } = await mount('panel', [target, ...others])
     try {
-      await click(`Remove protected route ${target.name}`)
+      await click(`Remove protected address ${target.name}`)
       const text = dialog()?.textContent ?? ''
       assert.match(text, expected)
       assert.doesNotMatch(text, denied)
@@ -146,16 +146,16 @@ test('the result of a staged removal says what happened to the route', async () 
     return last && 'title' in last ? String(last.title) : ''
   }
   for (const [operation, restart, expected] of [
-    ['add', false, /^Staged protected route change cancelled; no restart is required\.$/],
-    ['add', true, /^Staged protected route change cancelled\. Other route changes still wait/],
-    ['update', false, /^Protected route removed; no restart is required\.$/],
-    ['update', true, /^Protected route removal saved\. Restart Labby/],
+    ['add', false, /^The saved change was taken back; no restart is needed\.$/],
+    ['add', true, /^The saved change was taken back\. Other address changes still wait/],
+    ['update', false, /^Protected address removed; no restart is needed\.$/],
+    ['update', true, /^Protected address removal saved\. Restart Labby/],
   ] as const) {
     const { cleanup } = await mount('panel', [change(subset, operation)], (action) => action === 'gateway.protected_route.stage_remove'
       ? Response.json({ route: subset, restart_required: restart, pending_operation: null, restart_note: '' }) : undefined)
     try {
-      await click('Remove protected route r2')
-      await click('Remove route', dialog()!)
+      await click('Remove protected address r2')
+      await click('Remove address', dialog()!)
       assert.match(said(), expected)
     } finally { await cleanup() }
   }
@@ -170,12 +170,12 @@ test('a removal refused because routes changed elsewhere can be confirmed again 
   })
   try {
     await click('Actions for r1')
-    await click('Remove protected route')
-    assert.match(dialog()?.textContent ?? '', /immediately/)
-    await click('Remove route', dialog()!)
+    await click('Remove protected address')
+    assert.match(dialog()?.textContent ?? '', /right away/)
+    await click('Remove address', dialog()!)
     assert.match(dialog()?.querySelector('[role="alert"]')?.textContent ?? '', /already staged/)
     assert.match(dialog()?.textContent ?? '', /after the next Labby restart/)
-    await click('Remove route', dialog()!)
+    await click('Remove address', dialog()!)
     assert.deepEqual(writes.map((write) => write.action), ['gateway.protected_route.remove', 'gateway.protected_route.stage_remove'])
     assert.ok(dialog() === null)
   } finally { await cleanup() }
@@ -191,10 +191,10 @@ test('a save refused because routes changed elsewhere can be saved again without
     return Response.json({ kind: 'restart_required', message: 'changes are already staged for restart' }, { status: 409 })
   })
   try {
-    await click('Edit protected route r1')
-    await click('Save route')
+    await click('Edit protected address r1')
+    await click('Save address')
     assert.match(document.body.textContent ?? '', /already staged/)
-    await click('Save route')
+    await click('Save address')
     assert.deepEqual(saves, ['gateway.protected_route.update', 'gateway.protected_route.stage_update'])
   } finally { await cleanup() }
 })
@@ -204,10 +204,10 @@ test('another action that ends does not unlock a removal in progress', async () 
   const hold = (action: string) => new Promise<Response>((resolve) => { held.set(action, resolve) })
   const { writes, cleanup } = await mount('panel', [route], (action) => /protected_route\.(test|remove)$/.test(action) ? hold(action) : undefined)
   try {
-    await click('Edit protected route r1')
+    await click('Edit protected address r1')
     await click('Test')
-    await click('Remove protected route r1')
-    await click('Remove route', dialog()!)
+    await click('Remove protected address r1')
+    await click('Remove address', dialog()!)
     await act(async () => { held.get('gateway.protected_route.test')!(Response.json({ ok: true, route, resource: 'r', metadata_url: 'm' })) })
     await settle()
     const confirm = find('Working...', dialog()!) as HTMLButtonElement | undefined
@@ -217,7 +217,7 @@ test('another action that ends does not unlock a removal in progress', async () 
     await settle()
     assert.equal(writes.length, 1)
     assert.ok(dialog() === null)
-    assert.equal((find('Remove protected route r1') as HTMLButtonElement).disabled, false)
+    assert.equal((find('Remove protected address r1') as HTMLButtonElement).disabled, false)
   } finally { await cleanup() }
 })
 
@@ -225,7 +225,7 @@ test('a route already staged for removal offers neither edit nor remove', async 
   for (const page of ['server', 'panel'] as const) {
     const { cleanup } = await mount(page, [change(route, 'remove')])
     try {
-      for (const label of ['Edit protected route r1', 'Remove protected route r1']) {
+      for (const label of ['Edit protected address r1', 'Remove protected address r1']) {
         assert.equal((find(label) as HTMLButtonElement | undefined)?.disabled, true, `${label} on ${page}`)
       }
     } finally { await cleanup() }
@@ -236,9 +236,9 @@ test('a finished smoke check frees the editor controls again', async () => {
   const { cleanup } = await mount('panel', [route], (action) => action === 'proxy.check'
     ? Response.json({ findings: [{ service: 'proxy', check: 'proxy', severity: 'ok', message: 'public endpoint answers' }] }) : undefined)
   try {
-    await click('Edit protected route r1')
-    await click('Smoke')
+    await click('Edit protected address r1')
+    await click('Live test')
     assert.match(document.body.textContent ?? '', /public endpoint answers/)
-    for (const label of ['Test', 'Smoke', 'Save route']) assert.equal((find(label) as HTMLButtonElement).disabled, false, label)
+    for (const label of ['Test', 'Live test', 'Save address']) assert.equal((find(label) as HTMLButtonElement).disabled, false, label)
   } finally { await cleanup() }
 })

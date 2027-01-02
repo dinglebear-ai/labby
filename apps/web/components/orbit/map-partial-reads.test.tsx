@@ -143,7 +143,7 @@ test('Sessions says when the rows it shows could not be refreshed', async () => 
 
 test('Devices without clients shows the unread server list beside its empty state, not on top of it', async () => {
   const page = await mount(devicesMap, (action, params) => action === 'gateway.clients.list' ? [] : action === 'gateway.usage.metrics' && isEdges(params) ? usage : undefined)
-  assert.match(page.text(), /No clients in the last hour/)
+  assert.match(page.text(), /No apps in the last hour/)
   assert.ok(page.query('.orbit-map-unread.corner'), page.text())
 })
 
@@ -220,14 +220,14 @@ test('a gateway that has not answered yet is unknown, neither empty nor failed',
   for (const map of [homeMap, devicesMap, activityMap]) {
     const page = await mount(map, () => new Promise(() => {}))
     assert.equal(page.query('[role="alert"]')?.textContent, undefined)
-    assert.doesNotMatch(page.text(), /No servers configured|No clients in the last hour|\b0 (of|servers|agents|calls)/)
+    assert.doesNotMatch(page.text(), /No servers yet|No apps in the last hour|\b0 (of|servers|agents|calls)/)
   }
 })
 
 test('an inspector and Host wait for a server list that is still being read', async () => {
   const pending: Respond = () => new Promise(() => {})
   const waiting = await mount(inspector('ServerInspector', 'github'), pending)
-  assert.match(waiting.text(), /Loading.*Reading from the gateway/)
+  assert.match(waiting.text(), /Loading.*Reading/)
   assert.doesNotMatch(waiting.text(), /no longer|could not be read/)
   const host = await mount(async () => {
     const { HostPage } = await import('./pages/observe/host-page.tsx')
@@ -277,7 +277,7 @@ test('a dropped connection is unknown too', async () => {
   for (const map of [homeMap, devicesMap, activityMap]) {
     const page = await mount(map, () => { throw new TypeError('fetch failed') })
     assert.match(page.query('[role="alert"]')?.textContent ?? '', /server list.*could not be read/)
-    assert.doesNotMatch(page.text(), /No servers configured|No clients in the last hour|\b0 (of|servers|agents|calls)/)
+    assert.doesNotMatch(page.text(), /No servers yet|No apps in the last hour|\b0 (of|servers|agents|calls)/)
   }
 })
 
@@ -285,13 +285,13 @@ test('client counts show their last-read status on both maps after a failed refr
   const stale: Respond = (action, params) => action === 'gateway.clients.list' ? new Error('made-up clients refresh failed') : allUp(action, params)
   const gateway = await mount(homeMap, allUp)
   await gateway.refresh(stale)
-  assert.match(gateway.query('.orbit-map-unread')?.textContent ?? '', /Connected clients are from the last successful read/)
+  assert.match(gateway.query('.orbit-map-unread')?.textContent ?? '', /Connected apps are from the last successful read/)
   assert.match(gateway.query('[data-client] small')?.textContent ?? '', /last read/)
   await gateway.refresh(allUp)
   assert.doesNotMatch(gateway.text(), /last successful read|last read/i)
   const fleet = await mount(devicesMap, allUp)
   await fleet.refresh(stale)
-  assert.match(fleet.query('.orbit-map-unread')?.textContent ?? '', /Connected clients are from the last successful read/)
+  assert.match(fleet.query('.orbit-map-unread')?.textContent ?? '', /Connected apps are from the last successful read/)
   assert.match(fleet.query('.orbit-hero')?.textContent ?? '', /1 agent.*last read/)
   await fleet.refresh(allUp)
   assert.doesNotMatch(fleet.text(), /last successful read|last read/i)
@@ -321,7 +321,7 @@ test('the Clients page does not call old sessions live or unknown sessions disco
   await page.refresh(allUp)
   assert.match(page.text(), /1 live/)
   const unknown = await mount(clientsPage, down)
-  assert.match(unknown.text(), /Client count unknown/)
+  assert.match(unknown.text(), /Number of apps not known/)
   assert.doesNotMatch(unknown.text(), /Not connected/)
 })
 
@@ -338,13 +338,13 @@ test('the Clients page retries a failed observation without presenting stale cli
   assert.match(page.text(), /1 live/)
   assert.doesNotMatch(page.text(), /last read/i)
   const unknown = await mount(clientsPage, down)
-  assert.match(unknown.text(), /Client count unknown/)
+  assert.match(unknown.text(), /Number of apps not known/)
   assert.doesNotMatch(unknown.text(), /Not connected/)
   await unknown.retry(down)
-  assert.match(unknown.text(), /Client count unknown/)
+  assert.match(unknown.text(), /Number of apps not known/)
   await unknown.retry(allUp)
   assert.match(unknown.text(), /1 live/)
-  assert.doesNotMatch(unknown.text(), /Client count unknown/)
+  assert.doesNotMatch(unknown.text(), /Number of apps not known/)
 })
 
 test('a long skill-source list stays in a focusable scroll region', async () => {
@@ -394,9 +394,9 @@ test('Home and its Overview give the same total for the last hour, calls to remo
   for (const [calls, said] of [[0, '0 calls'], [1, '1 call'], [1200, '1,200 calls']] as const) {
     const page = await mount(homeWithOverview, calledThenRemoved(calls))
     const hero = page.query('.orbit-hero')?.textContent?.replace(/^([\d,]+)/, '$1 ') ?? ''
-    assert.ok(hero.startsWith(`${said} in the last hour · 1 of 1 server healthy`), hero)
+    assert.ok(hero.startsWith(`${said} in the last hour · 1 of 1 server connected`), hero)
     const head = page.query('[data-orbit-page-head]')?.textContent ?? ''
-    assert.ok(head.includes(`${said} · last hour · 1 of 1 server healthy`), head)
+    assert.ok(head.includes(`${said} · last hour · 1 of 1 server connected`), head)
     // The server itself was not called, and the map keeps saying so.
     assert.match(page.query('[data-server="github"]')?.getAttribute('aria-label') ?? '', /^github, 0 calls/)
   }
@@ -408,12 +408,12 @@ test('Activity counts every call of the hour it shows, not the last hour of Home
     const calls = params.until_unix === 1_800_007_200 ? 120 : 6000
     return { ...usage, window_total_calls: calls, total_calls: calls }
   })
-  assert.match(page.query('[data-core-meta]')?.textContent ?? '', /^2 calls\/min/)
+  assert.match(page.query('[data-core-meta]')?.textContent ?? '', /^2 calls a minute/)
 })
 
 test('the call total does not wait for a server list that could not be read', async () => {
   const page = await mount(homeMap, (action, params) => action === 'gateway.list' ? undefined : calledThenRemoved(1)(action, params))
-  assert.match(page.query('.orbit-hero')?.textContent ?? '', /^1call in the last hour · server health unknown · 0\/min/)
+  assert.match(page.query('.orbit-hero')?.textContent ?? '', /^1call in the last hour · servers not checked · 0\/min/)
   assert.match(page.query('[role="alert"]')?.textContent ?? '', /^The server list could not be read/)
 })
 
@@ -424,11 +424,11 @@ test('Activity gives the latency of the hour it shows, not of the last hour', as
       : { ...usage, upstreams: [{ upstream: 'github', calls: 7, failed: 0, avg_elapsed_ms: 10, p50_elapsed_ms: 10 }] }
   const page = await mount(activityMap, (action, params) => action !== 'gateway.usage.metrics' || isTimeline(params) ? allUp(action, params) : slice(params))
   const said = () => [page.query('[data-core-meta]')?.textContent, page.query('[data-server="github"]')?.getAttribute('aria-label')]
-  assert.deepEqual(said(), ['0.1 calls/min · p50 640 ms', 'github, 7 calls, 640 ms'])
+  assert.deepEqual(said(), ['0.1 calls a minute · usually 640 ms', 'github, 7 calls, 640 ms'])
   // An hour without calls has no latency to give.
   await act(async () => { page.query('[role="slider"]')!.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }) as unknown as Event) })
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 40)) })
-  assert.deepEqual(said(), ['0 calls/min', 'github, 0 calls'])
+  assert.deepEqual(said(), ['0 calls a minute', 'github, 0 calls'])
 })
 
 test('Activity keeps the hour it shows while the sliding timeline moves it, and only that hour', async () => {
@@ -441,13 +441,13 @@ test('Activity keeps the hour it shows while the sliding timeline moves it, and 
   }
   const page = await mount(activityMap, answer)
   const rate = () => page.query('[data-core-meta]')?.textContent ?? ''
-  assert.match(rate(), /^2 calls\/min/)
+  assert.match(rate(), /^2 calls a minute/)
   moved = 60
   held = true
   await page.refresh(answer)
-  assert.match(rate(), /^2 calls\/min/)
+  assert.match(rate(), /^2 calls a minute/)
   assert.equal(page.query('[data-client] small')?.textContent, '7')
   await act(async () => { page.query('[role="slider"]')!.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }) as unknown as Event) })
-  assert.match(rate(), /^— calls\/min/)
+  assert.match(rate(), /^— calls a minute/)
   assert.equal(page.query('[data-client] small')?.textContent, '—')
 })

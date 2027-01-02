@@ -22,7 +22,7 @@ function isAbortError(error: unknown) {
 export function toolBrowserError(error: unknown, fallback: string): BrowserError {
   if (error instanceof GatewayApiError) {
     if (error.status === 401) return { message: 'Sign in to search tools.', status: 401, requestId: error.requestId }
-    if (error.status === 403) return { message: 'Administrator access is required.', status: 403, requestId: error.requestId }
+    if (error.status === 403) return { message: 'Only an admin can see this.', status: 403, requestId: error.requestId }
     if (error.status >= 500) return { message: 'Tools are temporarily unavailable.', status: error.status, requestId: error.requestId }
     return { message: error.message, status: error.status, requestId: error.requestId }
   }
@@ -64,14 +64,14 @@ export function resultsSummary(state: ResultsSummaryState): string {
   }
   if (state.hasError) return ''
   if (state.executedQuery === null || state.loading) {
-    return 'Search, or browse the live catalog without a query'
+    return 'Search, or leave it empty to see everything'
   }
   // Branch on the query that produced these results, not the live input —
   // otherwise clearing the box after a failed search silently upgrades
   // "no matches for zzz" into a claim about every connected server.
   if (state.executedQuery.trim()) return 'No matching tools'
   if (state.codeModeEnabled === false) {
-    return 'Code Mode is disabled, so this catalog is empty. Enable it from Gateway.'
+    return 'Code Mode is off, so there is nothing here. Turn it on under Gateway.'
   }
   // Check the failure before the missing check, not inside it. SWR serves the
   // last-good `data` when a revalidation fails, so a stale-but-present config
@@ -86,7 +86,7 @@ export function resultsSummary(state: ResultsSummaryState): string {
     // not.
     return 'No tools returned.'
   }
-  return 'No tools exposed by any connected server.'
+  return 'No tools shared by any connected server.'
 }
 
 export function CapabilitiesPage({ initialQuery = '' }: { initialQuery?: string } = {}) {
@@ -134,7 +134,7 @@ export function CapabilitiesPage({ initialQuery = '' }: { initialQuery?: string 
       setResults(response.results); setTotal(response.total); setExecutedQuery(value)
     } catch (cause) {
       if (activeRequest.current === controller && !isAbortError(cause)) {
-        setError({ ...toolBrowserError(cause, 'Tools unavailable'), retry: () => void runSearch(value) })
+        setError({ ...toolBrowserError(cause, 'Tools can’t be shown'), retry: () => void runSearch(value) })
       }
     } finally { if (activeRequest.current === controller) setLoading(false) }
   }
@@ -192,13 +192,13 @@ export function CapabilitiesPage({ initialQuery = '' }: { initialQuery?: string 
   ]
 
   return <>
-    <AppHeader breadcrumbs={[{ label: 'Gateway' }, { label: 'Capabilities' }]} />
+    <AppHeader breadcrumbs={[{ label: 'Gateway' }, { label: 'Tools' }]} />
     <div className="orbit-page" data-orbit-gateway data-tools-page>
       <OrbitPageHead
         eyebrow="Gateway"
-        title="Capabilities"
-        sub="Every tool your servers expose to Code Mode callers, with its safety hints and signature."
-        badge={executedQuery !== null && !error ? { tone: 'success', label: 'Catalog live' } : undefined}
+        title="Tools"
+        sub="Every tool that Code Mode can use, how safe it is and what it needs."
+        badge={executedQuery !== null && !error ? { tone: 'success', label: 'Up to date' } : undefined}
       />
       <form onSubmit={(event: FormEvent) => { event.preventDefault(); void runSearch(query) }}>
         <OrbitToolbar
@@ -208,7 +208,7 @@ export function CapabilitiesPage({ initialQuery = '' }: { initialQuery?: string 
           chips={[
             { id: 'all', label: 'All', count: results.length },
             { id: 'read-only', label: 'Read only', count: readOnlyCount },
-            { id: 'destructive', label: 'Destructive', count: destructiveCount },
+            { id: 'destructive', label: 'Can delete or overwrite', count: destructiveCount },
           ]}
           active={chip}
           onChip={(id) => setChip(id as SafetyChip)}
@@ -220,7 +220,7 @@ export function CapabilitiesPage({ initialQuery = '' }: { initialQuery?: string 
       </form>
       <p className="gw-meta" role="status">{summary}{results.length > 0 ? ` · ${serverCount} server${serverCount === 1 ? '' : 's'}` : ''}</p>
       {error ? <OrbitBanner title={error.message} action={error.status !== 401 && error.status !== 403 && error.retry ? <OrbitButton onClick={error.retry}>Retry</OrbitButton> : undefined}>{error.requestId ? 'Request ID: ' + error.requestId : undefined}</OrbitBanner> : null}
-      {results.length === 0 && !loading && !error ? <OrbitCard><p className="orbit-empty">Search or browse the connected tool catalog.</p></OrbitCard> : null}
+      {results.length === 0 && !loading && !error ? <OrbitCard><p className="orbit-empty">Search, or look through all tools.</p></OrbitCard> : null}
       {results.length > 0 && view === 'table' ? (
         <OrbitTable
           columns={columns}
@@ -232,14 +232,14 @@ export function CapabilitiesPage({ initialQuery = '' }: { initialQuery?: string 
         />
       ) : null}
       {results.length > 0 && view !== 'table' ? <div className={view === 'cards' ? 'gw-tiles' : 'orbit-card'}>{visible.map((hit) => <button key={hit.id} type="button" aria-pressed={selectedId === hit.id} onClick={() => void selectTool(hit)} className={view === 'cards' ? 'gw-tile text-left' : 'block w-full border-b border-aurora-border-default px-5 py-3 text-left transition last:border-b-0 hover:bg-aurora-hover-bg aria-pressed:bg-aurora-selected-bg'}><span className="flex items-center justify-between gap-2"><code className="truncate text-[12.5px] font-semibold text-aurora-accent-strong">{hit.path}</code><Safety safety={hit.safety} /></span><p className="line-clamp-2 text-xs leading-5">{hit.description || 'No description provided.'}</p><span className="gw-meta truncate">{hit.namespace}{hit.tags.length ? ' · #' + hit.tags.join(' #') : ''}</span></button>)}</div> : null}
-      {detail ? <section aria-label="Tool details" className="orbit-card px-5 py-4"><div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><code className="break-all text-sm font-bold text-aurora-accent-strong">{detail.path}</code><p className="mt-1.5 max-w-3xl text-[12.5px] leading-[1.55] text-aurora-text-primary">{detail.description}</p></div><Safety safety={detail.safety} /></div><div className="mt-3 grid gap-3 lg:grid-cols-[minmax(220px,.55fr)_minmax(0,1.45fr)]"><dl className="grid content-start gap-2 text-[11px]"><div><dt className="gw-eyebrow">ID</dt><dd className="mt-1 break-all font-mono text-aurora-text-primary">{detail.id}</dd></div><div><dt className="gw-eyebrow">Helper</dt><dd className="mt-1 break-all font-mono text-aurora-text-primary">{detail.helper}</dd></div></dl><div><h2 className="gw-eyebrow">Parameters · TypeScript</h2>{detail.typescript ? <pre className="aurora-scrollbar mt-2 max-h-[300px] overflow-auto rounded-[10px] border border-aurora-border-default bg-aurora-page-bg px-3.5 py-3 text-[11.5px] leading-[1.6] text-aurora-text-primary"><code>{detail.typescript}</code></pre> : <p className="mt-2 text-sm text-aurora-text-muted">Parameters unavailable{detail.typescript_omitted === 'size_limit' ? ' because the declaration exceeds the response limit.' : '.'}</p>}</div></div></section> : null}
+      {detail ? <section aria-label="Tool details" className="orbit-card px-5 py-4"><div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><code className="break-all text-sm font-bold text-aurora-accent-strong">{detail.path}</code><p className="mt-1.5 max-w-3xl text-[12.5px] leading-[1.55] text-aurora-text-primary">{detail.description}</p></div><Safety safety={detail.safety} /></div><div className="mt-3 grid gap-3 lg:grid-cols-[minmax(220px,.55fr)_minmax(0,1.45fr)]"><dl className="grid content-start gap-2 text-[11px]"><div><dt className="gw-eyebrow">ID</dt><dd className="mt-1 break-all font-mono text-aurora-text-primary">{detail.id}</dd></div><div><dt className="gw-eyebrow">Helper</dt><dd className="mt-1 break-all font-mono text-aurora-text-primary">{detail.helper}</dd></div></dl><div><h2 className="gw-eyebrow">What it needs · TypeScript</h2>{detail.typescript ? <pre className="aurora-scrollbar mt-2 max-h-[300px] overflow-auto rounded-[10px] border border-aurora-border-default bg-aurora-page-bg px-3.5 py-3 text-[11.5px] leading-[1.6] text-aurora-text-primary"><code>{detail.typescript}</code></pre> : <p className="mt-2 text-sm text-aurora-text-muted">What it needs is not known{detail.typescript_omitted === 'size_limit' ? ' because the declaration exceeds the response limit.' : '.'}</p>}</div></div></section> : null}
     </div>
   </>
 }
 
 function Safety({ safety }: { safety?: { read_only?: boolean; destructive?: boolean } }) {
   if (!safety) return <OrbitBadge tone="neutral">Unknown</OrbitBadge>
-  if (safety.destructive) return <OrbitBadge tone="error">Destructive</OrbitBadge>
+  if (safety.destructive) return <OrbitBadge tone="error">Can delete or overwrite</OrbitBadge>
   if (safety.read_only) return <OrbitBadge tone="success">Read only</OrbitBadge>
   return <OrbitBadge tone="neutral">Unspecified</OrbitBadge>
 }

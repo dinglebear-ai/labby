@@ -62,16 +62,16 @@ test('exposure draft survives changed remote catalog and cancel adopts current s
     throw last
   }
   try {
-    await wait(() => assert.ok(document.querySelector('[aria-label="Open catalog"]')))
+    await wait(() => assert.ok(document.querySelector('[aria-label="Open the list"]')))
     const click = async (element: Element | null | undefined) => {
       assert.ok(element)
       await act(async () => (element as HTMLElement).click())
     }
-    await click(document.querySelector('[aria-label="Open catalog"]'))
-    await click([...view.container.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Exposure editor'))
+    await click(document.querySelector('[aria-label="Open the list"]'))
+    await click([...view.container.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Choose what to share'))
     await click(document.querySelector('[aria-label="Manage tools"]'))
     await click(document.querySelector('[aria-label="Select alpha"]'))
-    await click([...view.container.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Disable selected'))
+    await click([...view.container.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Turn off selected'))
     assert.match(document.querySelector('[aria-label="Select alpha"]')?.closest('tr')?.textContent ?? '', /Draft off/)
     remoteChanged = true
     await act(async () => { await refresh?.() })
@@ -86,7 +86,7 @@ test('exposure draft survives changed remote catalog and cancel adopts current s
     assert.match(document.querySelector('[aria-label="Select alpha"]')?.closest('tr')?.textContent ?? '', /Draft on/)
     assert.match(document.querySelector('[aria-label="Select beta"]')?.closest('tr')?.textContent ?? '', /Draft on/)
     await click(document.querySelector('[aria-label="Select alpha"]'))
-    await click([...view.container.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Disable selected'))
+    await click([...view.container.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Turn off selected'))
     await view.rerender(tree('other-detail'))
     await wait(() => assert.match(view.container.textContent ?? '', /Gamma/))
     assert.equal(document.querySelector('[aria-label="Manage tools"]')?.getAttribute('aria-pressed'), 'false')
@@ -149,22 +149,22 @@ test('a failed or late exposure save stays with its own server', async () => {
   const turnOff = async (tool: string) => {
     if (!managing()) await click('Manage tools')
     await click(`Select ${tool}`)
-    await click('Disable selected')
+    await click('Turn off selected')
   }
   const fail = () => act(async () => answerSave!(Response.json({ kind: 'conflict', message: 'The server was changed' }, { status: 409 })))
   try {
-    await wait('first loads', () => view.container.querySelector('[aria-label="Open catalog"]'))
-    await click('Open catalog')
-    await click('Exposure editor')
+    await wait('first loads', () => view.container.querySelector('[aria-label="Open the list"]'))
+    await click('Open the list')
+    await click('Choose what to share')
     await turnOff('first_tool')
     await click('Save changes')
     await fail()
-    await wait('the failure shows on its server', () => /Could not save these exposure changes/.test(text()))
+    await wait('the failure shows on its server', () => /could not be saved/.test(text()))
 
     await view.rerender(tree('second'))
     await wait('second loads', () => view.container.querySelector('[aria-label="Manage tools"]'))
     await click('Manage tools')
-    assert.doesNotMatch(text(), /Could not save/, 'another server has no failed save')
+    assert.doesNotMatch(text(), /could not be saved/, 'another server has no failed save')
     await turnOff('second_tool')
 
     await click('Save changes')
@@ -172,7 +172,7 @@ test('a failed or late exposure save stays with its own server', async () => {
     await wait('first loads again', () => view.container.querySelector('[aria-label="Manage tools"]'))
     await turnOff('first_tool')
     await fail()
-    assert.doesNotMatch(text(), /Could not save/, 'a late failure is not about the open server')
+    assert.doesNotMatch(text(), /could not be saved/, 'a late failure is not about the open server')
 
     await click('Save changes')
     await view.rerender(tree('second'))

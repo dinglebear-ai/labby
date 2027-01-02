@@ -105,7 +105,7 @@ export function inputSpecsFrontmatter(
 ): string[] {
   return Object.entries(specs).flatMap(([name, spec]) => {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(name))
-      throw new Error(`Invalid declared input name ${name}`)
+      throw new Error(`This input name can't be used: ${name}`)
     if (
       spec.description &&
       (/[\r\n]/.test(spec.description) ||

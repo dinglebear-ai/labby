@@ -140,7 +140,7 @@ test('a host that refuses the key, or whose key changed, is not added', async ()
     assert.match(page.alert(), /the host key of dev changed/)
     check = () => Response.json({ host_key: { known: false }, signed_in: false })
     await page.submit()
-    assert.match(page.alert(), /did not show its SSH host key/)
+    assert.match(page.alert(), /did not say who it is/)
     assert.equal(page.sent('devices.add').length, 0)
     assert.equal(page.button('Add device')?.disabled, false)
   } finally { await page.unmount() }
@@ -274,7 +274,7 @@ const old = { name: 'old', ssh: 'old', state: 'ready', online: true, version: '3
 const claude = { id: 'id-1', provider: 'claude', label: 'work', is_default: false, created_at: '2026-12-01T09:00:00Z' }
 const signIn = { expires_at: new Date(Date.now() + 900_000).toISOString(), sign_in_id: 's-1', provider: 'claude', url: 'https://claude.example/oauth', needs_code: true }
 
-test('every account action, and the token, goes to the open device and never to this gateway', async () => {
+test('every account action, and the token, goes to the open device and never to this Labby', async () => {
   let listed: unknown[] = []
   const answers: Record<string, () => unknown> = {
     'devices.list': () => ({ devices: [ready, old] }),

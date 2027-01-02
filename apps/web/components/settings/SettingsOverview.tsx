@@ -89,13 +89,13 @@ export function SettingsOverviewCards({
           }
         />
         <SettingsRow
-          label="Gateway endpoint"
-          description="Public MCP endpoint downstream clients connect to."
-          control={<SettingsValue>{snapshot.gatewayEndpoint ?? 'Not configured'}</SettingsValue>}
+          label="Labby's address"
+          description="The address your apps connect to."
+          control={<SettingsValue>{snapshot.gatewayEndpoint ?? 'Not set up'}</SettingsValue>}
         />
         <SettingsRow
           label="Code Mode"
-          description="Expose the catalog as a single code-execution tool instead of individual tool schemas."
+          description="Give agents one tool that finds and runs the others, instead of a long list."
           control={
             snapshot.codeModeEnabled === undefined
               ? <SettingsValue>Not reported</SettingsValue>
@@ -103,8 +103,8 @@ export function SettingsOverviewCards({
           }
         />
         <SettingsRow
-          label="Config path"
-          description="Gateway configuration file on disk."
+          label="Settings file"
+          description="The file that holds Labby’s settings."
           control={<SettingsValue>{snapshot.configPath ?? 'Not reported'}</SettingsValue>}
         />
       </SettingsCard>
@@ -131,7 +131,7 @@ export function useSettingsOverviewSnapshot(): SettingsOverviewSnapshot {
         configPath: core.status === 'fulfilled' ? core.value.config_path || undefined : undefined,
         errors: [
           describeFailure('Features', features),
-          describeFailure('Surfaces', surfaces),
+          describeFailure('Ways to connect', surfaces),
           describeFailure('Core', core),
         ].filter((entry): entry is string => Boolean(entry)),
       })

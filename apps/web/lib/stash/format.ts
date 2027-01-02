@@ -12,12 +12,12 @@ export function bytes(value: number): string {
 
 /** What a failed File Stash request says to the person, and what they can do. */
 export function errorCopy(error: unknown): { title: string; detail: string } {
-  if (!(error instanceof StashError)) return { title: 'Stash is offline', detail: 'The service did not respond. Check the Labby connection and retry.' }
-  if (error.kind === STASH_WORKSPACE_UNSUPPORTED) return { title: 'Stash is not available in this workspace', detail: error.message }
-  if (error.kind === 'quota_exceeded' || error.status === 413) return { title: 'Storage quota reached', detail: 'Remove files or ask an administrator to increase your File Stash quota.' }
-  if (error.kind === 'busy' || error.status === 429) return { title: 'Stash is busy', detail: 'Another file operation is in progress. Wait a moment and retry.' }
-  if (error.kind === 'conflict' || error.status === 409) return { title: 'That name is already used', detail: 'Rename the existing file or choose a different filename.' }
-  return { title: 'File operation failed', detail: error.message }
+  if (!(error instanceof StashError)) return { title: 'Stash is offline', detail: 'Labby did not answer. Check that it is running and try again.' }
+  if (error.kind === STASH_WORKSPACE_UNSUPPORTED) return { title: 'There is no Stash here', detail: error.message }
+  if (error.kind === 'quota_exceeded' || error.status === 413) return { title: 'Your Stash is full', detail: 'Remove some files, or ask an admin for more room.' }
+  if (error.kind === 'busy' || error.status === 429) return { title: 'Stash is busy', detail: 'It is still working on another file. Wait a moment and try again.' }
+  if (error.kind === 'conflict' || error.status === 409) return { title: 'That name is already used', detail: 'Rename the other file or pick another name.' }
+  return { title: 'That did not work', detail: error.message }
 }
 
 /** How long ago a Unix time in seconds was. */

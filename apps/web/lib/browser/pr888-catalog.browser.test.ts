@@ -105,7 +105,7 @@ test('malformed lazy catalog fails closed and reload accepts repaired data', { c
   await page.getByRole('button', { name: 'Search and filter', exact: true }).click()
   const palette = page.getByRole('dialog')
   await palette.getByRole('combobox', { name: 'Search command palette' }).fill('> fixture')
-  await palette.getByText('Failed to load actions — check server connection', { exact: true }).waitFor()
+  await palette.getByText('The actions could not be loaded. Check the connection to Labby', { exact: true }).waitFor()
   assert.equal(await palette.getByRole('option').filter({ hasText: 'fixture' }).count(), 0)
   assert.equal(executions, 0)
   repaired = true

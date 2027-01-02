@@ -38,7 +38,7 @@ test('settings overview follows the Gateway, Console, Diagnostics order', async 
   try {
     const text = view.container.textContent ?? ''
     // The prototype's Overview rows, in order.
-    const order = ['Readiness', 'Gateway endpoint', 'Code Mode', 'Config path'].map((label) => text.indexOf(label))
+    const order = ['Readiness', "Labby's address", 'Code Mode', 'Settings file'].map((label) => text.indexOf(label))
     assert.deepEqual([...order].sort((a, b) => a - b), order)
     assert.ok(order.every((index) => index >= 0))
     assert.match(text, /OK/)
@@ -64,7 +64,7 @@ test('settings overview reports unread sections instead of asserting defaults', 
     const text = view.container.textContent ?? ''
     assert.ok(view.container.querySelector('[role="switch"]') === null)
     assert.match(text, /Not reported/)
-    assert.match(text, /Not configured/)
+    assert.match(text, /Not set up/)
     assert.match(view.container.querySelector('[role="alert"]')?.textContent ?? '', /Features: HTTP 401/)
   } finally {
     await view.unmount()

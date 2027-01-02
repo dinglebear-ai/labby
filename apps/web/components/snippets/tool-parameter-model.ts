@@ -56,12 +56,12 @@ function valueError(schema: ParameterSchema, value: unknown): string | undefined
 /** Validate supported top-level constraints; backend remains authoritative. */
 export function mappedParameterError(schema: ParameterSchema, mapping: Record<string, unknown>, inputs: Record<string, unknown>, declaredInputs:Record<string,SnippetInputSpec> = {}): string | undefined {
   for (const required of schema.required ?? []) {
-    if (!Object.prototype.hasOwnProperty.call(mapping, required)) return `Required parameter "${required}" is missing.`
+    if (!Object.prototype.hasOwnProperty.call(mapping, required)) return `"${required}" is needed.`
   }
   for (const [name, value] of Object.entries(mapping)) {
     const property = schema.properties && Object.prototype.hasOwnProperty.call(schema.properties, name) ? schema.properties[name] : undefined
     if (!property) {
-      if (schema.additionalProperties === false) return `Unknown parameter "${name}".`
+      if (schema.additionalProperties === false) return `The tool has no input "${name}".`
       continue
     }
     if (typeof value === 'string' && value.startsWith('$steps.')) continue
@@ -72,7 +72,7 @@ export function mappedParameterError(schema: ParameterSchema, mapping: Record<st
       try{resolved=ownPath(inputs,path)}catch{return `Unknown snippet input "${value.slice(7)}".`}
     }
     const error = valueError(property, resolved)
-    if (error) return `Parameter "${name}" ${error}.`
+    if (error) return `Input "${name}" ${error}.`
   }
   return undefined
 }

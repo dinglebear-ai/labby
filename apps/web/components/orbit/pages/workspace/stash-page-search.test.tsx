@@ -204,11 +204,11 @@ test('the manage dialog says there are no grants only after reading them', async
     await view.unmount()
     return text
   }
-  assert.match(await open(async () => Response.json({ grants: [], next_cursor: null })), /No active grants/)
+  assert.match(await open(async () => Response.json({ grants: [], next_cursor: null })), /Not shared with anyone/)
   const failed = await open(async () => Response.json({ message: 'grants are failing' }, { status: 500 }))
-  assert.match(failed, /Grants could not be read/)
-  assert.doesNotMatch(failed, /No active grants/)
-  assert.doesNotMatch(await open(() => new Promise(() => {})), /No active grants/)
+  assert.match(failed, /could not check who has access/)
+  assert.doesNotMatch(failed, /Not shared with anyone/)
+  assert.doesNotMatch(await open(() => new Promise(() => {})), /Not shared with anyone/)
 })
 
 test('long manage-file details have a keyboard-reachable bounded scroll region', async () => {
@@ -232,7 +232,7 @@ test('long manage-file details have a keyboard-reachable bounded scroll region',
     assert.equal(body.tabIndex, 0)
     assert.match(body.className, /min-h-0/)
     assert.match(body.className, /overflow-y-auto/)
-    assert.match(body.textContent ?? '', /reader-0.*reader-79.*Load more grants/)
+    assert.match(body.textContent ?? '', /reader-0.*reader-79.*Show more/)
     assert.ok(!body.querySelector('[data-slot="dialog-close"]'))
   } finally { await view.unmount(); globalThis.fetch = previousFetch }
 })

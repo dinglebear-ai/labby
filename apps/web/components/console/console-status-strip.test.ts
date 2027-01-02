@@ -91,7 +91,7 @@ test('console status omits the session count when client inventory is unavailabl
   })
 })
 
-test('the up metric is healthy only when every enabled upstream is connected', () => {
+test('the up metric is connected only when every enabled upstream is connected', () => {
   assert.equal(upstreamMetricColor({ connected: 3, total: 3 }), 'var(--aurora-success)')
   assert.equal(upstreamMetricColor({ connected: 2, total: 3 }), 'var(--aurora-warn)')
   assert.equal(upstreamMetricColor({ connected: 0, total: 0 }), 'var(--aurora-text-muted)')

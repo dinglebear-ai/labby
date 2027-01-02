@@ -13,7 +13,7 @@ pub enum SkillCommand {
     #[cfg(feature = "skills")]
     #[command(flatten)]
     Local(super::skills::SkillsCommand),
-    /// Manage daemon-backed upstream skill trust and exposure.
+    /// Choose which servers' skills to trust and share.
     #[cfg(feature = "gateway")]
     Source(SourceArgs),
 }
@@ -28,13 +28,13 @@ pub struct SourceArgs {
 #[cfg(feature = "gateway")]
 #[derive(Debug, Subcommand)]
 pub enum SourceCommand {
-    /// Report upstream skill support, trust, validation, and exposure.
+    /// Show which servers have skills, and which are trusted, checked and shared.
     List(super::gateway::GatewaySkillsListArgs),
-    /// Trust an upstream's skill instructions and allow enumeration.
+    /// Trust the skills of a server.
     Trust(super::gateway::GatewaySkillsTrustArgs),
-    /// Stop trusting an upstream's skill instructions.
+    /// Stop trusting the skills of a server.
     Untrust(super::gateway::GatewaySkillsUpstreamArgs),
-    /// Manage a trusted upstream's skill exposure allowlist.
+    /// Choose which skills of a trusted server to share.
     Exposure {
         #[command(subcommand)]
         command: ExposureCommand,
@@ -44,9 +44,9 @@ pub enum SourceCommand {
 #[cfg(feature = "gateway")]
 #[derive(Debug, Subcommand)]
 pub enum ExposureCommand {
-    /// Replace the skill-name allowlist with explicit patterns.
+    /// Replace the list of shared skills.
     Set(super::gateway::GatewaySkillsExposeArgs),
-    /// Clear the allowlist, exposing all validated skills from the trusted upstream.
+    /// Drop the list, so that every checked skill of this server is shared.
     Clear(super::gateway::GatewaySkillsUpstreamArgs),
 }
 

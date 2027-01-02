@@ -14,16 +14,17 @@ function stdio(status: Partial<Gateway['status']>, enabled = true): Gateway {
 }
 
 test('process state prefers stale over health and maps disabled to stopped', () => {
-  assert.deepEqual(processState(stdio({ likely_stale_count: 2 })), { label: 'Stale', tone: 'warn' })
-  assert.equal(processState(stdio({}, false)).label, 'Stopped')
+  const leftover = processState(stdio({ likely_stale_count: 2 }))
+  assert.deepEqual([leftover.label, leftover.tone], ['Needs attention', 'warn'])
+  assert.equal(processState(stdio({}, false)).label, 'Off')
 })
 
 test('Host follows the prototype head, gauges and process columns with real data sources', () => {
-  assert.match(source, /eyebrow="Observe"\s+title="Host"\s+sub="The gateway machine and every stdio process it supervises\. Clean up stale ones\."/)
-  assert.match(source, />Diagnostics snapshot<\/OrbitButton>/)
-  assert.match(source, />Clean up stale<\/OrbitButton>/)
+  assert.match(source, /eyebrow="Observe"\s+title="This machine"\s+sub="The machine that runs Labby and every server process on it. Clean up leftovers here."/)
+  assert.match(source, />Troubleshooting details<\/OrbitButton>/)
+  assert.match(source, />Clean up leftovers<\/OrbitButton>/)
   for (const label of ['CPU', 'Memory', 'Disk', 'Processes']) assert.match(source, new RegExp(`label: '${label}'`))
-  for (const label of ['Process', 'PID', 'Uptime', 'Stale', 'State']) assert.match(source, new RegExp(`label: '${label}'`))
+  for (const label of ['Process', 'Number', 'Running for', 'Leftovers', 'State']) assert.match(source, new RegExp(`label: '${label}'`))
   assert.match(source, /useOverviewRuntime\(\)/)
   // Cleanup kills processes: it is confirmed first and only offered for servers reporting stale processes.
   assert.match(source, /<AlertDialog open=\{confirmCleanup\}/)

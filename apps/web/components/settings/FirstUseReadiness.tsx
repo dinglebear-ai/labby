@@ -11,9 +11,9 @@ import { Progress } from '@/components/ui/progress'
 import { SettingsCard } from './SettingsChrome'
 
 export const FIRST_USE_TASKS: Record<ReadinessCheckName, { label: string; description: string; href: string }> = {
-  gateway_authenticated: { label: 'Labby is running and authenticated', description: 'This server accepted your current identity and found your active Labby account.', href: '/settings/doctor/' },
-  selected_clients: { label: 'Connect your selected applications', description: 'Register Labby with the applications on your computer, finish their login, and verify their connection. Browser settings cannot configure applications on another computer.', href: '/settings/surfaces/' },
-  mcp_tool_call: { label: 'Add an MCP server and use a tool', description: 'Add a server, then open it and use Verify a tool call on its Catalog tab. It works with servers on an HTTPS address that need no OAuth sign-in.', href: '/gateways/' },
+  gateway_authenticated: { label: 'Labby is running and you are signed in', description: 'You are signed in, and your Labby account works.', href: '/settings/doctor/' },
+  selected_clients: { label: 'Connect your selected applications', description: "Add Labby to the apps on your computer, sign in there and check that it works. This page can't change apps on another computer.", href: '/settings/surfaces/' },
+  mcp_tool_call: { label: 'Add an MCP server and use a tool', description: 'Add a server, then open it and use Try a tool on its Catalog tab. It works with servers on an https:// address that need no sign-in.', href: '/gateways/' },
 }
 
 export function FirstUseReadiness(): React.ReactElement {
@@ -68,13 +68,13 @@ export function FirstUseReadiness(): React.ReactElement {
     const status = state.checks.find((item) => item.check === name)?.status
     return status !== 'verified' && status !== 'deferred'
   })
-  return <SettingsCard title={state?.ready ? 'Your first-use checks passed' : 'Complete your first setup'} description="Follow these steps to get from installation to a working MCP tool. Verified results are saved so you can return later.">
+  return <SettingsCard title={state?.ready ? 'Your first-use checks passed' : 'Complete your first setup'} description="Follow these steps to get from installation to a working MCP tool. Labby remembers what worked, so you can come back later.">
     <div className="space-y-4 px-4 py-4 sm:px-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-sm text-aurora-text-muted" role="status">{loading ? 'Reading your saved checks…' : state ? `${completed} ${completed === 1 ? 'check' : 'checks'} verified of ${READINESS_CHECKS.length}${state.checks.some((item) => item.status === 'deferred') ? '; external applications deferred' : ''}` : session.status === 'authenticated' ? 'Your checks could not be verified.' : 'Sign in to read your setup progress.'}</p>
         <Button data-visible-label className="self-start sm:self-auto" size="sm" variant="outline" disabled={loading || saving || session.status !== 'authenticated'} onClick={() => setRefresh((value) => value + 1)}><RefreshCw className="size-3.5" aria-hidden="true" />Refresh checks</Button>
       </div>
-      <Progress value={completed / READINESS_CHECKS.length * 100} aria-label="Verified setup checks" aria-valuetext={`${completed} of ${READINESS_CHECKS.length} checks verified`} className="h-1.5" />
+      <Progress value={completed / READINESS_CHECKS.length * 100} aria-label="Setup steps that work" aria-valuetext={`${completed} of ${READINESS_CHECKS.length} steps work`} className="h-1.5" />
       {nextCheck && !loading && <Link href={FIRST_USE_TASKS[nextCheck].href} className="flex items-center justify-between gap-3 rounded-lg bg-aurora-control-surface px-4 py-3 text-sm text-aurora-text-primary hover:bg-aurora-hover-bg focus-visible:outline-2 focus-visible:outline-aurora-accent-primary"><span><span className="mb-1 block text-xs text-aurora-text-muted">Next step</span><span className="font-medium">{FIRST_USE_TASKS[nextCheck].label}</span></span><ArrowRight className="size-4 shrink-0 text-aurora-accent-strong" aria-hidden="true" /></Link>}
       {error && <p className="text-sm text-aurora-error" role="alert">{error}</p>}
     </div>
@@ -101,6 +101,6 @@ export function FirstUseReadiness(): React.ReactElement {
         </li>
       })}
     </ol>
-    <p className="border-t border-aurora-border-default/50 px-4 py-4 text-xs leading-relaxed text-aurora-text-muted sm:px-5">Configuration changes and expired evidence require another check. Refresh reads saved results and checks your sign-in; it does not invoke a tool.</p>
+    <p className="border-t border-aurora-border-default/50 px-4 py-4 text-xs leading-relaxed text-aurora-text-muted sm:px-5">Check again after you change settings or when a result is old. Refresh only reads saved results and checks your sign-in. It does not run a tool.</p>
   </SettingsCard>
 }

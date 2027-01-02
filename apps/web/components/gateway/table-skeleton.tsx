@@ -31,7 +31,7 @@ export function GatewayTableSkeleton({ rows = 5, presentation = 'table' }: Table
         <TableHeader>
           <TableRow className="border-b border-aurora-border-strong bg-[var(--gw0-0_48)] hover:bg-[var(--gw0-0_48)]">
             <TableHead className="w-[200px] text-aurora-text-muted">Name</TableHead>
-            <TableHead className="w-[100px] text-aurora-text-muted">Transport</TableHead>
+            <TableHead className="w-[100px] text-aurora-text-muted">Connection type</TableHead>
             <TableHead className="w-[100px] text-aurora-text-muted">Status</TableHead>
             <TableHead className="w-[140px] text-aurora-text-muted">Tools</TableHead>
             <TableHead className="w-[100px] text-aurora-text-muted">Warnings</TableHead>
