@@ -71,13 +71,13 @@ export function createDashboardMetricsSampler() {
         }
       }
       if (generation !== requestGeneration || getBrowserSessionEpoch() !== next.epoch || getBrowserSessionContextIdentity() !== next.identity || options?.signal?.aborted) {
-        throw new DOMException('Metrics authority or request changed', 'AbortError')
+        throw new DOMException('You signed in as someone else', 'AbortError')
       }
       return { logs: observation, error }
     }
     const result = await fetchDashboardMetrics(window, options, observe())
     if (generation !== requestGeneration || getBrowserSessionEpoch() !== next.epoch || getBrowserSessionContextIdentity() !== next.identity || options?.signal?.aborted) {
-      throw new DOMException('Metrics authority or request changed', 'AbortError')
+      throw new DOMException('You signed in as someone else', 'AbortError')
     }
     return result
   }

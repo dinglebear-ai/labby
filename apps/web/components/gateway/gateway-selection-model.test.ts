@@ -28,7 +28,7 @@ test('failures remain per-target and session changes prevent subsequent sends', 
   } }, () => valid)
   assert.deepEqual(sent, ['a', 'b'])
   assert.deepEqual(reports.map(report => report.outcome), ['failed', 'failed', 'failed'])
-  assert.match(reports[2].detail!, /Session changed/)
+  assert.match(reports[2].detail!, /signed in as someone else/)
 })
 test('renamed targets never dispatch', async () => {
   const targets = [make('a')]

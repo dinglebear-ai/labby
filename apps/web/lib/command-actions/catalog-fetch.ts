@@ -22,7 +22,7 @@ export async function fetchCatalog(signal?: AbortSignal): Promise<CatalogRespons
     const message =
       errorBody != null && typeof errorBody === 'object' && 'message' in errorBody
         ? String((errorBody as Record<string, unknown>).message)
-        : `catalog fetch failed: ${response.status}`
+        : `the list could not be loaded: ${response.status}`
     throw Object.assign(new Error(message), {
       kind: 'catalog_fetch_error',
       status: response.status,
@@ -42,7 +42,7 @@ export async function fetchCatalog(signal?: AbortSignal): Promise<CatalogRespons
   const result = CatalogResponseSchema.safeParse(raw)
   if (!result.success) {
     throw Object.assign(
-      new Error(`catalog response failed validation: ${result.error.message}`),
+      new Error(`the list could not be read: ${result.error.message}`),
       { kind: 'decode_error', zodError: result.error },
     )
   }

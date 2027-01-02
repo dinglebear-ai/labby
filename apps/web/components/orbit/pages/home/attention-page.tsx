@@ -41,7 +41,7 @@ export function gatewayAttentionItem({ gateway, operational }: GatewayAttention)
     title: `${gateway.name} ${offline ? 'is offline' : 'needs attention'}`,
     detail: operational.reason,
     space: 'Gateway',
-    severity: offline ? { label: 'Offline', tone: 'error', chip: 'offline' } : { label: 'Degraded', tone: 'warn', chip: 'degraded' },
+    severity: offline ? { label: 'Offline', tone: 'error', chip: 'offline' } : { label: 'Needs attention', tone: 'warn', chip: 'degraded' },
     href: `/gateway?id=${encodeURIComponent(gateway.id)}`,
     kind: 'server',
   }
@@ -49,13 +49,13 @@ export function gatewayAttentionItem({ gateway, operational }: GatewayAttention)
 
 export function capabilityAttentionItem(finding: DoctorFinding, index: number): AttentionItem {
   const failed = finding.severity === 'fail' || finding.severity === 'error'
-  const name = finding.check ?? finding.service ?? finding.category ?? 'Capability'
+  const name = finding.check ?? finding.service ?? finding.category ?? 'A feature'
   return {
     id: `capability:${name}:${index}`,
     title: `${name} is ${failed ? 'failing' : 'degraded'}`,
     detail: finding.hint ? `${finding.message} ${finding.hint}` : finding.message,
     space: 'Settings',
-    severity: failed ? { label: 'Failed', tone: 'error', chip: 'degraded' } : { label: 'Degraded', tone: 'warn', chip: 'degraded' },
+    severity: failed ? { label: 'Failed', tone: 'error', chip: 'degraded' } : { label: 'Needs attention', tone: 'warn', chip: 'degraded' },
     href: '/settings/doctor/',
     kind: 'capability',
   }
@@ -135,7 +135,7 @@ export function AttentionPage(): React.ReactElement {
   const count = (id: Chip) => chipRead[id] === 'ready' ? items.filter((item) => id === 'all' || item.severity.chip === id).length : undefined
   const unreadSources = [
     ...(runtimeRead === 'failed' ? [`Server processes: ${runtimeError instanceof Error ? runtimeError.message : 'unavailable'}`] : []),
-    ...(reads.capabilities.message ? [`Capability health: ${reads.capabilities.message}`] : []),
+    ...(reads.capabilities.message ? [`Servers and features: ${reads.capabilities.message}`] : []),
     ...(admin && reads.notifications.message ? [`Notifications: ${reads.notifications.message}`] : []),
   ]
 
@@ -150,9 +150,9 @@ export function AttentionPage(): React.ReactElement {
     <>
       <AppHeader breadcrumbs={[{ label: 'Needs attention' }]} />
       <div className="orbit-page" data-attention-page>
-        <OrbitPageHead eyebrow="Home" title="Needs attention" sub="Everything degraded, failing or waiting on you, across every space." />
-        {serversRead === 'failed' ? <OrbitBanner title="The server list is unavailable.">Server incidents cannot be listed until it loads.</OrbitBanner>
-          : gatewaysError ? <OrbitBanner title="The server list could not be refreshed.">Server incidents are from the last time it was read.</OrbitBanner> : null}
+        <OrbitPageHead eyebrow="Home" title="Needs attention" sub="Everything that needs attention, is failing or is waiting for you." />
+        {serversRead === 'failed' ? <OrbitBanner title="The server list is unavailable.">Problems with servers show up when it has loaded.</OrbitBanner>
+          : gatewaysError ? <OrbitBanner title="The server list could not be refreshed.">Problems with servers are from the last time it was read.</OrbitBanner> : null}
         {unreadSources.map((message) => <OrbitBanner key={message} title="Some sources could not be read.">{message}</OrbitBanner>)}
         <OrbitToolbar
           search={search}
@@ -161,7 +161,7 @@ export function AttentionPage(): React.ReactElement {
           chips={[
             { id: 'all', label: 'All', count: count('all') },
             { id: 'offline', label: 'Offline', count: count('offline') },
-            { id: 'degraded', label: 'Degraded', count: count('degraded') },
+            { id: 'degraded', label: 'Needs attention', count: count('degraded') },
             { id: 'review', label: 'Review', count: count('review') },
           ]}
           active={chip}

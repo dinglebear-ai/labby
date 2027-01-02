@@ -114,8 +114,8 @@ async function mountPage(actions: string[], menu?: string) {
 
 // Rounded widths of each page's labelled buttons in the 13px control face.
 const PAGES = [
-  { name: 'Skill sources', actions: ['Repositories, All skills', 'Sync all', 'Add repository'], widths: [218, 94, 144] },
-  { name: 'Servers', actions: ['Scan configs', 'Reload all', 'Add server'], widths: [130, 119, 121] },
+  { name: 'Skill sources', actions: ['Repositories, All skills', 'Update all', 'Add repository'], widths: [218, 94, 144] },
+  { name: 'Servers', actions: ['Look for servers', 'Reload all', 'Add server'], widths: [130, 119, 121] },
   { name: 'Home', actions: ['Refresh', '1h, 24h, 7d, 30d', 'Needs attention', 'Manage servers'], widths: [150, 201, 170, 155] },
   { name: 'Server', actions: ['Test', 'Reload', 'Edit', 'Remove'], widths: [82, 82, 83, 101], menu: 'More server actions' },
 ]
@@ -137,7 +137,7 @@ for (const { name, actions, widths, menu } of PAGES) {
 }
 
 test('page actions keep one line, at their own width, where they fit', async () => {
-  await mountPage(['Scan configs', 'Reload all', 'Add server'])
+  await mountPage(['Look for servers', 'Reload all', 'Add server'])
   setWidth(1280)
   const row = style('.orbit-page-head > .orbit-page-actions')
   const widths = [130, 119, 121]

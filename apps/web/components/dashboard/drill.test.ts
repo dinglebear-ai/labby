@@ -39,7 +39,7 @@ test('subject and legacy drills retain the actor filter only', () => {
   assert.deepEqual(actorDrillTarget({
     id: 'subject-row',
     filter_id: 'sub:verified',
-    label: 'Subject verified',
+    label: 'Person verified',
     kind: 'subject',
   }).filter, { actor: 'sub:verified' })
   assert.deepEqual(actorDrillTarget({

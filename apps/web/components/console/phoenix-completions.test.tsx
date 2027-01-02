@@ -181,7 +181,7 @@ test('the menu follows the keys while the host is slow, and a late answer change
 
 test('a message is sent as typed when the host fails, has not answered, or there is no chat to ask about', async () => {
   for (const [answer, open] of [
-    [async () => { throw new Error('The agent host connection closed') }, true],
+    [async () => { throw new Error('The agent service connection closed') }, true],
     [() => new Promise<PhoenixCompletion[]>(() => undefined), true],
     [async () => complete(['ship'], '/', 1), false],
   ] as const) {

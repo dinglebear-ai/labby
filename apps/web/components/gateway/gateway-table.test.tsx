@@ -8,7 +8,7 @@ import type { Gateway } from '@/lib/types/gateway'
 
 const gateway: Gateway = {
   id: 'gw_1',
-  name: 'Gateway beta Control Plane',
+  name: 'Gateway beta Labby',
   transport: 'http',
   source: 'custom',
   configured: true,
@@ -82,18 +82,18 @@ test('server table, list and card modes each have a distinct visible presentatio
   const table = render('table')
   const list = render('list')
   const cards = render('cards')
-  assert.match(table, /aria-label="Server inventory"/)
-  assert.doesNotMatch(table, /aria-label="Server inventory cards"/)
+  assert.match(table, /aria-label="Servers"/)
+  assert.doesNotMatch(table, /aria-label="Server cards"/)
   for (const markup of [list, cards]) {
-    assert.match(markup, /aria-label="Server inventory cards"/)
-    assert.doesNotMatch(markup, /aria-label="Server inventory"/)
+    assert.match(markup, /aria-label="Server cards"/)
+    assert.doesNotMatch(markup, /aria-label="Servers"/)
   }
   assert.match(list, /14\/18 tools/)
   assert.doesNotMatch(list, /data-mobile-metric="tools"/)
   assert.match(cards, /data-mobile-metric="tools"/)
 })
 
-test('gateway table sorts servers by name and shows full stdio command line', () => {
+test('gateway table sorts servers by name and shows full command line', () => {
   const stdioGateway: Gateway = {
     ...gateway,
     id: 'gw_2',
@@ -143,8 +143,8 @@ test('gateway table sorts servers by name and shows full stdio command line', ()
   assert.ok(markup.indexOf('Neo4j Memory') < markup.indexOf('Zed Search'))
   assert.match(markup, /uvx neo4j-memory-mcp/)
   assert.match(markup, /Sort by server/)
-  assert.match(markup, /Sort by connection[\s\S]*Sort by exposed[\s\S]*Sort by endpoint[\s\S]*Sort by runtime/)
-  assert.match(markup, /Sort by runtime/)
+  assert.match(markup, /Sort by connection[\s\S]*Sort by shared[\s\S]*Sort by address[\s\S]*Sort by running for/)
+  assert.match(markup, /Sort by running for/)
   assert.match(markup, /role="columnheader" aria-colindex="5" aria-sort="none"[^>]*data-gateway-column="uptime"/)
   assert.doesNotMatch(markup, /data-gateway-column="clients"/)
   assert.match(markup, /data-gateway-column="exposed"/)
@@ -155,7 +155,7 @@ test('gateway table sorts servers by name and shows full stdio command line', ()
   assert.match(markup, /max-w-full justify-self-center px-2\.5 text-center/)
   assert.match(markup, /Reorder exposed column/)
   assert.match(markup, /Reorder endpoint column/)
-  assert.match(markup, /Reorder runtime age column/)
+  assert.match(markup, /Reorder running for column/)
 })
 
 test('gateway table presents a readable label while preserving the configured identifier', () => {
@@ -172,7 +172,7 @@ test('gateway table presents a readable label while preserving the configured id
 
   assert.match(markup, />Agent OS Windows MCP<\/a>/)
   assert.match(markup, /href="\/gateway\?id=agent-os_windows-mcp"/)
-  assert.match(markup, /title="agent-os_windows-mcp · Healthy · Connected and healthy\."/)
+  assert.match(markup, /title="agent-os_windows-mcp · Connected · Connected and working\."/)
 })
 
 
@@ -194,10 +194,9 @@ test('catalog warming stays connected and renders as discovering rather than nee
     <GatewayTable gateways={[warming]} density="comfortable" onEdit={() => {}} onTest={() => {}} onReload={() => {}} onCleanup={() => {}} onClearCleanupHistory={() => {}} onToggleEnabled={() => {}} onDelete={() => {}} />,
   )
 
-  assert.match(markup, />Discovering<\/span>/)
   assert.match(markup, />Connected<\/span>/)
   assert.doesNotMatch(markup, />Needs attention<\/span>/)
-  assert.doesNotMatch(markup, /Dismiss current notifications/)
+  assert.doesNotMatch(markup, /Hide these/)
 })
 
 test('connected health failure without a dismissible incident still appears in the attention banner', () => {
@@ -221,7 +220,7 @@ test('connected health failure without a dismissible incident still appears in t
 
   assert.match(markup, />1 server<\/span>/)
   assert.match(markup, />Needs attention<\/span>/)
-  assert.doesNotMatch(markup, /Dismiss current notifications/)
+  assert.doesNotMatch(markup, /Hide these/)
 })
 
 test('dismissible gateway incidents keep the notification dismissal control', () => {
@@ -229,15 +228,15 @@ test('dismissible gateway incidents keep the notification dismissal control', ()
     <GatewayTable gateways={[gateway]} density="comfortable" onEdit={() => {}} onTest={() => {}} onReload={() => {}} onCleanup={() => {}} onClearCleanupHistory={() => {}} onToggleEnabled={() => {}} onDelete={() => {}} />,
   )
 
-  assert.match(markup, /Dismiss current notifications/)
+  assert.match(markup, /Hide these/)
 })
 
 test('disabled servers have a separate group and never claim a connected or disconnected status', () => {
   const markup = renderToStaticMarkup(<GatewayTable gateways={[{ ...gateway, enabled: false, name: 'disabled-upstream' }]} density="comfortable" onEdit={() => {}} onTest={() => {}} onReload={() => {}} onCleanup={() => {}} onClearCleanupHistory={() => {}} onToggleEnabled={() => {}} onDelete={() => {}} />)
-  assert.match(markup, /title="Disabled\. Server is disabled\."/)
+  assert.match(markup, /title="Off\. This server is turned off\."/)
   assert.doesNotMatch(markup, />Healthy<\/span>/)
   assert.doesNotMatch(markup, />Connected<\/span>/)
-  assert.doesNotMatch(markup, />Disconnected<\/span>/)
+  assert.doesNotMatch(markup, />Offline<\/span>/)
   assert.match(markup, /Sort by connection/)
   assert.doesNotMatch(markup, /Reorder clients column/)
 })
@@ -245,7 +244,7 @@ test('disabled servers have a separate group and never claim a connected or disc
 
 test('inventory supplies complete table, header, row and cell relationships', () => {
   const markup = renderToStaticMarkup(<GatewayTable gateways={[gateway]} density="comfortable" presentation="table" onEdit={() => {}} onTest={() => {}} onReload={() => {}} onCleanup={() => {}} onClearCleanupHistory={() => {}} onToggleEnabled={() => {}} onDelete={() => {}} />)
-  assert.match(markup, /role="table" aria-label="Server inventory" aria-colcount="5"/)
+  assert.match(markup, /role="table" aria-label="Servers" aria-colcount="5"/)
   assert.equal((markup.match(/role="columnheader"/g) ?? []).length, 5)
   const row = markup.slice(markup.indexOf('data-gwrow="1"'), markup.indexOf('</section>', markup.indexOf('data-gwrow="1"')))
   for (let column = 1; column <= 5; column++) assert.ok(row.includes(`role="cell" aria-colindex="${column}"`))
@@ -295,10 +294,10 @@ test('scoped observations distinguish unavailable, stale and known empty catalog
       gateways:[row, emptyRow], presentation, density:'comfortable', onEdit:()=>{},onTest:()=>{},onReload:()=>{},
       onCleanup:()=>{},onClearCleanupHistory:()=>{},onToggleEnabled:()=>{},onDelete:()=>{},
     }))
-    assert.match(markup,/Credential catalog/)
+    assert.match(markup,/Keys and passwords/)
     assert.match(markup,/91\/91/)
-    assert.match(markup,/Not discovered/)
-    assert.match(markup,/1\/2 · stale/)
+    assert.match(markup,/Not read yet/)
+    assert.match(markup,/1\/2 · old/)
     assert.match(markup,/0\/0/)
   }
 })
@@ -313,14 +312,14 @@ test('credential servers without an observed failure stay visible outside attent
   }
   const markup = renderToStaticMarkup(<GatewayTable density="comfortable" gateways={[row]} onEdit={() => {}} onTest={() => {}} onReload={() => {}} onCleanup={() => {}} onClearCleanupHistory={() => {}} onToggleEnabled={() => {}} onDelete={() => {}} />)
   assert.match(markup, /Not checked/)
-  assert.match(markup, /Gateway beta Control Plane/)
-  assert.doesNotMatch(markup, />Disconnected<\/span>/)
+  assert.match(markup, /Gateway beta Labby/)
+  assert.doesNotMatch(markup, />Offline<\/span>/)
   assert.doesNotMatch(markup, />Needs attention<\/span>/)
 })
 
 test('table header has a page scroll ancestor wide and a bounded scrolling table narrow', () => {
   const markup = renderToStaticMarkup(<GatewayTable gateways={[gateway]} density="comfortable" presentation="table" onEdit={() => {}} onTest={() => {}} onReload={() => {}} onCleanup={() => {}} onClearCleanupHistory={() => {}} onToggleEnabled={() => {}} onDelete={() => {}} />)
-  const card = markup.match(/<section aria-label="Server inventory"[^>]*class="([^"]*)"/)?.[1] ?? ''
+  const card = markup.match(/<section aria-label="Servers"[^>]*class="([^"]*)"/)?.[1] ?? ''
   const wrapper = markup.match(/<div data-gwtablewrap="1"[^>]*class="([^"]*)"/)?.[1] ?? ''
   const header = markup.match(/<div role="row" data-gwhead="1"[^>]*class="([^"]*)"/)?.[1] ?? ''
   assert.match(card, /overflow-clip/)

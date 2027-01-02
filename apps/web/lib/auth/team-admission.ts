@@ -18,10 +18,10 @@ export async function requestTeamAdmission(): Promise<TeamAdmissionAttempt> {
   try {
     const response = await fetch('/v1/catalog', { method: 'GET', credentials: 'include', cache: 'no-store' })
     if (!response.ok) {
-      admissionError = `Team admission probe returned HTTP ${response.status}.`
+      admissionError = `Joining the Team failed: Labby answered HTTP ${response.status}.`
     }
   } catch (error) {
-    admissionError = `Team admission probe could not reach Labby: ${error instanceof Error ? error.message : 'network request failed'}.`
+    admissionError = `Joining the Team failed, because Labby could not be reached: ${error instanceof Error ? error.message : 'network request failed'}.`
   }
   // Always reload. The admission middleware can update authority even when the
   // probe response itself is not useful to the browser.

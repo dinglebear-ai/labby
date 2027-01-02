@@ -93,7 +93,7 @@ interface GatewayFormDialogProps {
 
 type GatewayAuthSource = 'paste' | 'env'
 
-const NO_PUBLIC_HOST_HELP = 'No public HTTPS address is available here. Set LABBY_MCP_GATEWAY_URL or public_urls.mcp_gateway, or add the route on the Protected routes page.'
+const NO_PUBLIC_HOST_HELP = 'Labby has no public https:// address yet. Set LABBY_MCP_GATEWAY_URL or public_urls.mcp_gateway, or add the address on the Protected addresses page.'
 const PROTECTED_ROUTE_SCOPES = ['mcp:read', 'mcp:write']
 const gatewayInputClassName =
   'border-aurora-border-strong bg-aurora-page-bg/80 shadow-[var(--aurora-highlight-medium)] placeholder:text-aurora-text-muted hover:border-aurora-accent-primary/35 focus-visible:bg-aurora-control-surface'
@@ -520,7 +520,7 @@ export function GatewayFormDialog({
       }
       if (!probe.oauth_discovered) {
         authTab?.close()
-        setOauthState({ kind: 'error', message: 'This server does not advertise OAuth support' })
+        setOauthState({ kind: 'error', message: 'This server does not ask you to sign in' })
         return
       }
       setOauthProbed(probe)
@@ -537,7 +537,7 @@ export function GatewayFormDialog({
         setOauthState(
           auto
             ? { kind: 'blocked', upstream: probe.upstream, issuer: probe.issuer, scopes: probe.scopes }
-            : { kind: 'error', message: 'Authorization tab was closed. Please try again.' },
+            : { kind: 'error', message: 'The sign-in tab was closed. Try again.' },
         )
         return
       }
@@ -546,7 +546,7 @@ export function GatewayFormDialog({
     } catch (err: unknown) {
       authTab?.close()
       if (!isCurrent()) return
-      setOauthState({ kind: 'error', message: err instanceof Error ? err.message : 'OAuth connection failed' })
+      setOauthState({ kind: 'error', message: err instanceof Error ? err.message : 'The sign-in failed' })
     }
   }, [name, setOauthProbed, setOauthState, url])
 
@@ -720,15 +720,15 @@ export function GatewayFormDialog({
 
     if (transport === 'http') {
       if (!url.trim()) {
-        newErrors.url = 'URL is required'
+        newErrors.url = 'Enter an address'
       } else {
         try {
           new URL(url)
           if (isEditing && gateway?.transport === 'http' && url !== gateway.config.url && /(?:\[redacted\]|%5bredacted%5d)/i.test(url)) {
-            newErrors.url = 'Re-enter all redacted credentials before changing this URL.'
+            newErrors.url = 'Type the hidden keys and passwords again before you change this address.'
           }
         } catch {
-          newErrors.url = 'Invalid URL format'
+          newErrors.url = 'This is not a web address'
         }
       }
 
@@ -741,11 +741,11 @@ export function GatewayFormDialog({
           const changed = JSON.stringify(original) !== JSON.stringify(next)
           const hasMask = (values: string[]) => values.some(value => /\[redacted\]/i.test(value))
           if (changed && hasMask(original) && hasMask(next)) {
-            newErrors.command = 'Re-enter all redacted credentials before changing this command or its arguments.'
+            newErrors.command = 'Type the hidden keys and passwords again before you change this command.'
           }
         }
       } catch (error) {
-        newErrors.command = error instanceof Error ? error.message : 'Invalid command'
+        newErrors.command = error instanceof Error ? error.message : "This command can't be read"
       }
     }
 
@@ -755,7 +755,7 @@ export function GatewayFormDialog({
       } catch (error) {
         newErrors.protectedPublicPath = error instanceof Error
           ? error.message
-          : 'Invalid protected route path'
+          : 'The path of the address is not right'
       }
       if (!publicHost) {
         newErrors.protectedPublicPath = publicHostLoading ? 'Still reading the public address. Try again in a moment.' : NO_PUBLIC_HOST_HELP
@@ -764,14 +764,14 @@ export function GatewayFormDialog({
 
     if (transport === 'http' && authMode === 'oauth' && !protectedPublicPath.trim()) {
       if (oauthState.kind !== 'connected' && !oauthStatus?.authenticated) {
-        newErrors.oauth = 'Complete OAuth authorization before saving'
+        newErrors.oauth = 'Sign in to the server before you save'
       }
     }
 
     if (transport === 'http' && authMode === 'bearer') {
       if (authSource === 'env') {
         if (!bearerTokenEnv.trim()) {
-          newErrors.bearerTokenEnv = 'Environment variable name is required'
+          newErrors.bearerTokenEnv = 'Enter the name of the variable'
         } else {
           const bearerTokenEnvError = validateBearerTokenEnvName(bearerTokenEnv)
           if (bearerTokenEnvError) {
@@ -780,7 +780,7 @@ export function GatewayFormDialog({
         }
       } else {
         if (!bearerTokenValue.trim()) {
-          newErrors.bearerTokenValue = 'Bearer token is required'
+          newErrors.bearerTokenValue = 'An access token is needed'
         }
 
         if (bearerTokenEnv.trim()) {
@@ -879,7 +879,7 @@ export function GatewayFormDialog({
       && item.public_host === route.public_host && item.public_path === route.public_path)
     if (existingPathRoute && existingPathRoute.name !== route.name) {
       throw new GatewayApiError(
-        `Protected route ${route.public_path} is already assigned to ${existingPathRoute.upstream ?? existingPathRoute.name}. Choose a different path or edit that route first.`,
+        `Protected address ${route.public_path} is already assigned to ${existingPathRoute.upstream ?? existingPathRoute.name}. Choose a different path or change that address first.`,
         409,
       )
     }
@@ -887,7 +887,7 @@ export function GatewayFormDialog({
     // route may be replaced from here.
     if (!existingProtectedRoute && protectedRoutes.some((item) => item.name === route.name)) {
       throw new GatewayApiError(
-        `A protected route named ${route.name} already exists. Edit it on the Protected routes page.`,
+        `A protected address named ${route.name} already exists. Edit it on the Protected addresses page.`,
         409,
       )
     }
@@ -901,7 +901,7 @@ export function GatewayFormDialog({
   const handleTest = async () => {
     if (isSaving) return
     if (!gateway) {
-      toast.info('Save and enable the server first, then test from the detail page.')
+      toast.info('Save the server and turn it on first. Then test it on its own page.')
       return
     }
 
@@ -919,15 +919,15 @@ export function GatewayFormDialog({
       } else if (result.success) {
         toast.success(
           result.latency_ms !== undefined
-            ? `Connection successful: ${result.latency_ms}ms latency`
-            : 'Connection successful',
+            ? `It works: ${result.latency_ms}ms to answer`
+            : 'It works',
         )
       } else {
-        toast.error(`Connection failed: ${result.error || result.message}`)
+        toast.error(`It did not work: ${result.error || result.message}`)
       }
     } catch (error) {
       if (isAbortError(error)) return
-      toast.error(getErrorMessage(error, 'Failed to test connection'))
+      toast.error(getErrorMessage(error, 'The test could not run'))
     } finally {
       setIsTesting(false)
     }
@@ -969,7 +969,7 @@ export function GatewayFormDialog({
           if (controller.signal.aborted) return
           adapterVerificationToastRef.current = null
           if (result.success && result.severity !== 'warning') {
-            toast.success('Server added and connection verified', { id: notice })
+            toast.success('Server added, and it works', { id: notice })
           } else {
             toast.warning(result.detail || result.error || result.message, unverified)
           }
@@ -1009,8 +1009,8 @@ export function GatewayFormDialog({
             ? `Server saved and joined https://${publicHost}${normalizedProtectedPath}`
             : `Server saved and protected at https://${publicHost}${normalizedProtectedPath}`
           : isEditing
-            ? 'Server updated successfully'
-            : 'Server created successfully',
+            ? 'Server saved'
+            : 'Server added',
       )
       // Aborted means the page was left during the write: report it, close nothing.
       if (controller.signal.aborted) return
@@ -1029,7 +1029,7 @@ export function GatewayFormDialog({
         if (controller.signal.aborted) toast.error(error.message)
         return
       }
-      const message = getErrorMessage(error, isEditing ? 'Failed to update server' : 'Failed to create server')
+      const message = getErrorMessage(error, isEditing ? 'The server could not be saved' : 'The server could not be added')
       setSaveError(message)
       toast.error(message)
     } finally {
@@ -1208,13 +1208,13 @@ export function GatewayFormDialog({
     }
   })()
   const jsonHasText = jsonText.trim().length > 0
-  const jsonStatusLabel = jsonBlocked ? 'Unsynced' : !jsonHasText ? 'Empty' : jsonValid ? 'Synced' : 'Invalid'
+  const jsonStatusLabel = jsonBlocked ? 'Unsynced' : !jsonHasText ? 'Empty' : jsonValid ? 'Synced' : 'Not right'
   const jsonStatusClassName = !jsonHasText
     ? 'border-aurora-border-strong bg-aurora-control-surface text-aurora-text-muted'
     : jsonValid
       ? 'border-aurora-success/40 bg-aurora-success-surface text-aurora-success'
       : 'border-aurora-error/40 bg-aurora-error-surface text-aurora-error'
-  const jsonTransportLabel = transport === 'http' ? 'HTTP URL' : 'stdio command'
+  const jsonTransportLabel = transport === 'http' ? 'HTTP URL' : 'command'
 
   return (
     <>
@@ -1234,7 +1234,7 @@ export function GatewayFormDialog({
               <DialogDescription>
                 {isEditing
                   ? 'Edit server settings.'
-                  : 'Connect an upstream MCP server.'}
+                  : 'Connect an MCP server.'}
               </DialogDescription>
             </div>
             <div
@@ -1320,7 +1320,7 @@ export function GatewayFormDialog({
                 <span className="flex min-w-0 items-center gap-2">
                   <ChevronRight className="size-4 shrink-0 transition-transform group-open:rotate-90" />
                   <Route className="size-4 shrink-0 text-aurora-accent-primary" />
-                  <span>Protected route</span>
+                  <span>Protected address</span>
                 </span>
                 <span className={cn(
                   'max-w-[55%] truncate text-[12px] font-medium',
@@ -1366,7 +1366,7 @@ export function GatewayFormDialog({
                     <p className="text-sm text-destructive">{errors.protectedPublicPath}</p>
                   ) : (
                     <FieldDescription>
-                      {publicHost || publicHostLoading ? 'Optional. Lab OAuth protects this public MCP route.' : NO_PUBLIC_HOST_HELP}
+                      {publicHost || publicHostLoading ? 'Optional. People have to sign in to use this address.' : NO_PUBLIC_HOST_HELP}
                     </FieldDescription>
                   )}
                 </Field>
@@ -1388,7 +1388,7 @@ export function GatewayFormDialog({
                   ) : (
                     <ShieldOff className="size-4 shrink-0 text-aurora-text-muted" />
                   )}
-                  <span>Upstream auth</span>
+                  <span>Sign-in for this server</span>
                 </span>
                 <span className={cn(
                   'text-[12px] font-medium',
@@ -1400,10 +1400,10 @@ export function GatewayFormDialog({
                 )}>
                   {authMode === 'none'
                     ? oauthProbed?.oauth_discovered
-                      ? 'OAuth detected'
-                      : 'No auth'
+                      ? 'Asks you to sign in'
+                      : 'No sign-in'
                     : authMode === 'bearer'
-                      ? 'Bearer token'
+                      ? 'Access token'
                       : oauthState.kind === 'connected'
                         ? 'Connected'
                         : 'OAuth'}
@@ -1411,7 +1411,7 @@ export function GatewayFormDialog({
               </summary>
               <div className="mt-4 space-y-4">
                 <Field>
-                  <FieldLabel>Authentication</FieldLabel>
+                  <FieldLabel>Sign-in</FieldLabel>
 
                 <Select value={authMode} onValueChange={(value) => { authModeTouchedRef.current = true; setAuthMode(value as GatewayAuthMode) }}>
                   <SelectTrigger className={cn('w-full', gatewayInputClassName)}>
@@ -1420,7 +1420,7 @@ export function GatewayFormDialog({
                         {authMode === 'none' && <ShieldOff className="size-4 text-aurora-text-muted" />}
                         {authMode === 'bearer' && <KeyRound className="size-4 text-aurora-text-muted" />}
                         {authMode === 'oauth' && <ShieldCheck className="size-4 text-aurora-text-muted" />}
-                        {authMode === 'none' ? 'No auth' : authMode === 'bearer' ? 'Bearer token' : 'OAuth (MCP)'}
+                        {authMode === 'none' ? 'No sign-in' : authMode === 'bearer' ? 'Access token' : 'Sign in'}
                         {authMode === 'oauth' && oauthProbed?.oauth_discovered && (
                           <Badge
                             variant="secondary"
@@ -1436,19 +1436,19 @@ export function GatewayFormDialog({
                     <SelectItem value="none">
                       <span className="flex items-center gap-2">
                         <ShieldOff className="size-4 text-aurora-text-muted" />
-                        No auth
+                        No sign-in
                       </span>
                     </SelectItem>
                     <SelectItem value="bearer">
                       <span className="flex items-center gap-2">
                         <KeyRound className="size-4 text-aurora-text-muted" />
-                        Bearer token
+                        Access token
                       </span>
                     </SelectItem>
                     <SelectItem value="oauth">
                       <span className="flex items-center gap-2">
                         <ShieldCheck className="size-4 text-aurora-text-muted" />
-                        OAuth (MCP)
+                        Sign in
                       </span>
                     </SelectItem>
                   </SelectContent>
@@ -1462,7 +1462,7 @@ export function GatewayFormDialog({
                         <div className="flex items-center gap-2 text-sm text-aurora-success font-medium">
                           <ShieldCheck className="size-4" />
                           Connected
-                          <Badge variant="outline" className="border-aurora-success/40 text-aurora-success ml-1">Authorized</Badge>
+                          <Badge variant="outline" className="border-aurora-success/40 text-aurora-success ml-1">Signed in</Badge>
                         </div>
                         <Button
                           type="button"
@@ -1480,12 +1480,12 @@ export function GatewayFormDialog({
                       <>
                         <p className="text-sm text-aurora-text-muted">
                           {!url.trim()
-                            ? 'Enter a URL above, then connect.'
+                            ? 'Enter an address above, then connect.'
                             : oauthState.kind === 'authorizing'
-                              ? 'Complete authorization in the new tab.'
+                              ? 'Finish signing in in the new tab.'
                               : oauthState.kind === 'blocked'
-                                ? 'OAuth detected. Click to authorize; the browser blocked the automatic popup.'
-                                : 'Connect this server via OAuth. A popup will open for you to authorize.'}
+                                ? 'This server wants you to sign in. Click to do that: your browser blocked the window.'
+                                : 'This server wants you to sign in. A window opens for that.'}
                         </p>
                         {oauthState.kind === 'error' && (
                           <div className="flex items-start gap-2 text-sm text-destructive">
@@ -1531,7 +1531,7 @@ export function GatewayFormDialog({
                         <div className="space-y-1">
                           <span className="font-medium text-sm">Paste token</span>
                           <p className="text-sm text-aurora-text-muted">
-                            Paste the secret here and Labby will store it in <code>~/.labby/.env</code> for you.
+                            Paste the secret here. Labby keeps it in <code>~/.labby/.env</code> for you.
                           </p>
                         </div>
                       </label>
@@ -1546,9 +1546,9 @@ export function GatewayFormDialog({
                       >
                         <RadioGroupItem value="env" id="auth-source-env" />
                         <div className="space-y-1">
-                          <span className="font-medium text-sm">Use existing env var</span>
+                          <span className="font-medium text-sm">Use a variable you already have</span>
                           <p className="text-sm text-aurora-text-muted">
-                            Reference an existing environment variable instead of entering a secret here.
+                            Name an environment variable that holds the secret, so you don&apos;t type it here.
                           </p>
                         </div>
                       </label>
@@ -1557,7 +1557,7 @@ export function GatewayFormDialog({
                     {authSource === 'paste' ? (
                       <FieldGroup>
                         <Field>
-                          <FieldLabel htmlFor="bearer-token-value">Bearer token</FieldLabel>
+                          <FieldLabel htmlFor="bearer-token-value">Access token</FieldLabel>
                           <Input
                             id="bearer-token-value"
                             type="password"
@@ -1571,7 +1571,7 @@ export function GatewayFormDialog({
                             <p className="text-sm text-destructive">{errors.bearerTokenValue}</p>
                           ) : (
                             <FieldDescription>
-                              Paste the token only. Labby will add the <code>Bearer</code> prefix automatically if needed.
+                              Paste the token only. Labby will add the <code>Access token</code> prefix automatically if needed.
                             </FieldDescription>
                           )}
                         </Field>
@@ -1582,7 +1582,7 @@ export function GatewayFormDialog({
                           </summary>
                           <div className="mt-3">
                             <Field>
-                              <FieldLabel htmlFor="bearer-token-env-override">Env var name</FieldLabel>
+                              <FieldLabel htmlFor="bearer-token-env-override">Variable name</FieldLabel>
                               <Input
                                 id="bearer-token-env-override"
                                 value={bearerTokenEnv}
@@ -1594,7 +1594,7 @@ export function GatewayFormDialog({
                                 <p className="text-sm text-destructive">{errors.bearerTokenEnv}</p>
                               ) : (
                                 <FieldDescription>
-                                  Optional. Leave blank to let Labby generate an env var name automatically.
+                                  Optional. Leave it empty and Labby picks a name.
                                 </FieldDescription>
                               )}
                             </Field>
@@ -1603,7 +1603,7 @@ export function GatewayFormDialog({
                       </FieldGroup>
                     ) : (
                       <Field>
-                        <FieldLabel htmlFor="bearer-token-env">Bearer token env var</FieldLabel>
+                        <FieldLabel htmlFor="bearer-token-env">Access token variable</FieldLabel>
                         <Input
                           id="bearer-token-env"
                           value={bearerTokenEnv}
@@ -1615,7 +1615,7 @@ export function GatewayFormDialog({
                           <p className="text-sm text-destructive">{errors.bearerTokenEnv}</p>
                         ) : (
                           <FieldDescription>
-                            Enter the env var name only. The env var value can be a bare token or a full <code>Bearer ...</code> header.
+                            Enter only the name of the variable. Its value can be the token alone or a full <code>Bearer ...</code> header.
                           </FieldDescription>
                         )}
                       </Field>
@@ -1636,10 +1636,10 @@ export function GatewayFormDialog({
                 <div className="flex items-center justify-between gap-4">
                   <div className="space-y-0.5">
                     <Label htmlFor="proxy-resources" className="font-medium">
-                      Proxy resources
+                      Share its resources
                     </Label>
                     <p className="text-sm text-aurora-text-muted">
-                      Forward MCP resource requests to this server
+                      Let your apps read this server&apos;s resources
                     </p>
                   </div>
                   <Switch
@@ -1652,10 +1652,10 @@ export function GatewayFormDialog({
                 <div className="flex items-center justify-between gap-4">
                   <div className="space-y-0.5">
                     <Label htmlFor="proxy-prompts" className="font-medium">
-                      Proxy prompts
+                      Share its prompts
                     </Label>
                     <p className="text-sm text-aurora-text-muted">
-                      Forward MCP prompt requests to this server
+                      Let your apps use this server&apos;s prompts
                     </p>
                   </div>
                   <Switch
@@ -1669,10 +1669,10 @@ export function GatewayFormDialog({
                   <div className="flex items-center justify-between gap-4">
                     <div className="space-y-0.5">
                       <Label htmlFor="proxy-skills" className="font-medium">
-                        Trust Agent Skills
+                        Trust its skills
                       </Label>
                       <p className="text-sm text-aurora-text-muted">
-                        Opt in to aggregating Skills from this server. Skill instructions can direct agent behavior.
+                        Use skills from this server. A skill tells your agents what to do, so turn this on only for servers you trust.
                       </p>
                     </div>
                     <Switch
@@ -1687,10 +1687,10 @@ export function GatewayFormDialog({
                       <div className="flex items-center justify-between gap-4">
                         <div className="space-y-0.5">
                           <Label htmlFor="expose-all-skills" className="font-medium">
-                            Expose all trusted skills
+                            Share all trusted skills
                           </Label>
                           <p className="text-sm text-aurora-text-muted">
-                            Turn this off to use a skill-name allowlist or expose none.
+                            Turn this off to choose skills by name, or to share none.
                           </p>
                         </div>
                         <Switch
@@ -1702,7 +1702,7 @@ export function GatewayFormDialog({
 
                       {!exposeAllSkills ? (
                         <Field>
-                          <FieldLabel htmlFor="expose-skills">Skill exposure patterns</FieldLabel>
+                          <FieldLabel htmlFor="expose-skills">Skills to share</FieldLabel>
                           <Input
                             id="expose-skills"
                             value={skillPatternsText}
@@ -1711,7 +1711,7 @@ export function GatewayFormDialog({
                             className="font-mono"
                           />
                           <FieldDescription>
-                            Comma-separated exact names or wildcard patterns. Leave this blank while “Expose all” is off to expose no skills.
+                            Names with commas between them. Use * for any letters. Leave this empty while “Share all” is off to share no skills.
                           </FieldDescription>
                         </Field>
                       ) : null}
@@ -1722,10 +1722,10 @@ export function GatewayFormDialog({
                 <div className="flex items-center justify-between gap-4">
                   <div className="space-y-0.5">
                     <Label htmlFor="aggregate-skills" className="font-medium">
-                      Proxy skills
+                      Share its skills
                     </Label>
                     <p className="text-sm text-aurora-text-muted">
-                      Aggregate this server&apos;s Agent Skills into Labby
+                      Share this server&apos;s skills through Labby
                     </p>
                   </div>
                   <Switch
@@ -1738,10 +1738,10 @@ export function GatewayFormDialog({
                 <div className="flex items-center justify-between gap-4">
                   <div className="space-y-0.5">
                     <Label htmlFor="proxy-apps" className="font-medium">
-                      Trust MCP App widgets
+                      Trust its cards
                     </Label>
                     <p className="text-sm text-aurora-text-muted">
-                      Let hosts render this server&apos;s interactive widgets. A trusted widget can call any app-callable tool on Labby, so enable this only for servers you trust.
+                      Let apps show this server&apos;s own cards. A card can use tools on Labby, so turn this on only for servers you trust.
                     </p>
                   </div>
                   <Switch
@@ -1758,7 +1758,7 @@ export function GatewayFormDialog({
                         Share with everyone
                       </Label>
                       <p className="text-sm text-aurora-text-muted">
-                        A local command, or a server with a saved token or sign-in, acts as you for whoever calls it. Only administrators can use it until you share it here or add it to a protected route.
+                        A local command, or a server with a saved token or sign-in, acts as you for whoever calls it. Only admins can use it until you share it here or add it to a protected address.
                       </p>
                     </div>
                     <Switch
@@ -1798,10 +1798,10 @@ export function GatewayFormDialog({
               </div>
               <div className="min-w-0 space-y-1">
                 <p className="text-[13px] font-semibold text-aurora-text-primary">
-                  JSON config
+                  Settings as JSON
                 </p>
                 <p className="text-[12px] leading-5 text-aurora-text-muted">
-                  Paste a client config or tune the generated server spec.
+                  Paste the settings from another app, or change what Labby filled in.
                 </p>
               </div>
             </div>
@@ -1826,9 +1826,9 @@ export function GatewayFormDialog({
             <div className="rounded-aurora-2 border border-aurora-border-strong bg-aurora-control-surface/75 p-4 shadow-[var(--aurora-highlight-medium)]">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0 space-y-1">
-                  <p className="text-[12px] font-semibold text-aurora-text-primary">Live sync</p>
+                  <p className="text-[12px] font-semibold text-aurora-text-primary">Kept in step</p>
                   <p className="text-[12px] leading-5 text-aurora-text-muted">
-                    Form changes regenerate JSON. Valid JSON updates the form fields.
+                    The form and the JSON follow each other.
                   </p>
                 </div>
                 <span className="shrink-0 rounded-full border border-aurora-border-strong bg-aurora-page-bg/80 px-2 py-0.5 text-[11px] font-semibold text-aurora-text-muted">
@@ -1844,7 +1844,7 @@ export function GatewayFormDialog({
                 </span>
                 {Object.keys(stdioEnv).length > 0 && (
                 <span className="rounded-full border border-aurora-border-strong bg-aurora-page-bg/80 px-2 py-0.5 text-xs font-medium text-aurora-text-muted">
-                  {Object.keys(stdioEnv).length} env vars
+                  {Object.keys(stdioEnv).length} variables
                 </span>
                 )}
               </div>
@@ -1873,7 +1873,7 @@ export function GatewayFormDialog({
               <summary className="flex cursor-pointer select-none list-none items-center justify-between gap-3 text-[12px] font-semibold text-aurora-text-primary [&::-webkit-details-marker]:hidden">
                 <span className="flex items-center gap-2">
                   <ChevronRight className="size-3.5 transition-transform group-open:rotate-90" />
-                  Accepted JSON shapes
+                  Forms of JSON you can paste
                 </span>
                 <span className="text-[11px] text-aurora-text-muted">Examples</span>
               </summary>
@@ -1925,7 +1925,7 @@ export function GatewayFormDialog({
         )}
         {jsonBlocked && (
           <p role="alert" data-json-headers-warning className="shrink-0 break-words text-sm text-aurora-text-muted">
-            This form cannot import headers other than an Authorization header with a Bearer token. Not imported: {jsonUnsupportedHeaders.join(', ')}. Your pasted JSON is unchanged. Remove what was not imported from the JSON, or discard this draft, before saving.
+            This form can only take over an Authorization header with an access token. Left out: {jsonUnsupportedHeaders.join(', ')}. Your pasted JSON is unchanged. Remove what was not imported from the JSON, or discard this draft, before saving.
           </p>
         )}
         <DialogFooter className="shrink-0 gap-2 sm:gap-0">

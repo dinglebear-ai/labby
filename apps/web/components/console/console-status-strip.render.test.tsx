@@ -12,7 +12,7 @@ test('status strip renders nothing while loading or when the viewer lacks admin 
 test('status strip shows a visible unavailable marker that carries the reason', () => {
   const html = renderToStaticMarkup(<ConsoleStatusContent state={{ kind: 'unavailable', reason: 'HTTP 502' }} />)
   assert.match(html, /data-console-status-unavailable="1"/)
-  assert.match(html, /title="Gateway status is unavailable: HTTP 502"/)
+  assert.match(html, /title="Your servers could not be checked: HTTP 502"/)
   assert.match(html, />status unavailable</)
 })
 
@@ -36,5 +36,5 @@ test('status strip metrics use icon-only labels, reflect health, and omit sessio
 test('status strip unavailable marker is announced with its reason', () => {
   const html = renderToStaticMarkup(<ConsoleStatusContent state={{ kind: 'unavailable', reason: 'HTTP 502' }} />)
   assert.match(html, /role="status"/)
-  assert.match(html, /aria-label="Gateway status is unavailable: HTTP 502"/)
+  assert.match(html, /aria-label="Your servers could not be checked: HTTP 502"/)
 })

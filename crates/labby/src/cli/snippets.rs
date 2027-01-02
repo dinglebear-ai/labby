@@ -22,49 +22,49 @@ pub struct SnippetsArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum SnippetsCommand {
-    /// List built-in and user snippets.
+    /// List Labby's snippets and your own.
     List,
-    /// Show one snippet body and metadata.
+    /// Show one snippet.
     Get(SnippetNameArgs),
-    /// Execute a snippet through gateway Code Mode.
+    /// Run a snippet with Code Mode.
     #[command(name = "run")]
     Exec(SnippetExecArgs),
-    /// Add a user snippet. Existing snippets require explicit --force replacement.
+    /// Add a snippet. To replace one you have, use --force.
     #[command(name = "add")]
     Create(SnippetCreateArgs),
-    /// Validate a snippet without saving or executing it.
+    /// Check a snippet without saving or running it.
     Validate(SnippetValidateArgs),
     /// Let agents find and run a snippet again.
     Enable(SnippetNameArgs),
     /// Hide a snippet from agents without removing it.
     Disable(SnippetNameArgs),
-    /// Remove a user snippet.
+    /// Remove one of your snippets.
     Remove(SnippetRemoveArgs),
-    /// Test with deterministic fixtures; use --live to contact upstreams.
+    /// Test with saved answers; use --live to call the real servers.
     Test(SnippetTestArgs),
-    /// Generate an editable fixture from tool schemas without executing tools.
+    /// Make a file with sample answers that you can edit, without running any tool.
     Fixture(SnippetFixtureArgs),
 }
 
 #[derive(Debug, Args)]
 pub struct SnippetFixtureArgs {
     pub name: String,
-    /// Exact tool IDs for legacy snippets without declarations.
+    /// The tools an older snippet uses, when it does not list them.
     #[arg(long = "tool")]
     pub tools: Vec<String>,
-    /// Compare current contracts with a saved fixture; never execute tools.
+    /// Compare the tools as they are now with a saved file; no tool is run.
     #[arg(long, conflicts_with_all = ["output", "results"])]
     pub check: Option<PathBuf>,
-    /// Saved schema map keyed by upstream::tool, used instead of the gateway's live schemas.
+    /// Saved tool details, by server::tool, to use instead of the live ones.
     #[arg(long)]
     pub schemas: Option<PathBuf>,
-    /// Synthetic result overrides keyed by upstream::tool.
+    /// Your own sample answers, by server::tool.
     #[arg(long)]
     pub results: Option<PathBuf>,
-    /// Populate optional fields and one array item, or generate minimal values.
+    /// Fill in optional values and one list item too, or only what is needed.
     #[arg(long, default_value = "populated", value_parser = ["populated", "minimal"])]
     pub variant: String,
-    /// Save the generated fixture to a new file; existing files are never overwritten.
+    /// Save the file under a new name; files you have are never replaced.
     #[arg(long)]
     pub output: Option<PathBuf>,
     #[arg(long = "param", value_name = "KEY=VALUE")]
@@ -79,7 +79,7 @@ pub struct SnippetNameArgs {
 #[derive(Debug, Args)]
 pub struct SnippetExecArgs {
     pub name: String,
-    /// Input values passed to the snippet as key=value pairs.
+    /// Values for the snippet, as key=value.
     #[arg(long = "param", value_name = "KEY=VALUE")]
     pub params: Vec<String>,
 }
@@ -87,16 +87,16 @@ pub struct SnippetExecArgs {
 #[derive(Debug, Args)]
 pub struct SnippetTestArgs {
     pub name: Option<String>,
-    /// Test every listed snippet using its sibling .test.json fixture.
+    /// Test every snippet with the .test.json file next to it.
     #[arg(long, conflicts_with = "name", default_value_t = false)]
     pub all: bool,
-    /// Contact real upstreams instead of using fixtures.
+    /// Call the real servers instead of using saved answers.
     #[arg(long, conflicts_with = "fixture", default_value_t = false)]
     pub live: bool,
-    /// Read a deterministic JSON fixture instead of the sibling .test.json file.
+    /// Read saved answers from this file instead of the .test.json file next to the snippet.
     #[arg(long, conflicts_with_all = ["live", "all"])]
     pub fixture: Option<PathBuf>,
-    /// Input values passed to the snippet as key=value pairs.
+    /// Values for the snippet, as key=value.
     #[arg(long = "param", value_name = "KEY=VALUE")]
     pub params: Vec<String>,
 }
@@ -104,32 +104,31 @@ pub struct SnippetTestArgs {
 #[derive(Debug, Args)]
 pub struct SnippetCreateArgs {
     pub name: String,
-    /// Read snippet body from a file.
+    /// Read the snippet from a file.
     #[arg(long, conflicts_with = "code")]
     pub file: Option<PathBuf>,
-    /// Inline snippet body.
+    /// The snippet's text.
     #[arg(long, conflicts_with = "file")]
     pub code: Option<String>,
-    /// Human-readable snippet description for generated frontmatter.
+    /// What the snippet does, in your words.
     #[arg(long)]
     pub description: Option<String>,
-    /// Overwrite an existing user snippet.
+    /// Replace your snippet of this name.
     #[arg(long, short = 'f', default_value_t = false)]
     pub force: bool,
-    /// Allow a user snippet whose name matches a built-in snippet, so it
-    /// resolves in place of the built-in.
+    /// Allow a name that one of Labby's snippets has. Yours is then used.
     #[arg(long, default_value_t = false)]
     pub shadow_builtin: bool,
 }
 
 #[derive(Debug, Args)]
 pub struct SnippetValidateArgs {
-    /// Existing snippet name or filename stem for --file/--code validation.
+    /// Name of the snippet to check, or of the one in --file or --code.
     pub name: String,
-    /// Validate snippet body from a file instead of an existing snippet.
+    /// Check a file instead of a saved snippet.
     #[arg(long, conflicts_with = "code")]
     pub file: Option<PathBuf>,
-    /// Validate inline snippet body instead of an existing snippet.
+    /// Check this text instead of a saved snippet.
     #[arg(long, conflicts_with = "file")]
     pub code: Option<String>,
 }
@@ -137,13 +136,13 @@ pub struct SnippetValidateArgs {
 #[derive(Debug, Args)]
 pub struct SnippetRemoveArgs {
     pub name: String,
-    /// Confirm removal without prompting.
+    /// Remove it without asking.
     #[arg(short = 'y', long, default_value_t = false)]
     pub yes: bool,
-    /// Alias for --yes.
+    /// The same as --yes.
     #[arg(long = "no-confirm", default_value_t = false)]
     pub no_confirm: bool,
-    /// Show what would be removed without deleting it.
+    /// Show what would be removed without removing it.
     #[arg(long, default_value_t = false)]
     pub dry_run: bool,
 }

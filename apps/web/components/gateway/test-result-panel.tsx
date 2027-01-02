@@ -98,7 +98,7 @@ export function TestResultPanel({ result, onClose }: TestResultPanelProps) {
                 <p className="mt-2 text-xs text-aurora-text-muted">
                   {isWarning
                     ? 'The server connected, but at least one optional MCP primitive could not be discovered. The note above is the exact operator-facing guidance returned by the server backend.'
-                    : 'Check the server transport, auth source, and any required stdio environment variables. The probe message above is the exact last failure returned by the server backend.'}
+                    : 'Check the server’s address or command, its sign-in and any keys it needs. The message above is exactly what the server said last.'}
                 </p>
               )}
             </div>
@@ -111,7 +111,7 @@ export function TestResultPanel({ result, onClose }: TestResultPanelProps) {
             testResult.discovered_prompts !== undefined) && (
             <div className="space-y-3">
               <DetailMicroLabel>
-                {isSuccess ? 'Connection Details' : 'Probe Details'}
+                {isSuccess ? 'Connection Details' : 'Details'}
               </DetailMicroLabel>
 
               {/* Mock stat-card chrome — see gateway-detail-chrome.tsx. */}
@@ -119,7 +119,7 @@ export function TestResultPanel({ result, onClose }: TestResultPanelProps) {
                 {testResult.latency_ms !== undefined && (
                   <DetailStatCard
                     icon={<Clock size={11} />}
-                    label="Latency"
+                    label="Response time"
                     value={`${testResult.latency_ms}ms`}
                   />
                 )}
@@ -156,7 +156,7 @@ export function TestResultPanel({ result, onClose }: TestResultPanelProps) {
         </div>
 
         {diagnostics.length > 0 && (
-          <ul aria-label="Capability discovery diagnostics" className="mt-4 space-y-2 px-4 text-sm text-aurora-text-muted">
+          <ul aria-label="What the server has, and what went wrong" className="mt-4 space-y-2 px-4 text-sm text-aurora-text-muted">
             {diagnostics.map(({ kind, error }) => <li key={kind}><span className="capitalize">{kind}</span>: {error}</li>)}
           </ul>
         )}

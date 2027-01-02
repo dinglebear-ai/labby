@@ -120,7 +120,7 @@ pub const ACTIONS: &[ActionSpec] = &[
             ParamSpec::required("expected_preview_fingerprint", "string", "Fingerprint of the current replay preview"),
             ParamSpec::required("acknowledged_drift", "array", "Exact set of current changed or unverifiable drift field names"),
         ]).output(labby_primitives::action::schema_for::<SnippetExecutionResponseSchema>),
-    ActionSpec::new("snippets.exec", "Execute a snippet through gateway Code Mode", "CodeModeExecutionResponse").params(&[
+    ActionSpec::new("snippets.exec", "Run a snippet with Code Mode", "CodeModeExecutionResponse").params(&[
             ParamSpec::required("name", "string", "Snippet name"),
             ParamSpec::optional("body", "string", "Optional ephemeral caller-selected source; validated and executed with receipts without publishing it. Cannot combine with a saved-source preview guard."),
             ParamSpec::optional("source_format", "string", "Inline body format: markdown (default) or javascript for legacy bare .js source. Frontmatter declarations remain authoritative in either format."),
@@ -159,7 +159,7 @@ pub const ACTIONS: &[ActionSpec] = &[
             ParamSpec::required("name", "string", "Snippet name"),
             ParamSpec::required("body", "string", "Markdown or JavaScript snippet body"),
             ParamSpec::optional("description", "string", "Description written to generated frontmatter"),
-            ParamSpec::optional("force", "boolean", "Overwrite an existing user snippet"),
+            ParamSpec::optional("force", "boolean", "Replace your snippet of this name"),
             ParamSpec::optional("expected_digest", "string", "Reject a stale edit unless the current user snippet has this content_digest"),
             ParamSpec::optional("shadow_builtin", "boolean", "Allow creating a user snippet that shadows a built-in snippet"),
         ],
@@ -168,7 +168,7 @@ pub const ACTIONS: &[ActionSpec] = &[
             ParamSpec::required("execution_id", "string", "Live gateway Code Mode execution id"),
             ParamSpec::required("name", "string", "Target user snippet name"),
             ParamSpec::optional("description", "string", "Snippet description"),
-            ParamSpec::optional("force", "boolean", "Overwrite an existing user snippet"),
+            ParamSpec::optional("force", "boolean", "Replace your snippet of this name"),
             ParamSpec::optional("shadow_builtin", "boolean", "Allow creating a user snippet that shadows a built-in snippet"),
         ]).output(labby_primitives::action::schema_for::<SnippetPromotionResultSchema>),
     ActionSpec::new("snippets.validate", "Validate a snippet body or existing snippet without executing it", "SnippetValidation").params(&[
@@ -180,7 +180,7 @@ pub const ACTIONS: &[ActionSpec] = &[
             ParamSpec::required("allowed", "boolean", "true turns the snippet on, false turns it off"),
         ]).output(
             labby_primitives::action::schema_for::<labby_codemode::snippet::store::SnippetAccess>),
-    ActionSpec::new("snippets.remove", "Remove a user snippet", "SnippetRemoveResult").admin().destructive().params(&[ParamSpec::required("name", "string", "User snippet name")]).output(
+    ActionSpec::new("snippets.remove", "Remove one of your snippets", "SnippetRemoveResult").admin().destructive().params(&[ParamSpec::required("name", "string", "User snippet name")]).output(
             labby_primitives::action::schema_for::<
                 labby_codemode::snippet::store::SnippetRemoveResult,
             >),

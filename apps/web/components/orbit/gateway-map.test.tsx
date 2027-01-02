@@ -102,7 +102,7 @@ test('packets travel every live edge, one per client session, and never an offli
 
 test('the core reads calls per minute and the gateway p50', async () => {
   const { view } = await mount(data({ p50Ms: 142 }))
-  assert.equal(view.container.querySelector('[data-core-meta]')?.textContent, '0.7 calls/min · p50 142 ms')
+  assert.equal(view.container.querySelector('[data-core-meta]')?.textContent, '0.7 calls a minute · usually 142 ms')
   assert.equal(view.container.querySelector('.orbit-map-hint')?.textContent, 'Closer = faster · bigger = busier · click any node')
   await view.unmount()
 })
@@ -111,7 +111,7 @@ test('the home count uses the full measured window independently of visible serv
   const { view, rerender } = await mount(data({ totalCalls: 120 }))
   try {
     assert.equal(view.container.querySelector('.orbit-hero-num')?.textContent, '120')
-    assert.equal(view.container.querySelector('[data-core-meta]')?.textContent, '2 calls/min')
+    assert.equal(view.container.querySelector('[data-core-meta]')?.textContent, '2 calls a minute')
     assert.match(view.container.querySelector('[data-server="gh"]')?.getAttribute('aria-label') ?? '', /41 calls/)
     await rerender(data({ totalCalls: 0, servers: [] }))
     assert.equal(view.container.querySelector('.orbit-hero-num')?.textContent, '0')
@@ -124,7 +124,7 @@ test('the measured hour labels calls from servers outside the current server lis
   const { view, rerender } = await mount(data({ totalCalls: 120, unlistedServerCalls: 79 }))
   try {
     assert.equal(view.container.querySelector('.orbit-hero-num')?.textContent, '120')
-    assert.equal(view.container.querySelector('[data-core-meta]')?.textContent, '2 calls/min')
+    assert.equal(view.container.querySelector('[data-core-meta]')?.textContent, '2 calls a minute')
     assert.match(view.container.querySelector('.orbit-hero')?.textContent ?? '', /79 calls to servers not in this list/)
     assert.equal(view.container.querySelectorAll('[data-server]').length, 2)
     await rerender(data({ totalCalls: 120, unlistedServerCalls: 0 }))

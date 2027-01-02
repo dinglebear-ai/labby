@@ -177,7 +177,7 @@ test('groups follow the prototype order, cap at four rows, and > narrows to Acti
     const server = row('server:gw/http')
     assert.match(server?.textContent ?? '', /github-server/)
     assert.match(server?.textContent ?? '', /Gateway · 12 tools/)
-    assert.match(row('action:gateway:gateway.remove')?.textContent ?? '', /Destructive/)
+    assert.match(row('action:gateway:gateway.remove')?.textContent ?? '', /Can delete or overwrite/)
 
     await type(input(), '>')
     await waitFor(() => assert.deepEqual(headers(), ['Actions', 'Commands']))
@@ -276,7 +276,7 @@ test('the footer reads the prototype key hints and the live catalog count', asyn
   try {
     assert.equal(
       document.querySelector('[data-palette-foot]')?.textContent,
-      '↑↓Move↵Open⌘↵Inspect>Actions2 actions · 1 service',
+      '↑↓Move↵Open⌘↵View details>Actions2 actions · 1 service',
     )
   } finally {
     await view.unmount()
@@ -302,7 +302,7 @@ test('gateway.remove waits for the typed server name before it dispatches', asyn
     const dialog = () => document.querySelector<HTMLElement>('[role="alertdialog"]')
     await waitFor(() => assert.ok(dialog(), 'a destructive action opens the typed confirmation'))
     assert.match(dialog()?.textContent ?? '', /Remove github-server\?/)
-    assert.match(dialog()?.textContent ?? '', /This permanently deletes github-server from the gateway configuration/)
+    assert.match(dialog()?.textContent ?? '', /This deletes github-server for good/)
     const confirm = () => [...(dialog()?.querySelectorAll('button') ?? [])].find((button) => button.textContent === 'Remove server') as HTMLButtonElement | undefined
     assert.equal(confirm()?.disabled, true, 'the action stays locked until the name is typed')
     assert.equal(writes.length, 0, 'nothing dispatches before confirmation')
@@ -330,7 +330,7 @@ test('a non-destructive action runs from its form without a confirmation', async
     await waitFor(() => assert.ok(row('action:gateway:gateway.reload')))
     await click(row('action:gateway:gateway.reload'))
     await waitFor(() => assert.ok(document.querySelector('[data-palette-action-form]')))
-    assert.match(document.querySelector('[data-palette-action-form]')?.textContent ?? '', /No parameters\./)
+    assert.match(document.querySelector('[data-palette-action-form]')?.textContent ?? '', /It needs nothing./)
     await act(async () => {
       document.querySelector('[data-palette-action-form]')!.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
     })
@@ -390,8 +390,8 @@ test('keys act on the focused control, and only the search box drives the list',
     await type(input(), 'add server')
     await waitFor(() => assert.ok(row('command:add-server')))
     assert.equal(await key(input(), 'Enter'), false)
-    await waitFor(() => assert.ok(labelled('Command or endpoint')))
-    assert.equal(document.activeElement === labelled('Command or endpoint'), true)
+    await waitFor(() => assert.ok(labelled('Command or web address')))
+    assert.equal(document.activeElement === labelled('Command or web address'), true)
     assert.equal(await key(labelled('Resources'), 'Enter'), true)
     assert.equal(await key(labelled('Back'), 'Enter'), true)
     // The shortcut that toggles the palette keeps working from any field.
@@ -559,13 +559,13 @@ test('closing the palette mid-add keeps the notice but does not navigate or dist
     await type(input(), 'add server')
     await waitFor(() => assert.ok(row('command:add-server')))
     await click(row('command:add-server'))
-    await waitFor(() => assert.ok(labelled('Command or endpoint')))
-    await type(labelled('Command or endpoint') as HTMLInputElement, 'https://slow.example/mcp')
-    await click([...document.querySelectorAll('[data-palette="1"] button')].find((button) => /Add & Probe/.test(button.textContent ?? '')) ?? null)
+    await waitFor(() => assert.ok(labelled('Command or web address')))
+    await type(labelled('Command or web address') as HTMLInputElement, 'https://slow.example/mcp')
+    await click([...document.querySelectorAll('[data-palette="1"] button')].find((button) => /Add & check/.test(button.textContent ?? '')) ?? null)
     await waitFor(() => assert.ok(writes.some((write) => (write.body as { action: string }).action === 'gateway.add')))
-    await key(labelled('Command or endpoint'), 'Enter')
+    await key(labelled('Command or web address'), 'Enter')
     assert.equal(writes.filter((write) => (write.body as { action: string }).action === 'gateway.add').length, 1, 'one add at a time')
-    await key(labelled('Command or endpoint'), 'Escape')
+    await key(labelled('Command or web address'), 'Escape')
     await waitFor(() => assert.equal(palette() === null, true))
     assert.match(notices.join(), /still being added/)
 
@@ -770,7 +770,7 @@ test('a failed request keeps its form open for another try, and after Back only 
     services: service('snippets', 'snippets.list', [param('q', 'string')]),
     respond: () => hold ? new Promise<Response>((resolve) => { finish = resolve }) : failure(),
   })
-  const addButton = () => [...document.querySelectorAll<HTMLButtonElement>('[data-palette="1"] button')].find((candidate) => /Add & Probe/.test(candidate.textContent ?? ''))
+  const addButton = () => [...document.querySelectorAll<HTMLButtonElement>('[data-palette="1"] button')].find((candidate) => /Add & check/.test(candidate.textContent ?? ''))
   try {
     await openAction('action:snippets:snippets.list')
     await type(document.querySelector('#param-q'), 'kept')
@@ -792,8 +792,8 @@ test('a failed request keeps its form open for another try, and after Back only 
     await type(input(), 'add server')
     await waitFor(() => assert.ok(row('command:add-server')))
     await click(row('command:add-server'))
-    await waitFor(() => assert.ok(labelled('Command or endpoint')))
-    await type(labelled('Command or endpoint') as HTMLInputElement, 'https://slow.example/mcp')
+    await waitFor(() => assert.ok(labelled('Command or web address')))
+    await type(labelled('Command or web address') as HTMLInputElement, 'https://slow.example/mcp')
     await click(addButton() ?? null)
     await waitFor(() => assert.deepEqual(notices, ['Could not add server']))
     assert.equal(addButton()?.disabled, false)

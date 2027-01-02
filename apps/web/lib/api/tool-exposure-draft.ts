@@ -128,12 +128,12 @@ export function getDraftChangeDescription(
   const hidden = currentExposedToolNames.filter((toolName) => !draft.has(toolName)).length
 
   if (enabled === 0 && hidden === 0) {
-    return 'No unsaved exposure changes.'
+    return 'Nothing to save.'
   }
 
   const parts: string[] = []
   if (enabled > 0) {
-    parts.push(`${enabled} tool${enabled === 1 ? '' : 's'} will be enabled`)
+    parts.push(`${enabled} tool${enabled === 1 ? '' : 's'} will be turned on`)
   }
   if (hidden > 0) {
     parts.push(`${hidden} tool${hidden === 1 ? '' : 's'} will be hidden`)

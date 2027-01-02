@@ -14,7 +14,7 @@ const REFRESH_MS = 60_000
 export function useDegradedCapabilities(): { degraded: DoctorFinding[]; error?: string; refresh: () => void } {
   const status = useSWR('orbit-capability-status', () => doctorApi.capabilityStatus(), { refreshInterval: REFRESH_MS, shouldRetryOnError: false })
   const degraded = useMemo(() => (status.data?.findings ?? []).filter((finding) => finding.severity !== 'ok'), [status.data])
-  const error = status.error ? (status.error instanceof Error ? status.error.message : 'capability health request failed') : undefined
+  const error = status.error ? (status.error instanceof Error ? status.error.message : 'could not check the servers') : undefined
   const refresh = useCallback(() => { void status.mutate() }, [status])
   return { degraded, error, refresh }
 }
@@ -26,10 +26,10 @@ export function CapabilityHealthBanner(): React.ReactElement | null {
   if (!error && degraded.length === 0) return null
 
   const title = error
-    ? 'Capability health is unavailable'
-    : `Labby is running with ${degraded.length} degraded ${degraded.length === 1 ? 'capability' : 'capabilities'}`
+    ? 'Labby could not check your servers'
+    : `Labby is running, but ${degraded.length} ${degraded.length === 1 ? 'feature needs' : 'features need'} attention`
   const details = error
-    ? [`Labby could not verify which features are degraded: ${error}`]
+    ? [`Labby could not check which features need attention: ${error}`]
     : degraded.slice(0, 3).map((finding) =>
         finding.check ? `${finding.check}: ${finding.message}` : finding.message,
       )
@@ -67,7 +67,7 @@ export function CapabilityHealthBanner(): React.ReactElement | null {
           <button
             type="button"
             onClick={refresh}
-            aria-label="Refresh capability health"
+            aria-label="Check again"
             style={{
               display: 'inline-flex',
               alignItems: 'center',

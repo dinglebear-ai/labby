@@ -16,11 +16,11 @@
 // Typography
 // ---------------------------------------------------------------------------
 
-/** Display 1 — page titles. Manrope, 34px, extrabold, tight tracking. */
+/** Display 1 — page titles. IBM Plex Sans, 34px, extrabold, tight tracking. */
 export const AURORA_DISPLAY_1 =
   'font-display text-[34px] leading-[1.04] font-extrabold'
 
-/** Display 2 — section headers. Manrope, 19px, bold, moderate tracking. */
+/** Display 2 — section headers. IBM Plex Sans, 19px, bold, moderate tracking. */
 export const AURORA_DISPLAY_2 =
   'font-display text-[19px] leading-[1.12] font-bold'
 
@@ -30,15 +30,15 @@ export const AURORA_DISPLAY_2 =
  */
 export const AURORA_DISPLAY_TITLE = 'font-display'
 
-/** Metric Display — large numbers, dashboard stats. Manrope, tabular. */
+/** Metric Display — large numbers, dashboard stats. IBM Plex Sans, tabular. */
 export const AURORA_DISPLAY_NUMBER =
   'font-display text-[28px] leading-none font-extrabold tabular-nums'
 
-/** Card title — dense catalog/list card titles. Manrope, compact and emphatic. */
+/** Card title — dense catalog/list card titles. IBM Plex Sans, compact and emphatic. */
 export const AURORA_CARD_TITLE =
   'font-display text-[15px] leading-[1.16] font-extrabold'
 
-/** Compact title — empty states and compact panel headings. Manrope, below Display 2. */
+/** Compact title — empty states and compact panel headings. IBM Plex Sans, below Display 2. */
 export const AURORA_COMPACT_TITLE =
   'font-display text-[17px] leading-[1.18] font-extrabold'
 

@@ -32,7 +32,7 @@ export function validateJsonDocument(path: string, value: string): EditorDiagnos
       from: 0,
       to: value.length,
       severity: 'error',
-      message: error instanceof Error ? error.message : 'Invalid JSON',
+      message: error instanceof Error ? error.message : 'This JSON has a mistake in it',
     }]
   }
 

@@ -57,7 +57,7 @@ pub(super) async fn gateway_daemon(
 fn gateway_daemon_unavailable() -> ToolError {
     ToolError::Sdk {
         sdk_kind: "daemon_unavailable".to_owned(),
-        message: "No authoritative Labby daemon could be reached. No gateway action was dispatched. Check the configured server URL and use `labby auth login --server URL` for a remote gateway, or start the local gateway with `labby serve`. Local installation state was not used as a fallback.".to_owned(),
+        message: "Labby did not answer, so nothing was done. Check its address, and use `labby auth login --server URL` for a Labby somewhere else, or start one here with `labby serve`. Settings on this machine were not used instead.".to_owned(),
     }
 }
 
@@ -879,7 +879,7 @@ mod tests {
             error,
             ToolError::Sdk { ref sdk_kind, ref message }
                 if sdk_kind == "daemon_unavailable"
-                    && message.contains("authoritative Labby daemon")
+                    && message.contains("Settings on this machine were not used instead")
         ));
     }
 

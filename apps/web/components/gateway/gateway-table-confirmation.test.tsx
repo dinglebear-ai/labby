@@ -158,17 +158,17 @@ test('gateway table asks before disabling an enabled server', async () => {
     .find((button) => button.textContent?.includes('More actions'))
   await openDropdown(menuTrigger ?? null)
   const disableMenuItem = [...document.body.querySelectorAll('[role="menuitem"]')]
-    .find((item) => item.textContent?.includes('Disable server'))
+    .find((item) => item.textContent?.includes('Turn off server'))
   click(disableMenuItem ?? null)
 
   assert.equal(disableCalls, 0)
-  assert.match(document.body.textContent ?? '', /Disable server\?/)
-  assert.match(document.body.textContent ?? '', /Connected clients should no longer have access/)
+  assert.match(document.body.textContent ?? '', /Turn off server\?/)
+  assert.match(document.body.textContent ?? '', /Your apps can no longer use this server/)
 
   const dialog = document.body.querySelector('[data-slot="alert-dialog-content"]')
   assert.ok(dialog)
   const confirmButton = [...dialog.querySelectorAll('button')]
-    .find((button) => button.textContent?.trim() === 'Disable server')
+    .find((button) => button.textContent?.trim() === 'Turn off server')
   click(confirmButton ?? null)
 
   assert.equal(disableCalls, 1)
@@ -197,7 +197,7 @@ test('gateway table does not re-enable a server that changes state while disable
     .find((button) => button.textContent?.includes('More actions'))
   await openDropdown(menuTrigger ?? null)
   const disableMenuItem = [...document.body.querySelectorAll('[role="menuitem"]')]
-    .find((item) => item.textContent?.includes('Disable server'))
+    .find((item) => item.textContent?.includes('Turn off server'))
   click(disableMenuItem ?? null)
 
   await view.rerender(<GatewayTable gateways={[{ ...gateway, enabled: false }]} {...props} />)
@@ -205,7 +205,7 @@ test('gateway table does not re-enable a server that changes state while disable
   const dialog = document.body.querySelector('[data-slot="alert-dialog-content"]')
   assert.ok(dialog)
   const confirmButton = [...dialog.querySelectorAll('button')]
-    .find((button) => button.textContent?.trim() === 'Disable server')
+    .find((button) => button.textContent?.trim() === 'Turn off server')
   click(confirmButton ?? null)
 
   assert.equal(toggleCalls, 0)
@@ -245,7 +245,7 @@ test('gateway table asks before removing a persisted server', async () => {
   assert.equal(deleteCalls, 0, 'onDelete must not fire before confirmation')
   assert.match(document.body.textContent ?? '', /Remove server\?/)
   assert.match(document.body.textContent ?? '', new RegExp(gateway.name))
-  assert.match(document.body.textContent ?? '', /cannot be recovered/)
+  assert.match(document.body.textContent ?? '', /can't get the settings back/)
 
   const dialog = document.body.querySelector('[data-slot="alert-dialog-content"]')
   assert.ok(dialog)

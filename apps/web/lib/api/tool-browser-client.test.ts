@@ -211,7 +211,7 @@ test('tool search normalizes unexpected error JSON and preserves correlation', a
     (error: unknown) => error instanceof Error &&
       'status' in error && error.status === 500 &&
       'requestId' in error && error.requestId === 'req-error-shape' &&
-      error.message === 'Tools unavailable',
+      error.message === 'Tools can’t be shown',
   )
 })
 

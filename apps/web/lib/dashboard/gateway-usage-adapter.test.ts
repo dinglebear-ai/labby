@@ -4,8 +4,8 @@ import assert from 'node:assert/strict'
 import { aggregateGatewayUsage, clientApplicationLabel, type GatewayUsageMetrics } from './gateway-usage-adapter.ts'
 
 test('generic SDK identity does not become an application name', () => {
-  assert.equal(clientApplicationLabel('rmcp'), 'Unidentified MCP client')
-  assert.equal(clientApplicationLabel('rmcp 3.3'), 'Unidentified MCP client')
+  assert.equal(clientApplicationLabel('rmcp'), 'App without a name')
+  assert.equal(clientApplicationLabel('rmcp 3.3'), 'App without a name')
   assert.equal(clientApplicationLabel('Future Agent'), 'Future Agent')
 })
 
@@ -180,7 +180,7 @@ test('new attribution separates clients agents and unknown history without guess
   assert.equal(metrics.actors.client?.active, 12)
   assert.equal(metrics.actors.client?.top[0].label, 'Codex CLI')
   assert.equal(metrics.actors.client?.top[0].filter_id, 'sub:one')
-  assert.match(metrics.actors.client?.top[0].detail ?? '', /Self-reported MCP client/)
+  assert.match(metrics.actors.client?.top[0].detail ?? '', /App, by its own account/)
   assert.equal(metrics.actors.agent.active, 1)
   assert.equal(metrics.actors.agent.top[0].label, 'daily review')
   assert.match(metrics.actors.agent.top[0].detail ?? '', /Agent ID: daily-review/)

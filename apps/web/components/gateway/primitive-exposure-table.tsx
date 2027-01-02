@@ -22,7 +22,7 @@ type PrimitiveFilter = 'all' | 'enabled' | 'hidden'
 
 const FILTER_OPTIONS = [
   ['all', 'All'],
-  ['enabled', 'Enabled'],
+  ['enabled', 'On'],
   ['hidden', 'Hidden'],
 ] as const satisfies ReadonlyArray<readonly [PrimitiveFilter, string]>
 
@@ -203,7 +203,7 @@ export function PrimitiveExposureTable({
               {items.filter((item) => item.exposed).length}/{items.length}
             </Badge>
             <Badge variant="outline" className="rounded-full px-3 py-1 text-aurora-text-muted">
-              {exposureEnabled ? 'Surface enabled' : 'Surface disabled'}
+              {exposureEnabled ? 'Turned on' : 'Turned off'}
             </Badge>
             {!manageMode ? (
               <Button type="button" variant="outline" size="sm" onClick={() => setManageMode(true)}>
@@ -213,7 +213,7 @@ export function PrimitiveExposureTable({
             ) : (
               <>
                 <div className="flex items-center gap-2 rounded-full border bg-aurora-page-bg px-3 py-1">
-                  <span className="text-sm font-medium">Expose all</span>
+                  <span className="text-sm font-medium">Share all</span>
                   <Switch
                     checked={allExposed}
                     onCheckedChange={(checked) => {
@@ -321,7 +321,7 @@ export function PrimitiveExposureTable({
 
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex items-center gap-2 rounded-full border bg-aurora-page-bg px-3 py-1 text-sm font-medium">
-              <Icon className="size-4 text-primary" />
+              <Icon className="size-4 text-aurora-accent-primary" />
               {manageLabel}
             </div>
             <span className="text-sm text-aurora-text-muted tabular-nums">
@@ -384,7 +384,7 @@ export function PrimitiveExposureTable({
                     </TableCell>
                     <TableCell className="align-top">
                       <Badge variant={draftVisible ? 'secondary' : 'outline'} className="rounded-full">
-                        {draftVisible ? 'Exposed' : 'Hidden'}
+                        {draftVisible ? 'Shared' : 'Hidden'}
                       </Badge>
                     </TableCell>
                     <TableCell className="align-top text-right">
@@ -413,13 +413,13 @@ export function PrimitiveExposureTable({
                           ) : (
                             <>
                               <Eye className="mr-2 size-4" />
-                              Expose
+                              Share
                             </>
                           )}
                         </Button>
                       ) : (
                         <span className="text-xs text-aurora-text-muted">
-                          {draftVisible ? 'Available to clients' : 'Blocked from clients'}
+                          {draftVisible ? 'Your apps can use it' : "Your apps can't use it"}
                         </span>
                       )}
                     </TableCell>
@@ -436,7 +436,7 @@ export function PrimitiveExposureTable({
           <div className="flex flex-wrap items-center gap-2">
             <Button type="button" variant="outline" size="sm" onClick={() => applyBulk(true)} disabled={selectedRows.length === 0}>
               <Eye className="mr-2 size-4" />
-              Expose selected
+              Share selected
             </Button>
             <Button type="button" variant="outline" size="sm" onClick={() => applyBulk(false)} disabled={selectedRows.length === 0}>
               <EyeOff className="mr-2 size-4" />

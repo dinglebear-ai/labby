@@ -27,21 +27,21 @@ export function removeGatewayDescription(name: string, importedFrom?: string): s
   // its config), so the Import queue can bring it back from that source.
   if (importedFrom) {
     return (
-      `${name} leaves the gateway, and its tools leave every loadout and route. ` +
+      `${name} leaves Labby, and its tools leave every Loadout and route. ` +
       `It was imported from ${importedFrom}, so Labby will not import it again until you restore it from the Import queue.`
     )
   }
   return (
-    `This permanently deletes ${name} from the gateway configuration. ` +
-    'Connected clients lose access immediately and the configuration cannot be recovered.'
+    `This deletes ${name} for good. ` +
+    "Connected apps lose it right away, and you can't get the settings back."
   )
 }
 
 /** Title for the remove-route confirmation, on every surface that offers it. */
-export const REMOVE_PROTECTED_ROUTE_TITLE = 'Remove protected route?'
+export const REMOVE_PROTECTED_ROUTE_TITLE = 'Remove protected address?'
 
 /** Confirm-button label for the remove-route confirmation. */
-export const REMOVE_PROTECTED_ROUTE_CONFIRM_LABEL = 'Remove route'
+export const REMOVE_PROTECTED_ROUTE_CONFIRM_LABEL = 'Remove address'
 
 /** When removing a protected route reaches its clients. */
 export type ProtectedRouteRemovalEffect =
@@ -58,16 +58,16 @@ export type ProtectedRouteRemovalEffect =
 export function removeProtectedRouteDescription(name: string, resource: string, effect: ProtectedRouteRemovalEffect): string {
   switch (effect) {
     case 'never-mounted':
-      return `This deletes the saved configuration of ${name}. ${resource} was not mounted yet, so no client uses it.`
+      return `This deletes the saved settings of ${name}. ${resource} was not in use yet, so no app needs it.`
     case 'never-mounted-with-others':
-      return `This deletes the saved configuration of ${name}, which was not mounted yet. If no other saved change needs a restart, the remaining route changes take effect immediately.`
+      return `This deletes the saved settings of ${name}, which was not in use yet. If no other saved change needs a restart, the other changes work right away.`
     case 'pending-change':
-      return `This deletes the configuration of ${name} (${resource}), which has a change saved for restart. Its clients lose access immediately, or after the next Labby restart if the saved changes still need one.`
+      return `This deletes the settings of ${name} (${resource}), which has a change saved for restart. Its apps lose it right away, or after the next restart if the saved changes still need one.`
     case 'after-restart':
-      return `This deletes the configuration of ${name}. ${resource} stops answering after the next Labby restart, and its clients lose access.`
+      return `This deletes the settings of ${name}. ${resource} stops working after the next Labby restart, and its apps lose it.`
     case 'disabled':
-      return `This deletes the configuration of ${name} (${resource}). The route is disabled, so no client loses access.`
+      return `This deletes the settings of ${name} (${resource}). The address is off, so no app loses anything.`
     case 'now':
-      return `This deletes the configuration of ${name}. ${resource} stops answering immediately, and its clients lose access.`
+      return `This deletes the settings of ${name}. ${resource} stops working right away, and its apps lose it.`
   }
 }

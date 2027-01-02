@@ -16,7 +16,7 @@ export function parseReadinessState(value: unknown): ReadinessState {
   const state = value as Partial<ReadinessState> | null
   if (!state || typeof state.ready !== 'boolean' || !Array.isArray(state.checks)
     || !Number.isSafeInteger(state.evidence_max_age_seconds) || (state.evidence_max_age_seconds ?? 0) <= 0) {
-    throw new Error('Labby returned an invalid first-use status. Refresh to try again.')
+    throw new Error("Labby's answer could not be read. Refresh to try again.")
   }
   const names = new Set<string>()
   for (const item of state.checks) {
@@ -26,7 +26,7 @@ export function parseReadinessState(value: unknown): ReadinessState {
       || (item.resource_id !== null && typeof item.resource_id !== 'string')
       || (item.status === 'deferred' && item.check !== 'selected_clients')
       || (item.status === 'verified' && (item.verified_at === null || !item.resource_id?.trim()))) {
-      throw new Error('Labby returned invalid first-use evidence. Refresh to try again.')
+      throw new Error("Labby's answer could not be read. Refresh to try again.")
     }
     names.add(item.check)
   }

@@ -171,7 +171,7 @@ const MOCK_SERVICES: Record<string, ServiceSchema> = {
   apprise: {
     name: 'apprise',
     display_name: 'Apprise',
-    description: 'Notification gateway.',
+    description: 'Sends notifications.',
     category: 'Notifications',
     supports_multi_instance: true,
     default_port: 8000,
@@ -369,21 +369,21 @@ export const MOCK_SETTINGS_SCHEMA: SettingsSchemaResponse = {
   schema_version: 1,
   sections: [
     { id: 'core', label: 'Core', description: 'Env-backed process defaults.', advanced: false },
-    { id: 'authentication', label: 'Authentication', description: 'Browser sign-in administrators.', advanced: false },
-    { id: 'features', label: 'Features', description: 'Runtime feature gates.', advanced: false },
+    { id: 'authentication', label: 'Sign-in', description: 'Browser sign-in administrators.', advanced: false },
+    { id: 'features', label: 'Features', description: 'Features you can turn on.', advanced: false },
     { id: 'advanced', label: 'Advanced', description: 'Advanced settings.', advanced: true },
   ],
   fields: [
-    { key: 'LABBY_LOG', label: 'Log filter', description: 'Tracing filter directive.', section: 'core', backend: 'env', control: 'text', risk: 'restart', write_policy: 'editable', apply_mode: 'restart', secret: false, required: false, env_override: null, min: null, max: null, options: [], example: 'labby=info' },
+    { key: 'LABBY_LOG', label: 'Log filter', description: 'What Labby writes to its logs, and how much.', section: 'core', backend: 'env', control: 'text', risk: 'restart', write_policy: 'editable', apply_mode: 'restart', secret: false, required: false, env_override: null, min: null, max: null, options: [], example: 'labby=info' },
     { key: 'LABBY_AUTH_ADMIN_EMAIL', label: 'Administrators', description: 'Emails whose browser sign-in receives full admin access.', section: 'authentication', backend: 'env', control: 'string_list', risk: 'security_sensitive', write_policy: 'editable', apply_mode: 'restart', secret: false, required: true, env_override: null, min: null, max: null, options: [], example: 'owner@example.com' },
     { key: 'gateway.auto_reconnect', label: 'Bring lost servers back', description: 'Connect again by itself to a server that went away.', section: 'features', backend: 'config_toml', control: 'bool', risk: 'low', write_policy: 'editable', apply_mode: 'immediate', secret: false, required: false, env_override: null, min: null, max: null, options: [], example: 'false' },
-    { key: 'auth', label: 'Auth config', description: 'Redacted auth settings.', section: 'advanced', backend: 'config_toml', control: 'read_only', risk: 'security_sensitive', write_policy: 'secret_write_only_future', apply_mode: 'read_only', secret: true, required: false, env_override: null, min: null, max: null, options: [], example: null },
+    { key: 'auth', label: 'Sign-in settings', description: 'Sign-in settings, secrets hidden.', section: 'advanced', backend: 'config_toml', control: 'read_only', risk: 'security_sensitive', write_policy: 'secret_write_only_future', apply_mode: 'read_only', secret: true, required: false, env_override: null, min: null, max: null, options: [], example: null },
   ],
 }
 
 export const MOCK_ENV_SCHEMA: EnvSettingSpec[] = [
-  { service: 'labby', key: 'LABBY_LOG', required: false, secret: false, description: 'Tracing filter directive.', example: 'labby=info', editable: true },
-  { service: 'setup', key: 'LABBY_MCP_HTTP_TOKEN', required: true, secret: true, description: 'Bearer token.', example: '<token>', editable: false },
+  { service: 'labby', key: 'LABBY_LOG', required: false, secret: false, description: 'What Labby writes to its logs, and how much.', example: 'labby=info', editable: true },
+  { service: 'setup', key: 'LABBY_MCP_HTTP_TOKEN', required: true, secret: true, description: 'Access token.', example: '<token>', editable: false },
 ]
 
 function mockSettingsState(section: string, updates: SettingsUpdateEntry[] = []): SettingsState {

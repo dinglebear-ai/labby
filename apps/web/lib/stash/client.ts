@@ -60,7 +60,7 @@ export async function listFolders(cursor?: string, signal?: AbortSignal): Promis
   const query = new URLSearchParams()
   if (cursor !== undefined) query.set('cursor', cursor)
   const page = await parse<StashFolderPage>(await request(`/folders?${query}`, { signal }))
-  if (!Array.isArray(page.folders)) throw new StashError('The folder catalog response was invalid.', 502, 'invalid_response')
+  if (!Array.isArray(page.folders)) throw new StashError('The list of folders could not be read.', 502, 'invalid_response')
   return page
 }
 

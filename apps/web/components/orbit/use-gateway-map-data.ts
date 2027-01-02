@@ -3,6 +3,7 @@
 import { useGateways } from '@/lib/hooks/use-gateways'
 import { useDashboardMetrics } from '@/lib/hooks/use-dashboard-metrics'
 import { useConnectedClients } from '@/lib/hooks/use-connected-clients'
+import { describeGatewayOperationalState } from '@/lib/gateway-operational-state'
 import type { Gateway, ConnectedClient } from '@/lib/types/gateway'
 import type { UpstreamUsage } from '@/lib/types/metrics'
 import type { MapClient, MapServer } from './gateway-map-layout'
@@ -34,7 +35,7 @@ export type MapReads = { servers: MapRead; calls: MapRead; clients: MapRead }
 
 export const ALL_READ: MapReads = { servers: 'ready', calls: 'ready', clients: 'ready' }
 
-const READ_NAMES: Record<keyof MapReads, string> = { servers: 'server list', calls: 'call counts', clients: 'connected clients' }
+const READ_NAMES: Record<keyof MapReads, string> = { servers: 'server list', calls: 'call counts', clients: 'connected apps' }
 
 const SOURCES = Object.keys(READ_NAMES) as Array<keyof MapReads>
 
@@ -94,7 +95,9 @@ export function joinServers(gateways: readonly Gateway[], upstreams: readonly Up
       id: gateway.id,
       name: gateway.name,
       connected: gateway.enabled !== false && Boolean(gateway.status?.connected),
-      healthy: Boolean(gateway.status?.healthy),
+      // The maps follow the same rule as every list: a connected server can still need attention.
+      healthy: Boolean(gateway.status) && !describeGatewayOperationalState(gateway).needsAttention,
+      ...(gateway.status ? { state: describeGatewayOperationalState(gateway).label } : {}),
       calls: row?.calls ?? 0,
       failed: row?.failed ?? 0,
       ...(typeof row?.avgMs === 'number' ? { avgMs: row.avgMs } : {}),
@@ -118,7 +121,7 @@ export function clientNodes(clients: readonly ConnectedClient[]): MapClient[] {
     const existing = byKey.get(key)
     const sessions = (existing?.sessions ?? 0) + 1
     if (!existing || (existing.lastSeenAt ?? '') < lastSeenAt) {
-      byKey.set(key, { key, name: client.client_name ?? 'Unknown client', lastSeenAt, sessions, raw: client })
+      byKey.set(key, { key, name: client.client_name ?? 'Unknown app', lastSeenAt, sessions, raw: client })
     } else {
       existing.sessions = sessions
     }

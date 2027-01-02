@@ -23,7 +23,7 @@ impl CreationPrompt for TerminalPrompt {
     fn use_http(&mut self) -> Result<bool> {
         Ok(prompt::menu(|| {
             Select::new()
-                .with_prompt("Upstream transport")
+                .with_prompt("How to connect")
                 .items(["HTTP MCP server", "Local stdio program"])
                 .default(0)
                 .interact()
@@ -33,11 +33,11 @@ impl CreationPrompt for TerminalPrompt {
         let invocation = invocation.replacen("labby ", &format!("labby {}", self.selectors), 1);
         writeln!(
             std::io::stderr().lock(),
-            "Equivalent command (sensitive values are redacted):\n  {invocation}"
+            "The same as a command (secrets are hidden):\n  {invocation}"
         )?;
         Ok(prompt::menu(|| {
             Confirm::new()
-                .with_prompt("Add this upstream server?")
+                .with_prompt("Add this server?")
                 .default(false)
                 .interact()
         })?)
@@ -125,10 +125,10 @@ fn complete_with(
         return Ok(());
     }
     if !interactive {
-        return Err(invalid("Missing upstream name or transport. Use labby server add NAME --url URL, or --command PROGRAM. Guided input requires an interactive terminal without --json or --no-input. No operation was executed.").into());
+        return Err(invalid("The name, or how to connect, is missing. Use labby server add NAME --url URL, or --command PROGRAM. To be asked step by step, run it in a terminal without --json or --no-input. Nothing was done.").into());
     }
     if args.name.is_empty() {
-        args.name = prompt.text("Upstream name")?.trim().to_owned();
+        args.name = prompt.text("Name of the server")?.trim().to_owned();
     }
     if args.url.is_none() && args.command.is_none() {
         if prompt.use_http()? {
@@ -149,12 +149,14 @@ fn complete_with(
             .or(args.command.as_ref())
             .is_none_or(|value| value.is_empty())
     {
-        return Err(invalid("Name and transport must not be empty. No upstream was added.").into());
+        return Err(
+            invalid("The name and how to connect are both needed. No server was added.").into(),
+        );
     }
     if !prompt.confirm(&invocation(args))? {
         return Err(crate::dispatch::error::ToolError::Sdk {
             sdk_kind: "confirmation_required".into(),
-            message: "Upstream creation was cancelled. No operation was executed.".into(),
+            message: "Cancelled. No server was added.".into(),
         }
         .into());
     }

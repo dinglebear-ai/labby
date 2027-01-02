@@ -25,13 +25,13 @@ export function gatewayHeaders(
 
 export function captureGatewayAuthority(signal?: AbortSignal, connectionId = 'local') {
   const authority = getSessionAuthority()
-  if (!authority) throw new DOMException('Authority is unavailable', 'InvalidStateError')
+  if (!authority) throw new DOMException('Labby does not know what you may do', 'InvalidStateError')
   return beginAuthorityRequest(authority, getBrowserSessionEpoch(), connectionId, signal)
 }
 
 export function assertGatewayAuthorityCurrent(generation: number) {
   if (generation !== getBrowserSessionEpoch()) {
-    throw new DOMException('Authority or project context changed', 'AbortError')
+    throw new DOMException('You switched account or project', 'AbortError')
   }
 }
 

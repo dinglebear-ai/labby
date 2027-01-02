@@ -14,7 +14,7 @@ Object.defineProperty(globalThis, 'self', { configurable: true, value: testWindo
 
 const originalFetch = globalThis.fetch
 const name = 'files & more'
-const ITEMS = ['View in Logs', 'Generate skill', 'Server settings', 'Copy client config']
+const ITEMS = ['View in Logs', 'Generate skill', 'Server settings', 'Copy settings for your app']
 let pushed: string[] = []
 let copied: string[] = []
 let view: { container: HTMLElement; unmount: () => Promise<void> }
@@ -129,7 +129,7 @@ test('the More menu is worked from the keyboard', async () => {
   assert.deepEqual(shown(), ITEMS)
   assert.equal(document.activeElement?.textContent?.trim(), 'View in Logs')
   await key('End')
-  assert.equal(document.activeElement?.textContent?.trim(), 'Copy client config')
+  assert.equal(document.activeElement?.textContent?.trim(), 'Copy settings for your app')
   await key('ArrowUp')
   await key('Enter')
   assertClosed()
@@ -153,7 +153,7 @@ test('each More action still does its job and closes the menu', async () => {
   assert.deepEqual(pushed, ['/create?gateway=files%20%26%20more&intent=generate-skill'])
 
   await openMenu()
-  await click(item('Copy client config')!)
+  await click(item('Copy settings for your app')!)
   assertClosed()
   assert.equal(copied.length, 1)
   assert.ok(JSON.parse(copied[0]))

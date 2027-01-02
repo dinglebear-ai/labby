@@ -35,14 +35,14 @@ pub enum GatewayCommand {
     /// Manage reusable gateway capability loadouts.
     #[command(skip)]
     Loadout(GatewayLoadoutArgs),
-    /// Reload gateways from config and reconcile runtime state.
+    /// Read the settings again and bring the servers in line with them.
     Reload,
-    /// Report authoritative daemon reachability and upstream runtime state.
+    /// Say whether Labby answers and how its servers are doing.
     Status,
     /// Manage upstream MCP server lifecycle and OAuth.
     #[command(skip)]
     Mcp(GatewayMcpArgs),
-    /// Inspect inbound MCP clients/sessions connected to this gateway.
+    /// See which apps are connected to this Labby.
     #[command(name = "sessions")]
     Clients(GatewayClientsArgs),
     /// Scan the machine for MCP server configs from known editors and tools (read-only)
@@ -54,7 +54,7 @@ pub enum GatewayCommand {
     /// Manage pending discovered servers waiting for approval
     #[command(skip)]
     Pending(GatewayPendingArgs),
-    /// Show resolved public URL configuration (app and MCP gateway)
+    /// Show Labby's public addresses
     #[command(name = "urls")]
     PublicUrls,
     /// Search, inspect, and execute Code Mode snippets through dispatch
@@ -66,7 +66,7 @@ pub enum GatewayCommand {
     /// Inspect and manage Agent Skills exposed by gateway upstreams.
     #[command(skip)]
     Skills(GatewaySkillsArgs),
-    /// Query gateway upstream call-usage telemetry.
+    /// See how the servers' tools were used.
     Usage(GatewayUsageArgs),
 }
 
@@ -78,16 +78,16 @@ pub struct GatewayLoadoutArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum GatewayLoadoutCommand {
-    /// List configured Loadouts.
+    /// List your Loadouts.
     List,
-    /// Get one Loadout.
+    /// Show one Loadout.
     Get(GatewayLoadoutNameArgs),
-    /// Add a reusable Loadout.
+    /// Add a Loadout.
     Add(GatewayLoadoutCreateArgs),
-    /// Patch selected Loadout fields without resetting unspecified fields.
+    /// Change only what you give, and keep the rest.
     #[command(name = "set")]
     Update(GatewayLoadoutUpdateArgs),
-    /// Remove an unreferenced Loadout.
+    /// Remove a Loadout that nothing uses.
     Remove(GatewayLoadoutRemoveArgs),
 }
 
@@ -99,7 +99,7 @@ pub struct GatewayLoadoutNameArgs {
 #[derive(Debug, Args)]
 pub struct GatewayLoadoutRemoveArgs {
     pub name: String,
-    /// Stage removal for restart after protected-route references have been staged away.
+    /// Remove it at the next restart, once no public address uses it any more.
     #[arg(long)]
     pub stage_for_restart: bool,
 }
@@ -109,34 +109,34 @@ pub struct GatewayLoadoutCreateArgs {
     pub name: String,
     #[arg(long)]
     pub description: Option<String>,
-    /// Upstream names selected by this Loadout. Repeat or comma-separate.
+    /// Servers in this Loadout. Repeat or separate with commas.
     #[arg(long = "upstream", value_delimiter = ',')]
     pub upstreams: Vec<String>,
-    /// Built-in Labby services selected by this Loadout. Repeat or comma-separate.
+    /// Labby's own services in this Loadout. Repeat or separate with commas.
     #[arg(long = "service", value_delimiter = ',')]
     pub services: Vec<String>,
-    /// Hold only this skill, by `skill://` URI. Repeat or comma-separate.
+    /// Only this skill, by `skill://` address. Repeat or separate with commas.
     #[arg(long = "skill", value_delimiter = ',', conflicts_with = "no_skills")]
     pub skills: Vec<String>,
-    /// Hold only this snippet, by name. Repeat or comma-separate.
+    /// Only this snippet, by name. Repeat or separate with commas.
     #[arg(long = "snippet", value_delimiter = ',')]
     pub snippets: Vec<String>,
-    /// Hold only this File Stash file, by ID. Repeat or comma-separate.
+    /// Only this Stash file, by ID. Repeat or separate with commas.
     #[arg(long = "file", value_delimiter = ',')]
     pub files: Vec<String>,
-    /// Hide direct MCP Tools on this Loadout.
+    /// Hide the tools in this Loadout.
     #[arg(long)]
     pub no_tools: bool,
-    /// Hide MCP Resources on this Loadout. Skills require Resources.
+    /// Hide the resources in this Loadout. Skills need resources.
     #[arg(long)]
     pub no_resources: bool,
-    /// Hide MCP Prompts on this Loadout.
+    /// Hide the prompts in this Loadout.
     #[arg(long)]
     pub no_prompts: bool,
-    /// Hide Agent Skills on this Loadout.
+    /// Hide the Agent Skills in this Loadout.
     #[arg(long)]
     pub no_skills: bool,
-    /// Expose Code Mode on this Loadout.
+    /// Share Code Mode in this Loadout.
     #[arg(long)]
     pub code_mode: bool,
 }
@@ -150,54 +150,54 @@ pub struct GatewayLoadoutUpdateArgs {
     pub description: Option<String>,
     #[arg(long, conflicts_with = "description")]
     pub clear_description: bool,
-    /// Replace upstream selection. Repeat or comma-separate.
+    /// Replace the servers. Repeat or separate with commas.
     #[arg(
         long = "upstream",
         value_delimiter = ',',
         conflicts_with = "clear_upstreams"
     )]
     pub upstreams: Vec<String>,
-    /// Clear all selected upstreams.
+    /// Remove all servers.
     #[arg(long, conflicts_with = "upstreams")]
     pub clear_upstreams: bool,
-    /// Replace service selection. Repeat or comma-separate.
+    /// Replace Labby's own services. Repeat or separate with commas.
     #[arg(
         long = "service",
         value_delimiter = ',',
         conflicts_with = "clear_services"
     )]
     pub services: Vec<String>,
-    /// Clear all selected built-in services.
+    /// Remove all of Labby's own services.
     #[arg(long, conflicts_with = "services")]
     pub clear_services: bool,
-    /// Replace the skills this Loadout holds. Repeat or comma-separate.
+    /// Replace the skills. Repeat or separate with commas.
     #[arg(
         long = "skill",
         value_delimiter = ',',
         conflicts_with = "clear_skill_list"
     )]
     pub skills: Vec<String>,
-    /// Drop the skill list: every skill of the selection is held again.
+    /// Drop the list of skills, so that every skill of these servers is in it again.
     #[arg(long)]
     pub clear_skill_list: bool,
-    /// Replace the snippets this Loadout holds. Repeat or comma-separate.
+    /// Replace the snippets. Repeat or separate with commas.
     #[arg(
         long = "snippet",
         value_delimiter = ',',
         conflicts_with = "clear_snippet_list"
     )]
     pub snippets: Vec<String>,
-    /// Drop the snippet list: no saved snippet is held.
+    /// Drop the list of snippets, so that none is in it.
     #[arg(long)]
     pub clear_snippet_list: bool,
-    /// Replace the File Stash files this Loadout holds. Repeat or comma-separate.
+    /// Replace the Stash files. Repeat or separate with commas.
     #[arg(
         long = "file",
         value_delimiter = ',',
         conflicts_with = "clear_file_list"
     )]
     pub files: Vec<String>,
-    /// Drop the file list: no Stash file is held, unless the `stash` service is selected.
+    /// Drop the list of files, so that none is in it, unless the `stash` service is chosen.
     #[arg(long)]
     pub clear_file_list: bool,
     #[arg(long, action = clap::ArgAction::Set)]
@@ -210,7 +210,8 @@ pub struct GatewayLoadoutUpdateArgs {
     pub expose_skills: Option<bool>,
     #[arg(long, action = clap::ArgAction::Set)]
     pub expose_code_mode: Option<bool>,
-    /// Stage this Loadout patch for the next Labby restart. Required when the Loadout is mounted by an enabled protected route.
+    /// Save the change for the next restart. Needed when a public address that is on uses this
+    /// Loadout.
     #[arg(long)]
     pub stage_for_restart: bool,
 }
@@ -237,7 +238,7 @@ pub enum GatewaySkillsCommand {
 
 #[derive(Debug, Args)]
 pub struct GatewaySkillsListArgs {
-    /// Limit the operator view to one upstream.
+    /// Show only one server.
     #[arg(long)]
     pub upstream: Option<String>,
 }
@@ -250,7 +251,7 @@ pub struct GatewaySkillsUpstreamArgs {
 #[derive(Debug, Args)]
 pub struct GatewaySkillsTrustArgs {
     pub upstream: String,
-    /// Skip the trust confirmation prompt.
+    /// Trust it without asking.
     #[arg(short = 'y', long, alias = "no-confirm")]
     pub yes: bool,
 }
@@ -258,7 +259,7 @@ pub struct GatewaySkillsTrustArgs {
 #[derive(Debug, Args)]
 pub struct GatewaySkillsExposeArgs {
     pub upstream: String,
-    /// Exact skill name or wildcard pattern. Repeat to build the allowlist.
+    /// Name of a skill, or a pattern with *. Repeat for more.
     #[arg(long = "pattern", required = true)]
     pub patterns: Vec<String>,
 }
@@ -271,9 +272,9 @@ pub struct GatewayUsageArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum GatewayUsageCommand {
-    /// Aggregated totals, error rate, top tools, top actors.
+    /// Totals, share of errors, most used tools and most active people.
     Metrics(GatewayUsageMetricsArgs),
-    /// Raw call records, newest first.
+    /// Each call, newest first.
     Calls(GatewayUsageCallsArgs),
 }
 
@@ -285,37 +286,37 @@ pub struct GatewayUsageMetricsArgs {
     pub until_unix: Option<i64>,
     #[arg(long)]
     pub upstream: Option<String>,
-    /// Restrict to one qualified upstream::tool target.
+    /// Show only one tool, written as server::tool.
     #[arg(long)]
     pub tool: Option<String>,
-    /// Restrict to one capability family.
+    /// Show only one kind, such as tools or prompts.
     #[arg(long)]
     pub capability: Option<String>,
-    /// Restrict to one operation name.
+    /// Show only one action.
     #[arg(long)]
     pub operation: Option<String>,
-    /// Restrict by OAuth subject scoping (`true` or `false`).
+    /// Show only calls made with a person's own sign-in (`true`) or without (`false`).
     #[arg(long)]
     pub subject_scoped: Option<bool>,
-    /// Restrict to one actor subject.
+    /// Show only one person.
     #[arg(long)]
     pub actor: Option<String>,
-    /// Restrict to one outcome; failed matches every non-ok outcome.
+    /// Show only one result; failed means everything that did not work.
     #[arg(long)]
     pub outcome: Option<String>,
-    /// Case-insensitive search across target, operation, actor, and outcome.
+    /// Search in tools, actions, people and results. Capitals do not matter.
     #[arg(long)]
     pub search: Option<String>,
-    /// Return this many complete-window time buckets (max 168).
+    /// Split the time into this many equal parts (max 168).
     #[arg(long)]
     pub bucket_count: Option<usize>,
-    /// IANA zone name for DST-correct local-hour aggregation.
+    /// Your time zone, such as Europe/Paris, to group by local hour.
     #[arg(long)]
     pub timezone: Option<String>,
-    /// Minutes east of UTC fallback when --timezone is omitted (-1440 to 1440).
+    /// Minutes ahead of UTC, when --timezone is left out (-1440 to 1440).
     #[arg(long, allow_hyphen_values = true)]
     pub timezone_offset_minutes: Option<i32>,
-    /// Include stable facets; errors if any facet exceeds 1000 values.
+    /// Also list the values you can filter by; fails if there are more than 1000 of one kind.
     #[arg(long)]
     pub include_facets: bool,
 }
@@ -328,36 +329,36 @@ pub struct GatewayUsageCallsArgs {
     pub until_unix: Option<i64>,
     #[arg(long)]
     pub upstream: Option<String>,
-    /// Restrict to one qualified upstream::tool target.
+    /// Show only one tool, written as server::tool.
     #[arg(long)]
     pub tool: Option<String>,
-    /// Restrict to one capability family.
+    /// Show only one kind, such as tools or prompts.
     #[arg(long)]
     pub capability: Option<String>,
-    /// Restrict to one operation name.
+    /// Show only one action.
     #[arg(long)]
     pub operation: Option<String>,
-    /// Restrict by OAuth subject scoping (`true` or `false`).
+    /// Show only calls made with a person's own sign-in (`true`) or without (`false`).
     #[arg(long)]
     pub subject_scoped: Option<bool>,
-    /// Restrict to one actor subject.
+    /// Show only one person.
     #[arg(long)]
     pub actor: Option<String>,
-    /// Restrict to one outcome; failed matches every non-ok outcome.
+    /// Show only one result; failed means everything that did not work.
     #[arg(long)]
     pub outcome: Option<String>,
-    /// Case-insensitive search across target, operation, actor, and outcome.
+    /// Search in tools, actions, people and results. Capitals do not matter.
     #[arg(long)]
     pub search: Option<String>,
     #[arg(long)]
     pub limit: Option<usize>,
-    /// Continue from the opaque cursor returned by the previous page.
+    /// Go on from the end of the previous page.
     #[arg(long, conflicts_with = "offset")]
     pub cursor: Option<String>,
-    /// Include the exact number of rows matching the filters.
+    /// Also count all rows that match.
     #[arg(long)]
     pub include_total: bool,
-    /// Deprecated deep-offset pagination; use `--cursor` instead.
+    /// Old way to skip rows; use `--cursor` instead.
     #[arg(long)]
     pub offset: Option<usize>,
 }
@@ -374,10 +375,10 @@ pub struct GatewayEnrichArgs {
     pub provider: String,
     #[arg(long)]
     pub max_upstreams: Option<usize>,
-    /// Maximum duration, with a unit such as 30s or 2m.
+    /// How long it may take at most, such as 30s or 2m.
     #[arg(long = "timeout", value_parser = crate::cli::duration::milliseconds)]
     pub timeout_ms: Option<u64>,
-    /// Skip confirmation for provider-backed preview runs.
+    /// Do not ask before a preview that uses an AI provider.
     #[arg(short = 'y', long, alias = "no-confirm")]
     pub yes: bool,
 }
@@ -408,43 +409,43 @@ pub struct GatewayCodeArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum GatewayCodeCommand {
-    /// Search the Code Mode catalog without constructing a JavaScript payload.
+    /// Search what Code Mode can use, without writing JavaScript.
     Search {
-        /// Metadata search query.
+        /// What to search for.
         query: String,
-        /// Maximum number of results, from 1 through 50.
+        /// How many results at most, from 1 to 50.
         #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u16).range(1..=50))]
         limit: u16,
     },
-    /// Inspect a catalog entry's schema before using it.
+    /// See what a tool needs before you use it.
     Describe {
-        /// Qualified catalog path returned by code search.
+        /// The path that code search gave.
         path: String,
     },
-    /// Read gateway-wide Code Mode settings.
+    /// Show the Code Mode settings.
     Status,
-    /// Configure the sources and artifact families included by Code Mode search.
+    /// Choose what Code Mode's search looks through.
     #[command(name = "catalog")]
     SearchConfig {
         #[command(subcommand)]
         command: GatewayCodeSearchConfigCommand,
     },
-    /// Enable the gateway codemode MCP surface.
+    /// Turn on Code Mode.
     Enable,
-    /// Disable the gateway codemode MCP surface.
+    /// Turn off Code Mode.
     Disable,
-    /// Manage the explicit Code Mode MCP App UI while keeping text execution available.
+    /// Turn Code Mode's card on or off. Text results keep working.
     Ui {
         #[command(subcommand)]
         command: GatewayCodeUiCommand,
     },
-    /// Manage the read-only `codemode_read` MCP tool while keeping `codemode` available.
+    /// Turn the read-only `codemode_read` tool on or off. `codemode` keeps working.
     Read {
         #[command(subcommand)]
         command: GatewayCodeReadCommand,
     },
-    /// Execute a sandboxed JavaScript snippet that calls the typed
-    /// `codemode.<upstream>.<tool>` helpers (or `callTool` directly).
+    /// Run JavaScript in a closed-off place. It can call tools as `codemode.<server>.<tool>` (or
+    /// with `callTool`).
     #[command(name = "run")]
     Exec {
         #[arg(long, conflicts_with = "file", required_unless_present = "file")]
@@ -456,11 +457,11 @@ pub enum GatewayCodeCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum GatewayCodeSearchConfigCommand {
-    /// Read the effective Code Mode search policy.
+    /// Show what Code Mode's search looks through.
     Status,
-    /// Patch the effective Code Mode search policy without restarting the server.
+    /// Change what Code Mode's search looks through, without a restart.
     Set {
-        /// Include a search source. Repeat or pass a comma-separated list.
+        /// Search here too. Repeat or separate with commas.
         #[arg(
             long = "source",
             value_delimiter = ',',
@@ -468,10 +469,10 @@ pub enum GatewayCodeSearchConfigCommand {
             conflicts_with = "clear_sources"
         )]
         sources: Vec<String>,
-        /// Disable every search source.
+        /// Search nowhere.
         #[arg(long, conflicts_with = "sources")]
         clear_sources: bool,
-        /// Include an artifact family. Repeat or pass a comma-separated list.
+        /// Include this kind of artifact. Repeat or separate with commas.
         #[arg(
             long = "kind",
             value_delimiter = ',',
@@ -479,7 +480,7 @@ pub enum GatewayCodeSearchConfigCommand {
             conflicts_with = "clear_kinds"
         )]
         kinds: Vec<String>,
-        /// Disable every artifact family.
+        /// Include no artifacts.
         #[arg(long, conflicts_with = "kinds")]
         clear_kinds: bool,
     },
@@ -487,21 +488,21 @@ pub enum GatewayCodeSearchConfigCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum GatewayCodeUiCommand {
-    /// Read whether the explicit Code Mode MCP App UI is enabled.
+    /// Say whether Code Mode's card is on.
     Status,
-    /// Enable the explicit Code Mode MCP App UI.
+    /// Turn on Code Mode's card.
     Enable,
-    /// Disable the explicit Code Mode MCP App UI without disabling Code Mode.
+    /// Turn off Code Mode's card. Code Mode stays on.
     Disable,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum GatewayCodeReadCommand {
-    /// Read whether the `codemode_read` MCP tool is enabled.
+    /// Say whether the `codemode_read` tool is on.
     Status,
-    /// Advertise and accept the `codemode_read` MCP tool.
+    /// Turn on the `codemode_read` tool.
     Enable,
-    /// Hide and reject the `codemode_read` MCP tool without disabling Code Mode.
+    /// Turn off the `codemode_read` tool. Code Mode stays on.
     Disable,
 }
 
@@ -513,53 +514,53 @@ pub struct GatewayPendingArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum GatewayPendingCommand {
-    /// List discovered servers waiting for approval
+    /// List servers that wait for your approval
     List,
-    /// Approve a pending server and add it to the gateway (disabled by default)
+    /// Approve a server and add it (it starts turned off)
     Approve(GatewayPendingNameArgs),
-    /// Reject a pending server and tombstone it so it never re-appears
+    /// Reject a server so that it is never suggested again
     Reject(GatewayPendingNameArgs),
 }
 
 #[derive(Debug, Args)]
 pub struct GatewayPendingNameArgs {
     pub name: String,
-    /// Skip the destructive-action confirmation prompt.
+    /// Do not ask before doing this.
     #[arg(short = 'y', long, alias = "no-confirm")]
     pub yes: bool,
-    /// Print what would be done without executing.
+    /// Show what would happen without doing it.
     #[arg(long)]
     pub dry_run: bool,
 }
 
 #[derive(Debug, Args)]
 pub struct GatewayDiscoverArgs {
-    /// Limit scan to specific client kinds (comma-separated: cursor,claude-code,vscode,...)
+    /// Look only in these apps (comma-separated: cursor,claude-code,vscode,...)
     #[arg(long, value_delimiter = ',')]
     pub clients: Vec<String>,
-    /// Also show servers already present in the gateway config
+    /// Also show servers that Labby already has
     #[arg(long, default_value_t = false)]
     pub include_existing: bool,
-    /// Explain which clients and matching config paths produced the result.
+    /// Say which apps and files the results come from.
     #[arg(long, default_value_t = false)]
     pub explain: bool,
 }
 
 #[derive(Debug, Args)]
 pub struct GatewayImportArgs {
-    /// Import every discovered server not already in the gateway config
+    /// Add every server found that Labby does not have yet
     #[arg(long, default_value_t = false)]
     pub all: bool,
-    /// Specific server names to import (space-separated)
+    /// Names of the servers to add (space-separated)
     #[arg(long = "name")]
     pub names: Vec<String>,
-    /// Limit discovery to specific client kinds (comma-separated)
+    /// Look only in these apps (comma-separated)
     #[arg(long, value_delimiter = ',')]
     pub clients: Vec<String>,
-    /// Skip confirmation for the destructive config import.
+    /// Do not ask before adding them.
     #[arg(short = 'y', long, alias = "no-confirm")]
     pub yes: bool,
-    /// Preview the import plan without changing gateway configuration.
+    /// Show what would be added without changing anything.
     #[arg(long)]
     pub dry_run: bool,
 }
@@ -571,129 +572,126 @@ pub struct GatewayGetArgs {
 
 #[derive(Debug, Args)]
 pub struct GatewayTestArgs {
-    /// Name of the configured upstream to test.
+    /// Name of the server to test.
     #[arg(required = true)]
     pub name: Option<String>,
 }
 
 #[derive(Debug, Args)]
 pub struct GatewayAddArgs {
-    /// Unique upstream name. Missing values can be filled interactively.
+    /// A name no other server has. What you leave out is asked for.
     #[arg(default_value = "", hide_default_value = true)]
     pub name: String,
-    /// HTTP(S) URL for a remote MCP server (mutually exclusive with --command).
+    /// Web address of a server elsewhere (not with --command).
     #[arg(long, conflicts_with = "command")]
     pub url: Option<String>,
-    /// Stdio command to launch for a local MCP server (mutually exclusive with --url).
+    /// Command that starts a server on this machine (not with --url).
     #[arg(long, conflicts_with = "url")]
     pub command: Option<String>,
-    /// Additional arguments passed to the stdio command (repeat for multiple).
+    /// Extra words for the command (repeat for more).
     #[arg(long = "arg")]
     pub args: Vec<String>,
-    /// Environment variable name whose value is used as the upstream bearer token.
+    /// Name of the environment variable that holds the server's access token.
     #[arg(long)]
     pub bearer_token_env: Option<String>,
-    /// JSON object mapping custom HTTP header names to environment variable names.
+    /// JSON that says which environment variable fills each extra HTTP header.
     #[arg(long, value_parser = parse_headers_env)]
     pub headers_env: Option<std::collections::BTreeMap<String, String>>,
-    /// Secret stdio environment variable to set (repeat for multiple).
+    /// Secret environment variable for the server's command (repeat for more).
     ///
-    /// Each `--env NAME` reads its value from standard input, one value per
-    /// line in flag order (LF or CRLF; final newline optional). Values never
-    /// come from the command line, are never echoed, and are stored write-only
-    /// in the gateway credential file. A terminal on stdin is refused.
+    /// Each `--env NAME` reads its value from standard input, one value per line in the order of
+    /// the flags (LF or CRLF; the last line break can be left out). Values are never typed on the
+    /// command line or shown, and can't be read back after they are saved. It does not work typed
+    /// into a terminal.
     #[arg(long = "env", value_name = "NAME")]
     pub env: Vec<String>,
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     pub proxy_resources: bool,
-    /// Aggregate this upstream's Agent Skills (SEP-2640) through the gateway.
+    /// Share this server's Agent Skills (SEP-2640) through Labby.
     ///
-    /// Defaults to false, unlike the other proxy flags: an upstream's skills
-    /// carry instructions an agent will act on, so aggregating them is a
-    /// deliberate trust decision. Without this flag there is no way to turn it
-    /// on from the CLI at all.
+    /// Off unless you ask for it, unlike the other options. Skills tell an agent what to do, so
+    /// share them only from servers you trust.
     #[arg(long, default_value_t = false, action = clap::ArgAction::Set)]
     pub proxy_skills: bool,
-    /// Pass this upstream's MCP App widgets (`ui://` resources) through.
+    /// Show this server's MCP cards (`ui://` resources).
     ///
-    /// Defaults to false: every proxied widget shares Labby's one MCP
-    /// connection and can call any app-visible tool on it, so trusting an
-    /// upstream's UI is a deliberate decision.
+    /// Off unless you ask for it. All cards share Labby's one connection and can use any tool that
+    /// cards may use, so show them only from servers you trust.
     #[arg(long, default_value_t = false, action = clap::ArgAction::Set)]
     pub proxy_apps: bool,
-    /// Let people who are not administrators use this upstream.
+    /// Let people who are not administrators use this server.
     ///
-    /// Defaults to false. A local command, a Unix socket or a saved credential
-    /// acts with this installation's own access for everybody who calls it, so
-    /// only administrators can use such an upstream until it is shared.
+    /// Off unless you ask for it. A command on this machine, a Unix socket or a saved key acts with
+    /// Labby's own access for everybody who uses it, so only administrators can use such a server
+    /// until you share it.
     #[arg(long, default_value_t = false, action = clap::ArgAction::Set)]
     pub share_with_members: bool,
-    /// Initial skill-name exposure allowlist. Repeat for multiple patterns.
+    /// Skills to share, by name. Repeat for more.
     #[arg(long = "expose-skill")]
     pub expose_skills: Vec<String>,
-    /// Preview the proposed configuration without contacting or changing a gateway.
+    /// Show what would be saved, without connecting or changing anything.
     #[arg(long)]
     pub dry_run: bool,
 }
 
 #[derive(Debug, Args)]
 pub struct GatewayUpdateArgs {
-    /// Name of the gateway upstream to update.
+    /// Name of the server to change.
     pub name: String,
-    /// Rename the gateway upstream to this new name.
+    /// New name for the server.
     #[arg(long)]
     pub new_name: Option<String>,
-    /// New HTTP(S) URL for a remote MCP server.
+    /// New web address of the server.
     #[arg(long, conflicts_with = "command")]
     pub url: Option<String>,
-    /// Clear the HTTP(S) URL from this gateway.
+    /// Remove the web address.
     #[arg(long, conflicts_with = "url")]
     pub clear_url: bool,
-    /// New stdio command for a local MCP server.
+    /// New command that starts the server.
     #[arg(long, conflicts_with = "url")]
     pub command: Option<String>,
-    /// Clear the stdio command from this gateway.
+    /// Remove the command.
     #[arg(long, conflicts_with = "command")]
     pub clear_command: bool,
-    /// Replace all command arguments with these values (repeat for multiple).
+    /// Replace all words for the command (repeat for more).
     #[arg(long = "arg")]
     pub args: Vec<String>,
-    /// Environment variable name whose value is used as the upstream bearer token.
+    /// Name of the environment variable that holds the server's access token.
     #[arg(long)]
     pub bearer_token_env: Option<String>,
-    /// JSON object mapping custom HTTP header names to environment variable names.
+    /// JSON that says which environment variable fills each extra HTTP header.
     #[arg(long, value_parser = parse_headers_env)]
     pub headers_env: Option<std::collections::BTreeMap<String, String>>,
-    /// Clear the upstream bearer token environment variable name.
+    /// Remove the access token's environment variable name.
     #[arg(long, conflicts_with = "bearer_token_env")]
     pub clear_bearer_token_env: bool,
-    /// Clear all environment-backed custom HTTP headers.
+    /// Remove all extra HTTP headers.
     #[arg(long, conflicts_with = "headers_env")]
     pub clear_headers_env: bool,
-    /// Secret stdio environment variable to set (repeat for multiple).
+    /// Secret environment variable for the server's command (repeat for more).
     ///
-    /// Each `--env NAME` reads its value from standard input, one value per
-    /// line in flag order (LF or CRLF; final newline optional). Values never
-    /// come from the command line, are never echoed, and are stored write-only
-    /// in the gateway credential file. A terminal on stdin is refused.
+    /// Each `--env NAME` reads its value from standard input, one value per line in the order of
+    /// the flags (LF or CRLF; the last line break can be left out). Values are never typed on the
+    /// command line or shown, and can't be read back after they are saved. It does not work typed
+    /// into a terminal.
     /// Adds or replaces the named values and keeps every other env entry.
     #[arg(long = "env", value_name = "NAME")]
     pub env: Vec<String>,
     #[arg(long)]
     pub proxy_resources: Option<bool>,
-    /// Turn Agent Skills aggregation on or off for this upstream.
+    /// Share this server's Agent Skills, or stop sharing them.
     #[arg(long)]
     pub proxy_skills: Option<bool>,
-    /// Trust or stop trusting this upstream's MCP App widgets.
+    /// Trust this server's MCP cards, or stop trusting them.
     #[arg(long)]
     pub proxy_apps: Option<bool>,
-    /// Let people who are not administrators use this upstream, or stop that.
+    /// Let people who are not administrators use this server, or stop that.
     #[arg(long)]
     pub share_with_members: Option<bool>,
-    /// Replace the skill-name exposure allowlist. Repeat for multiple patterns.
+    /// Replace the list of skills to share. Repeat for more.
     #[arg(long = "expose-skill", conflicts_with = "clear_expose_skills")]
     pub expose_skills: Vec<String>,
-    /// Clear the skill-name allowlist and expose all validated Skills.
+    /// Drop the list and share every skill that passed the check.
     #[arg(long, conflicts_with = "expose_skills")]
     pub clear_expose_skills: bool,
 }
@@ -701,10 +699,10 @@ pub struct GatewayUpdateArgs {
 #[derive(Debug, Args)]
 pub struct GatewayRemoveArgs {
     pub name: String,
-    /// Skip the destructive-action confirmation prompt.
+    /// Do not ask before doing this.
     #[arg(short = 'y', long, alias = "no-confirm")]
     pub yes: bool,
-    /// Print what would be done without executing.
+    /// Show what would happen without doing it.
     #[arg(long)]
     pub dry_run: bool,
 }
@@ -717,18 +715,18 @@ pub struct GatewayProtectedRouteArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum GatewayProtectedRouteCommand {
-    /// List Gateway-managed public MCP routes protected by Labby OAuth.
+    /// List the public MCP addresses that need a sign-in.
     List,
-    /// Get one Gateway-managed protected MCP route.
+    /// Show one of these addresses.
     Get(GatewayProtectedRouteNameArgs),
-    /// Add a Gateway-managed protected MCP route.
+    /// Add a public MCP address that needs a sign-in.
     Add(GatewayProtectedRouteUpsertArgs),
-    /// Replace a Gateway-managed protected MCP route.
+    /// Replace one of these addresses.
     #[command(name = "replace")]
     Update(GatewayProtectedRouteUpdateArgs),
-    /// Remove a Gateway-managed protected MCP route.
+    /// Remove one of these addresses.
     Remove(GatewayProtectedRouteRemoveArgs),
-    /// Validate a proposed protected MCP route without saving it.
+    /// Check an address without saving it.
     Test(GatewayProtectedRouteUpsertArgs),
 }
 
@@ -740,7 +738,7 @@ pub struct GatewayProtectedRouteNameArgs {
 #[derive(Debug, Args)]
 pub struct GatewayProtectedRouteRemoveArgs {
     pub name: String,
-    /// Persist a gateway-subset removal for the next Labby restart.
+    /// Save the removal for the next restart.
     #[arg(long)]
     pub stage_for_restart: bool,
 }
@@ -766,35 +764,35 @@ pub struct GatewayProtectedRouteUpdateArgs {
     pub scopes: Vec<String>,
     #[arg(long)]
     pub health_path: Option<String>,
-    /// Expose a scoped Labby gateway MCP surface instead of proxying one backend.
+    /// Share a part of this Labby here, instead of a single server.
     #[arg(long)]
     pub gateway_subset: bool,
-    /// Bind this gateway subset to an access-control project.
+    /// Let only people of this project use it.
     #[arg(long, conflicts_with = "clear_project_id")]
     pub project_id: Option<String>,
-    /// Explicitly remove the existing access-control project binding.
+    /// Remove the project, so that it is no longer limited to one.
     #[arg(long, conflicts_with = "project_id")]
     pub clear_project_id: bool,
-    /// Reuse a named Loadout for this gateway subset. Cannot be combined with inline target fields.
+    /// Use a saved Loadout for what is shared. Do not list servers as well.
     #[arg(long, conflicts_with_all = ["target_upstream", "target_service", "expose_code_mode"])]
     pub loadout: Option<String>,
-    /// Upstream names to expose for --gateway-subset. Repeat or comma-separate.
+    /// Servers to share with --gateway-subset. Repeat or separate with commas.
     #[arg(long, value_delimiter = ',')]
     pub target_upstream: Vec<String>,
-    /// Built-in Labby service names to expose for --gateway-subset. Repeat or comma-separate.
+    /// Labby's own services to share with --gateway-subset. Repeat or separate with commas.
     #[arg(long, value_delimiter = ',')]
     pub target_service: Vec<String>,
-    /// Expose codemode on this gateway subset.
+    /// Share Code Mode here too.
     #[arg(long)]
     pub expose_code_mode: bool,
-    /// Persist this route change for the next Labby restart instead of attempting a hot route mutation.
+    /// Save the change for the next restart instead of using it now.
     #[arg(long)]
     pub stage_for_restart: bool,
 }
 
 #[derive(Debug, Args)]
 pub struct GatewayProtectedRouteUpsertArgs {
-    /// Unique route name.
+    /// A name no other address has.
     pub name: String,
     #[arg(long, default_value_t = true)]
     pub enabled: bool,
@@ -812,25 +810,25 @@ pub struct GatewayProtectedRouteUpsertArgs {
     pub scopes: Vec<String>,
     #[arg(long)]
     pub health_path: Option<String>,
-    /// Expose a scoped Labby gateway MCP surface instead of proxying one backend.
+    /// Share a part of this Labby here, instead of a single server.
     #[arg(long)]
     pub gateway_subset: bool,
-    /// Bind this gateway subset to an access-control project.
+    /// Let only people of this project use it.
     #[arg(long)]
     pub project_id: Option<String>,
-    /// Reuse a named Loadout for this gateway subset. Cannot be combined with inline target fields.
+    /// Use a saved Loadout for what is shared. Do not list servers as well.
     #[arg(long, conflicts_with_all = ["target_upstream", "target_service", "expose_code_mode"])]
     pub loadout: Option<String>,
-    /// Upstream names to expose for --gateway-subset. Repeat or comma-separate.
+    /// Servers to share with --gateway-subset. Repeat or separate with commas.
     #[arg(long, value_delimiter = ',')]
     pub target_upstream: Vec<String>,
-    /// Built-in Labby service names to expose for --gateway-subset. Repeat or comma-separate.
+    /// Labby's own services to share with --gateway-subset. Repeat or separate with commas.
     #[arg(long, value_delimiter = ',')]
     pub target_service: Vec<String>,
-    /// Expose codemode on this gateway subset.
+    /// Share Code Mode here too.
     #[arg(long)]
     pub expose_code_mode: bool,
-    /// Persist this route for the next Labby restart instead of attempting a hot route mount.
+    /// Save it for the next restart instead of using it now.
     #[arg(long)]
     pub stage_for_restart: bool,
 }
@@ -849,9 +847,8 @@ pub struct GatewayClientsArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum GatewayClientsCommand {
-    /// List inbound MCP clients/sessions currently connected to this gateway.
-    /// Best-effort — reflects the most recently observed connect events, not
-    /// a strict live liveness view.
+    /// List the apps connected to this Labby. It goes by the last connections seen, so an app that
+    /// just left can still be listed.
     List,
 }
 
@@ -905,7 +902,7 @@ pub struct GatewayOauthUpstreamArgs {
 #[derive(Debug, Args)]
 pub struct GatewayOauthRevokeArgs {
     pub name: String,
-    /// Confirm revocation of a credential shared by Google MCP servers and inbound grants.
+    /// Confirm that you want to take back a sign-in that Google servers and people use.
     #[arg(long, default_value_t = false)]
     pub confirm: bool,
 }
@@ -932,7 +929,7 @@ pub struct GatewayMcpCleanupArgs {
 pub struct GatewayMcpRestartArgs {
     /// Name of the enabled upstream MCP server to reconnect.
     pub name: String,
-    /// Also stop processes that a leftover runtime started outside its own process group.
+    /// Also stop processes that an earlier run started outside its own group.
     #[arg(long, default_value_t = false)]
     pub aggressive: bool,
 }

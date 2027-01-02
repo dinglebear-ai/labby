@@ -43,7 +43,7 @@ test('replay previews current safe defaults, requires drift acknowledgment, and 
               body: 'async()=>({ok:true})',
               inputs: {
                 host: { ty: 'string', default: 'node' },
-                token: { ty: 'string', default: 'secret' },
+                token: { ty: 'string', default: 'fixture-private' },
               },
             }
           : body.action === 'snippets.preview'
@@ -89,7 +89,7 @@ test('replay previews current safe defaults, requires drift acknowledgment, and 
     const field =
       document.body.querySelector<HTMLTextAreaElement>('#preview-inputs')!
     assert.deepEqual(JSON.parse(field.value), { host: 'node' })
-    assert.doesNotMatch(document.body.textContent ?? '', /secret/)
+    assert.doesNotMatch(document.body.textContent ?? '', /fixture-private/)
     const run = Array.from(document.body.querySelectorAll('button')).find(
       (button) => button.textContent === 'Run now',
     )!
@@ -131,7 +131,7 @@ test('replay previews current safe defaults, requires drift acknowledgment, and 
       props.onChange({ target: { value: 'null' } })
     })
     await waitFor(() =>
-      assert.match(document.body.textContent ?? '', /Inputs must be a JSON object/),
+      assert.match(document.body.textContent ?? '', /The inputs have to be a JSON object/),
     )
     assert.ok(document.body.querySelector('#preview-inputs'))
   } finally {
@@ -177,7 +177,7 @@ test('non-object JSON stays editable without deriving input keys and recovers af
     for (const invalid of ['null', '["array-value"]', '"string-value"', '42']) {
       const requestsBeforeEdit = previews.length
       await assert.doesNotReject(() => edit(invalid), `${invalid} must remain editable`)
-      await waitFor(() => assert.match(document.body.querySelector('[role="alert"]')?.textContent ?? '', /Inputs must be a JSON object/))
+      await waitFor(() => assert.match(document.body.querySelector('[role="alert"]')?.textContent ?? '', /The inputs have to be a JSON object/))
       assert.equal(runButton().disabled, true)
       assert.equal(document.body.querySelector<HTMLTextAreaElement>('#preview-inputs')!.value, invalid)
       assert.deepEqual(JSON.parse(document.body.querySelector('pre')!.textContent!).keys, [])

@@ -10,16 +10,16 @@ pub struct LoginArgs {
     /// Filled from the invocation target selector before adapting to OAuth.
     #[arg(skip)]
     pub server: Option<String>,
-    /// Public HTTPS client metadata document for servers that require CIMD.
+    /// Address of Labby's public app details, for servers that ask for them (CIMD).
     #[arg(long, conflicts_with_all = ["client_id", "client_secret_env", "dynamic_registration"])]
     pub client_metadata_url: Option<String>,
-    /// Client identifier registered with the server in advance.
+    /// The app ID you already have at this server.
     #[arg(long, conflicts_with = "dynamic_registration")]
     pub client_id: Option<String>,
-    /// Environment variable containing the preregistered client secret.
+    /// Name of the environment variable that holds the app's secret.
     #[arg(long, requires = "client_id")]
     pub client_secret_env: Option<String>,
-    /// Use server-advertised dynamic registration instead of a saved selection.
+    /// Let the server register Labby by itself, instead of using a saved choice.
     #[arg(long)]
     pub dynamic_registration: bool,
 }

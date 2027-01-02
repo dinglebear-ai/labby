@@ -5,7 +5,7 @@ export type GatewaySaveRollback = (() => Promise<void>) | {
 
 export class GatewaySaveCompensationError extends Error {
   constructor(readonly rollbackError: unknown) {
-    super('The protected route failed and the server change could not be rolled back')
+    super('The protected address failed, and the change to the server could not be undone')
     this.name = 'GatewaySaveCompensationError'
   }
 }

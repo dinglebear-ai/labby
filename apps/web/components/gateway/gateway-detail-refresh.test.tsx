@@ -61,7 +61,7 @@ for (const initialFailure of [false, true]) {
   }
   try {
     if (initialFailure) {
-      await wait(() => assert.match(view.container.textContent ?? '', /Failed to load server/))
+      await wait(() => assert.match(view.container.textContent ?? '', /The server could not be loaded/))
       assert.match(view.container.textContent ?? '', /Temporary status outage/)
       assert.doesNotMatch(view.container.textContent ?? '', /Connection status may be out of date/)
       assert.ok(document.querySelector('[aria-label="Edit server"]') === null)
@@ -72,7 +72,7 @@ for (const initialFailure of [false, true]) {
     failDetail = true
     await act(async () => { await refresh?.().catch(() => undefined) })
     await wait(() => assert.match(view.container.textContent ?? '', /Connection status may be out of date/))
-    assert.doesNotMatch(view.container.textContent ?? '', /Failed to load server/)
+    assert.doesNotMatch(view.container.textContent ?? '', /The server could not be loaded/)
     assert.ok(document.querySelector('[aria-label="Edit server"]'), 'cached detail controls remain mounted')
     failDetail = false
     const retry = [...view.container.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Retry connection status')

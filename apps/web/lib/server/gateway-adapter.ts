@@ -294,12 +294,15 @@ function isNonEssentialCapabilityError(lastError: string): boolean {
   return false
 }
 
+const NEEDS_SIGN_IN = 'needs a sign-in or a key'
+
 function classifyWarning(lastError?: string) {
   if (!lastError) {
     return { code: 'connection_error', message: undefined }
   }
 
-  if (lastError.includes('Authentication is required')) {
+  // The server's own words, or how `humanizeProbeError` says them.
+  if (lastError.includes('Authentication is required') || lastError.includes(NEEDS_SIGN_IN)) {
     return { code: 'auth_required', message: lastError }
   }
 
@@ -330,22 +333,22 @@ export function humanizeProbeError(lastError: string | undefined, config: Backen
   const target = describeTarget(config)
 
   if (lastError.includes('Auth required')) {
-    return `Authentication is required by ${target}. Configure \`bearer_token_env\` with a valid upstream token, then reload this gateway.`
+    return `${target} ${NEEDS_SIGN_IN}. Add one on this server’s page, then try again.`
   }
 
   // The gateway leaves the address out of a failed request, so name the configured one.
   const url = extractReqwestUrl(lastError)
     ?? (lastError.includes('Client error: error sending request') ? target : undefined)
   if (url) {
-    return `Could not connect to ${url}. The upstream did not complete the MCP initialize request. Verify the server is running, reachable, and speaking MCP.`
+    return `Could not connect to ${url}. It did not answer. Check that the server is running and that its address is right.`
   }
 
   if (lastError.includes('No such file or directory')) {
-    return `The stdio command for ${config.name} could not start because a referenced file or path does not exist.`
+    return `The command for ${config.name} could not start, because a file it needs is not there.`
   }
 
   if (lastError.includes('timed out')) {
-    return `The gateway timed out while waiting for ${target} to respond during MCP initialization.`
+    return `${target} took too long to answer.`
   }
 
   return lastError.replace(TRANSPORT_TYPE_NAME, '')
@@ -651,8 +654,8 @@ export function probeStatusFromRuntime(runtime: BackendGatewayRuntimeView): Gate
     connected: false,
     healthy: false,
     last_error: lastError ?? (runtime.connected === false
-      ? 'This gateway is disconnected.'
-      : 'No capabilities (tools, resources, prompts, or skills) were discovered from this gateway.'),
+      ? 'This server is offline.'
+      : 'This server has no tools, resources, prompts or skills.'),
   }
 }
 

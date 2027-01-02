@@ -125,7 +125,7 @@ live-e2e tier="pr" seed="1":
     scripts/ci/labby-live-e2e.sh "{{tier}}" "{{seed}}"
 
 # Lint
-lint: skill-drift rust-toolchain-sync module-reachability
+lint: skill-drift rust-toolchain-sync module-reachability colors-check
     # --all-targets so tests/examples/benches are linted too. Without it the
     # `disallowed_methods` bans (Tool::new, Peer::list_all_*) do not cover test
     # code, which is exactly where fixtures reach for them.
@@ -147,6 +147,14 @@ rust-toolchain-sync:
 # Check hand-authored skills for known stale or unsafe patterns
 skill-drift:
     LAB_ALLOW_MISSING_DOZZLE=1 plugins/scripts/check-dozzle-skill
+
+# Put the colors of docs/design/colors.json into every copy of them
+colors *args:
+    python3 scripts/colors.py {{args}}
+
+# Fail when a copy of the colors differs from docs/design/colors.json
+colors-check:
+    python3 scripts/colors.py --check
 
 # License and vulnerability audit
 deny:

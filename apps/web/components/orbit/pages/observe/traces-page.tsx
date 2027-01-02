@@ -61,10 +61,10 @@ function TracesExplorer({ initialSearch }: { initialSearch: string }) {
     [data],
   )
   const traceErrorMessage = error instanceof ServerLogsApiError && error.status === 403
-    ? 'Retained traces require the lab:admin scope.'
+    ? 'Only an admin can see requests.'
     : error instanceof Error
       ? error.message
-      : 'Could not load retained traces.'
+      : 'The requests could not be loaded.'
   const needle = search.trim().toLowerCase()
   const searched = needle
     ? summary.traces.filter((trace) =>
@@ -79,12 +79,12 @@ function TracesExplorer({ initialSearch }: { initialSearch: string }) {
 
   return (
     <>
-      <AppHeader breadcrumbs={[{ label: 'Traces' }]} />
+      <AppHeader breadcrumbs={[{ label: 'Requests' }]} />
       <div className="orbit-page" data-observe-page="traces">
         <OrbitPageHead
           eyebrow="Observe"
-          title="Traces"
-          sub="Correlated request flows from client to server and back, with every span."
+          title="Requests"
+          sub="Follow one request from the app to the server and back, step by step."
         />
 
         <OrbitToolbar
@@ -104,9 +104,9 @@ function TracesExplorer({ initialSearch }: { initialSearch: string }) {
         <section className="orbit-card orbit-table-wrap" aria-label="Request flow">
           <div className="orbit-tbl" role="table" style={{ minWidth: 760 }}>
             <div className="orbit-th" role="row" style={{ gridTemplateColumns: TRACE_GRID }}>
-              <span role="columnheader">Trace</span>
+              <span role="columnheader">Request</span>
               {/* Client identity is not in the retained trace events; the request surface is. */}
-              <span role="columnheader">Surface</span>
+              <span role="columnheader">Came in through</span>
               <span role="columnheader">Waterfall</span>
               {/* Traces are rebuilt from correlated log events, not spans. */}
               <span role="columnheader">Events</span>
@@ -118,7 +118,7 @@ function TracesExplorer({ initialSearch }: { initialSearch: string }) {
               <div className="orbit-empty" role="alert" style={{ color: 'var(--aurora-error)' }}>{traceErrorMessage}</div>
             ) : traces.length === 0 ? (
               <div className="orbit-empty">
-                {isLoading ? 'Loading retained traces…' : 'No request traces match this search.'}
+                {isLoading ? 'Loading requests…' : 'No requests match this search.'}
               </div>
             ) : (
               traces.map((trace) => (
@@ -177,7 +177,7 @@ function TracesExplorer({ initialSearch }: { initialSearch: string }) {
           </div>
         </section>
         <p className="observe-footer" style={{ margin: 0 }}>
-          {`${traces.length} correlated requests${data?.truncated ? ' · bounded sample' : ''} · ${summary.failed} failed · ${summary.incomplete} incomplete · p50 ${formatDuration(summary.p50_ms)} · p95 ${formatDuration(summary.p95_ms)} · ${summary.upstreams.length} upstreams · ${(data?.scanned_lines ?? 0).toLocaleString()} lines scanned${data?.malformed_lines ? ` · ${data.malformed_lines} malformed` : ''} · correlated_only · ${TRACE_QUERY_LIMIT} line window · requires lab:admin`}
+          {`${traces.length} ${traces.length === 1 ? 'request' : 'requests'}${data?.truncated ? ', and there are more' : ''} · ${summary.failed} failed · ${summary.incomplete} not finished · usually ${formatDuration(summary.p50_ms)}, slowest 5% over ${formatDuration(summary.p95_ms)} · ${summary.upstreams.length} ${summary.upstreams.length === 1 ? 'server' : 'servers'}${data?.malformed_lines ? ` · ${data.malformed_lines} log lines could not be read` : ''}`}
         </p>
       </div>
     </>
@@ -213,7 +213,7 @@ function TraceWaterfall({ trace, scaleMs }: { trace: RequestTrace; scaleMs: numb
     return [{ left: pct(Math.max(0, start)), width: Math.max(1.5, pct(elapsed)), failed: event.level === 'ERROR' }]
   })
   return (
-    <span className="observe-wf" role="img" aria-label={`${formatDuration(trace.elapsed_ms)}, ${children.length} upstream span${children.length === 1 ? '' : 's'}`}>
+    <span className="observe-wf" role="img" aria-label={`${formatDuration(trace.elapsed_ms)}, ${children.length} server step${children.length === 1 ? '' : 's'}`}>
       <span className={cn('observe-wf-seg', rootTone)} style={{ left: 0, width: `${Math.max(2, pct(span))}%`, opacity: children.length ? 0.45 : 1 }} />
       {children.map((child, index) => (
         <span key={index} className={cn('observe-wf-seg', child.failed ? 'observe-wf-seg-error' : 'observe-wf-seg-protocol')} style={{ left: `${child.left}%`, width: `${child.width}%` }} />

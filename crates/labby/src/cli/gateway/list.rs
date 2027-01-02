@@ -11,7 +11,8 @@ use crate::live_gateway as remote;
 
 /// Said when the list was built from configuration instead of a daemon's
 /// runtime, so nobody reads it as the state of a running gateway.
-const LOCAL_LIST_NOTICE: &str = "No usable answer from a running Labby server. These are the configured servers, not their live status.";
+const LOCAL_LIST_NOTICE: &str =
+    "Labby did not answer, so this is your saved list of servers, not how they are doing now.";
 
 /// Render `gateway list` with a typed per-server layout instead of the generic
 /// Value-shape table (which renders nested objects as `{N keys}` placeholders).
@@ -63,7 +64,7 @@ async fn fetch_servers(
         if !live.allows_local_fallback() {
             return Err(crate::dispatch::error::ToolError::Sdk {
                 sdk_kind: "decode_error".to_string(),
-                message: "invalid gateway.list response from configured Labby server".to_string(),
+                message: "Labby's list of servers could not be read".to_string(),
             });
         }
         // Fall through to local dispatch if the live daemon's response
@@ -83,17 +84,19 @@ async fn fetch_servers(
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum ServerStatus {
     Connected,
+    /// Connected, but it reported a problem.
+    NeedsAttention,
     /// Ready to connect on first use, but nothing has tried yet.
     NotContacted,
-    Disconnected,
-    Disabled,
+    Offline,
+    Off,
 }
 
 fn server_status(server: &ServerView) -> ServerStatus {
     if !server.enabled {
-        ServerStatus::Disabled
+        ServerStatus::Off
     } else if !server.connected {
-        ServerStatus::Disconnected
+        ServerStatus::Offline
     } else if server
         .warnings
         .iter()
@@ -104,6 +107,12 @@ fn server_status(server: &ServerView) -> ServerStatus {
             .is_none_or(|observed| observed.tools.state == CapabilityObservationState::Unknown)
     {
         ServerStatus::NotContacted
+    } else if server
+        .warnings
+        .iter()
+        .any(|warning| warning.code != "catalog_warming")
+    {
+        ServerStatus::NeedsAttention
     } else {
         ServerStatus::Connected
     }
@@ -117,15 +126,17 @@ fn status_counts(servers: &[ServerView]) -> String {
             .count()
     };
     let mut parts = vec![format!("{} connected", count(ServerStatus::Connected))];
+    let attention = count(ServerStatus::NeedsAttention);
+    if attention > 0 {
+        let verb = if attention == 1 { "needs" } else { "need" };
+        parts.push(format!("{attention} {verb} attention"));
+    }
     let not_contacted = count(ServerStatus::NotContacted);
     if not_contacted > 0 {
-        parts.push(format!("{not_contacted} not contacted yet"));
+        parts.push(format!("{not_contacted} not checked"));
     }
-    parts.push(format!(
-        "{} disconnected",
-        count(ServerStatus::Disconnected)
-    ));
-    parts.push(format!("{} disabled", count(ServerStatus::Disabled)));
+    parts.push(format!("{} offline", count(ServerStatus::Offline)));
+    parts.push(format!("{} off", count(ServerStatus::Off)));
     format!("({})", parts.join(", "))
 }
 
@@ -150,7 +161,7 @@ fn render_gateway_list_human(
     let total = servers.len();
     write_line(format_args!(
         "{} {}",
-        theme.section(&format!("Lab Gateway · {total} servers")),
+        theme.section(&format!("Labby · {total} servers")),
         theme.muted(status_counts(servers)),
     ))?;
     if !live {
@@ -159,7 +170,7 @@ fn render_gateway_list_human(
     write_line("")?;
 
     if servers.is_empty() {
-        return write_line(format_args!("  {}", theme.muted("no servers configured")));
+        return write_line(format_args!("  {}", theme.muted("no servers yet")));
     }
 
     let mut servers: Vec<&ServerView> = servers.iter().collect();
@@ -183,17 +194,19 @@ fn render_gateway_list_human(
     for s in servers {
         let status = server_status(s);
         let icon = match status {
-            ServerStatus::Disabled => theme.muted("⊘"),
+            ServerStatus::Off => theme.muted("⊘"),
             ServerStatus::Connected => theme.ok_badge(),
             ServerStatus::NotContacted => theme.muted("○"),
-            ServerStatus::Disconnected => theme.warn_badge(),
+            ServerStatus::NeedsAttention => theme.warn_badge(),
+            ServerStatus::Offline => theme.error_badge(),
         };
 
         let name_padded = format!("{:width$}", s.name, width = name_width);
         let name = match status {
             ServerStatus::Connected | ServerStatus::NotContacted => theme.primary(&name_padded),
-            ServerStatus::Disabled => theme.muted(&name_padded),
-            ServerStatus::Disconnected => theme.warn(&name_padded),
+            ServerStatus::Off => theme.muted(&name_padded),
+            ServerStatus::NeedsAttention => theme.warn(&name_padded),
+            ServerStatus::Offline => theme.error(&name_padded),
         };
 
         let transport_raw = s.config_summary.transport.as_deref().unwrap_or("—");
@@ -201,9 +214,9 @@ fn render_gateway_list_human(
         let transport = theme.tertiary(&transport_padded);
 
         let status_detail = if !s.enabled {
-            theme.muted("disabled")
+            theme.muted("off")
         } else if status == ServerStatus::NotContacted {
-            theme.muted("not contacted yet")
+            theme.muted("not checked")
         } else if s.connected {
             let mut parts = Vec::new();
             if s.exposed_tool_count > 0 {
@@ -220,15 +233,26 @@ fn render_gateway_list_human(
             } else {
                 parts.join(" · ")
             };
-            theme.secondary(&joined)
+            let problem = s
+                .warnings
+                .iter()
+                .find(|w| w.code != "catalog_warming" && !w.message.is_empty());
+            match problem {
+                Some(w) => format!(
+                    "{}  {}",
+                    theme.secondary(&joined),
+                    theme.warn(&one_line(&w.message))
+                ),
+                None => theme.secondary(&joined),
+            }
         } else {
             let msg = s
                 .warnings
                 .iter()
                 .find(|w| !w.message.is_empty())
                 .map(|w| one_line(&w.message))
-                .unwrap_or_else(|| "not connected".to_string());
-            theme.warn(&msg)
+                .unwrap_or_else(|| "offline".to_string());
+            theme.error(&msg)
         };
 
         let location_raw = match s.config_summary.command.as_deref() {

@@ -72,7 +72,7 @@ test('a machine that is left while it connects is opened anew by whoever comes b
   const waiting: Array<() => void> = []
   const phoenix = new PhoenixAgentHost(async () => { await new Promise<void>((resolve) => waiting.push(resolve)); return host.open() }, async () => ['claude'], [])
   t.after(() => phoenix.shutdown())
-  const left = assert.rejects(phoenix.status(), /closed its agent host connection/)
+  const left = assert.rejects(phoenix.status(), /closed its agent service connection/)
   await phoenix.shutdown()
   const back = phoenix.status()
   await t.waitFor(() => assert.equal(waiting.length, 2))
@@ -87,7 +87,7 @@ test('a machine that is left while it connects is opened anew by whoever comes b
 })
 
 test('what cannot be reached is told in plain words, wherever it was needed', async (t) => {
-  for (const [machine, name] of [['attic', 'attic'], ['', 'the agent host']]) {
+  for (const [machine, name] of [['attic', 'attic'], ['', 'the agent service']]) {
     const host = scriptedAgentHost()
     host.away = true
     const phoenix = new PhoenixAgentHost(host.open, async () => ['claude'], [], machine)
@@ -98,7 +98,7 @@ test('what cannot be reached is told in plain words, wherever it was needed', as
     host.away = false
     host.patience = 200
     host.answers.resourceRead = () => new Promise(() => undefined)
-    await assert.rejects(phoenix.readContent('file:///work/app/a.rs'), { message: /^The agent host did not answer/ })
+    await assert.rejects(phoenix.readContent('file:///work/app/a.rs'), { message: /^The agent service did not answer/ })
   }
 })
 

@@ -34,7 +34,7 @@ test('the palette adds a server on Enter, not on a composing Enter', async () =>
   const added: unknown[] = []
   const view = await render(<PaletteAddServer isSubmitting={false} onSubmit={(input) => { added.push(input) }}/>)
   try {
-    const field = labelled('Command or endpoint')
+    const field = labelled('Command or web address')
     await type(field, 'uvx my-mcp-server')
     for (const init of COMPOSING) await press(field, 'Enter', init)
     assert.equal(added.length, 0)
@@ -75,7 +75,7 @@ test('the artifact composer takes a tag and a name on their keys, not while comp
   const { ArtifactComposer } = await import('./library/artifact-composer.tsx')
   const view = await render(<ArtifactComposer/>)
   try {
-    await act(async () => labelled('Show artifact metadata').click())
+    await act(async () => labelled('Show details').click())
     const tag = labelled('Add a tag')
     await type(tag, 'にほん')
     for (const init of COMPOSING) for (const key of ['Enter', ' ', ',']) await press(tag, key, init)
@@ -84,7 +84,7 @@ test('the artifact composer takes a tag and a name on their keys, not while comp
     await press(tag, 'Enter')
     assert.ok(labelled('Remove tag にほん'))
 
-    await act(async () => { labelled('Show artifact metadata').dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }) as unknown as Event) })
+    await act(async () => { labelled('Show details').dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }) as unknown as Event) })
     for (const init of COMPOSING) for (const key of ['Enter', 'Escape']) await press(labelled('Artifact name'), key, init)
     assert.ok(labelled('Artifact name'))
     await press(labelled('Artifact name'), 'Enter')

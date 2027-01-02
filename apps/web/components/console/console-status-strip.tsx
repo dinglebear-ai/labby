@@ -40,7 +40,7 @@ export function deriveConsoleCapabilityAlerts(runtime: readonly BackendGatewayMc
       const family = row.capability_observation?.[kind]
       if (family?.state !== 'failed' && !family?.error?.trim()) return []
       const error = family?.error?.trim()
-      const message = error ? humanizeCapabilityError(error, { name: row.name, url: row.target }) : `${kind} capability discovery failed; refresh to retry.`
+      const message = error ? humanizeCapabilityError(error, { name: row.name, url: row.target }) : `${kind} could not be read. Refresh to try again.`
       return [{
         key: `gateway:${row.name}:capability:${kind}`,
         fingerprint: row.notification_incidents?.[kind] ?? error ?? message,
@@ -119,7 +119,7 @@ export async function loadConsoleStatus(signal: AbortSignal): Promise<ConsoleSta
   if (clientsResult.status === 'rejected' && !isAbortError(clientsResult.reason)) snapshot.sessionsUnavailable = failureReason(clientsResult.reason)
   const alerts = gatewayResult.status === 'fulfilled' ? gatewayResult.value.flatMap(gateway => (gateway.warnings ?? []).map(warning => ({ key: `gateway:${gateway.name}:warning:${warning.code}`, fingerprint: warning.occurrence_id ?? `${warning.code}:${warning.message}`, gatewayName: gateway.name, message: warning.message }))) : undefined
   const runtimeAlerts = deriveConsoleCapabilityAlerts(runtimeResult.value)
-  for (const runtime of runtimeResult.value) if ((runtime.likely_stale_count ?? 0) > 0) runtimeAlerts.push({ key: `gateway:${runtime.name}:stale`, fingerprint: runtime.notification_incidents?.stale ?? String(runtime.likely_stale_count), gatewayName: runtime.name, message: `${runtime.likely_stale_count} likely stale processes` })
+  for (const runtime of runtimeResult.value) if ((runtime.likely_stale_count ?? 0) > 0) runtimeAlerts.push({ key: `gateway:${runtime.name}:stale`, fingerprint: runtime.notification_incidents?.stale ?? String(runtime.likely_stale_count), gatewayName: runtime.name, message: `${runtime.likely_stale_count} leftover processes` })
   return { kind: 'ready', snapshot, alerts, runtimeAlerts, disconnectedOccurrences: Object.fromEntries(runtimeResult.value.flatMap(row => row.notification_incidents?.tools ? [[row.name, row.notification_incidents.tools]] : [])), attention: deriveConsoleAttention(runtimeResult.value, gatewayResult.status === 'fulfilled' ? gatewayResult.value : undefined) }
 }
 
@@ -180,8 +180,8 @@ export function ConsoleStatusContent({ state }: { state: ConsoleStatusState }): 
         <span
           data-console-status-unavailable="1"
           role="status"
-          aria-label={`Gateway status is unavailable: ${state.reason}`}
-          title={`Gateway status is unavailable: ${state.reason}`}
+          aria-label={`Your servers could not be checked: ${state.reason}`}
+          title={`Your servers could not be checked: ${state.reason}`}
           style={{ color: 'var(--aurora-text-muted)', fontSize: 11.5, lineHeight: 'normal', whiteSpace: 'nowrap' }}
         >
           status unavailable

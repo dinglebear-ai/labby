@@ -166,7 +166,7 @@ export function useLogStream({ embedded = false, upstream }: { embedded?: boolea
       })
     } catch (cause) {
       if (!controller.signal.aborted && requestSessionKey === getBrowserSessionContextIdentity()) {
-        setError(getErrorMessage(cause, 'Logs unavailable'))
+        setError(getErrorMessage(cause, 'Logs can’t be shown'))
       }
     } finally {
       if (requestRef.current?.controller === controller) requestRef.current = null
@@ -203,14 +203,14 @@ export function useLogStream({ embedded = false, upstream }: { embedded?: boolea
   /** One key per `streamEntries` row, the same for a line in every refresh. */
   const streamKeys = useMemo(() => logRowKeys(entries).reverse(), [entries])
   const sourceLabel = source === 'ALL' ? 'all sources' : source
-  const pollingLabel = following ? `Polling · 5s · ${sourceLabel}` : 'Paused'
+  const pollingLabel = following ? `New lines every 5 s · ${sourceLabel}` : 'Paused'
   const hasFilters = Boolean(query.trim() || levels.length || source !== 'ALL')
   const scanBudget = meta.maxScanBytes ? formatBytes(meta.maxScanBytes) : null
   const sourceFacetLabel = sourceFacetComplete === true
-    ? `Source list complete for this retained-file query${scanBudget ? ` within the ${scanBudget} scan budget` : ''}`
+    ? `All sources are listed${scanBudget ? ` in the ${scanBudget} that were read` : ''}`
     : sourceFacetComplete === false
-      ? `Source list observed across ${formatBytes(meta.scannedBytes)} of a bounded${scanBudget ? ` ${scanBudget}` : ''} scan`
-      : 'Source list observed in returned rows'
+      ? `Sources found in the ${formatBytes(meta.scannedBytes)} read so far`
+      : 'Sources found in these lines'
 
   useEffect(() => {
     if (!following || !streamRef.current) return
@@ -246,7 +246,7 @@ export function LogsPageContent({ embedded = false, upstream }: { embedded?: boo
   return <>
     {!embedded ? <AppHeader breadcrumbs={[{ label: 'Logs' }]} /> : null}
     <div className={embedded ? 'flex min-h-0 flex-col gap-3.5' : cn(AURORA_PAGE_FRAME, AURORA_PAGE_SHELL)}>
-      {!embedded ? <ConsoleHero eyebrow="Observability" title="Logs" pulse={{ color: following ? 'var(--aurora-success)' : 'var(--aurora-warn)', label: pollingLabel }} /> : null}
+      {!embedded ? <ConsoleHero eyebrow="Activity" title="Logs" pulse={{ color: following ? 'var(--aurora-success)' : 'var(--aurora-warn)', label: pollingLabel }} /> : null}
       <div className={cn('flex min-h-0 flex-col', embedded ? 'h-[480px]' : 'h-[calc(100vh-14.25rem)]')}>
       <section aria-label="Log stream" className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-aurora-2 border border-aurora-border-default bg-[linear-gradient(180deg,var(--aurora-panel-strong-top),var(--aurora-panel-strong))] shadow-aurora-strong">
         <form className="flex flex-wrap items-center gap-2 border-b border-aurora-border-default bg-[var(--gw0-0_38)] px-3.5 py-[9px]" onSubmit={(event) => { event.preventDefault(); void load() }}>
@@ -268,9 +268,9 @@ export function LogsPageContent({ embedded = false, upstream }: { embedded?: boo
               <SelectValue />
             </SelectTrigger>
             <SelectContent align="start" sideOffset={1} className="max-h-80 w-[220px] rounded-xl border-aurora-border-default bg-[linear-gradient(180deg,var(--aurora-panel-strong-top),var(--aurora-panel-strong))] text-aurora-text-primary shadow-aurora-strong">
-              {['ALL', ...new Set([...sourceOptions, ...(source === 'ALL' ? [] : [source])])].map((item) => <SelectItem key={item} value={item} textValue={item === 'ALL' ? 'Gateway (all)' : item} className="rounded-lg text-xs data-[state=checked]:bg-aurora-selected-bg data-[state=checked]:text-aurora-accent-strong">
+              {['ALL', ...new Set([...sourceOptions, ...(source === 'ALL' ? [] : [source])])].map((item) => <SelectItem key={item} value={item} textValue={item === 'ALL' ? 'Labby (everything)' : item} className="rounded-lg text-xs data-[state=checked]:bg-aurora-selected-bg data-[state=checked]:text-aurora-accent-strong">
                 <Server aria-hidden="true" className="size-[15px] text-aurora-accent-strong" />
-                <span className="truncate">{item === 'ALL' ? 'Gateway (all)' : item}</span>
+                <span className="truncate">{item === 'ALL' ? 'Labby (everything)' : item}</span>
               </SelectItem>)}
             </SelectContent>
           </Select>
@@ -355,8 +355,8 @@ export function LogsPageContent({ embedded = false, upstream }: { embedded?: boo
         </div>
         <footer className="flex flex-wrap items-center gap-2 border-t border-aurora-border-default bg-[var(--gw0-0_38)] px-4 py-2 font-mono text-[10px] text-aurora-text-muted">
           <span className={cn('size-1.5 rounded-full', following ? 'bg-aurora-success shadow-[0_0_4px_var(--aurora-success)]' : 'bg-aurora-warn shadow-[0_0_4px_var(--aurora-warn)]')} />
-          <span>{following ? 'Polling every 5s' : 'Paused'} · {upstream ? `${upstream} · bounded sample` : `${sourceLabel} · ${observedSources} observed source${observedSources === 1 ? '' : 's'} · ${sourceFacetLabel.toLowerCase()}`}</span>
-          <span className="ml-auto">{entries.length}/{meta.matched} lines · <span className={failures ? 'text-aurora-error' : ''}>{failures} errors</span> · {meta.scanned} scanned{meta.malformed ? ` · ${meta.malformed} malformed` : ''}{meta.truncated ? ' · truncated' : ''}</span>
+          <span>{following ? 'New lines every 5 s' : 'Paused'} · {upstream ? `${upstream} · only the latest lines` : `${sourceLabel} · ${observedSources} source${observedSources === 1 ? '' : 's'} · ${sourceFacetLabel.toLowerCase()}`}</span>
+          <span className="ml-auto">{entries.length}/{meta.matched} lines · <span className={failures ? 'text-aurora-error' : ''}>{failures} errors</span> · {meta.scanned} read{meta.malformed ? ` · ${meta.malformed} unreadable` : ''}{meta.truncated ? ' · cut short' : ''}</span>
         </footer>
       </section>
       </div>
