@@ -211,22 +211,22 @@ If you set `LABBY_SERVICE_BIN`, `LABBY_STATE_DIR` or `LABBY_HOME`, give full pat
 
 ### First run
 
-Start Labby:
+The installer's setup already does this for you. If you built Labby or installed only the program, run:
 
 ```bash
+labby setup --role server --config-only
 labby serve
 ```
 
-Then open `http://127.0.0.1:8765/`.
+Then open `http://127.0.0.1:8765/` and sign in with the token.
 
-The first time, Labby makes a token for you and saves it in `~/.labby/.env`, a file that only you can read. It tells you where the token is but doesn't print it. It writes 2 settings and leaves the rest of the file alone:
+The first command makes the token and the owner of this Labby, and installs no service. The token is `LABBY_MCP_HTTP_TOKEN` in `~/.labby/.env`, a file that only you can read. Labby tells you where the token is but doesn't print it.
 
-- `LABBY_MCP_HTTP_TOKEN`, a random token of 64 characters
-- `LABBY_AUTH_MODE=bearer`, which means that a token opens the door
+If you skip the first command, `labby serve` still makes a token (64 random characters) and sets `LABBY_AUTH_MODE=bearer`, which means that a token opens the door. But without an owner you can't add a server: you get `access_setup_required`. Stop Labby, run the first command and start it again.
 
-It does this only when there is no token yet and `LABBY_AUTH_MODE` isn't `oauth`. If the token can't be saved, or this computer is set up to use another Labby (`LABBY_SERVER_URL`), `labby serve` stops and says what to do. It never runs without a lock on the door.
+`labby serve` makes a token only when there is none yet and `LABBY_AUTH_MODE` isn't `oauth`. If the token can't be saved, or this computer is set up to use another Labby (`LABBY_SERVER_URL`), it stops and says what to do. It never runs without a lock on the door.
 
-For a guided setup, run `labby setup`. To only look at how things are, run `labby setup state --json`. Later you change settings on the Settings pages.
+For a guided setup that also keeps Labby running, use `labby setup`. To only look at how things are, run `labby setup state --json`. Later you change settings on the Settings pages.
 
 To make the token yourself:
 
@@ -234,7 +234,7 @@ To make the token yourself:
 mkdir -p ~/.labby
 printf 'LABBY_AUTH_MODE=bearer\nLABBY_MCP_HTTP_TOKEN=%s\n' "$(openssl rand -hex 32)" > ~/.labby/.env
 chmod 600 ~/.labby/.env
-labby setup
+labby setup --role server --config-only
 labby serve --host 127.0.0.1 --port 8765
 ```
 
@@ -479,7 +479,7 @@ These are useful to know:
 | `LABBY_ACTOR_KEY_SECRET` | Keeps the stand-in names for people in the logs the same over time. |
 | `LABBY_ADMIN_ENABLED` | Turns on the `lab_admin` tool. |
 
-**What the token can and can't do.** `LABBY_MCP_HTTP_TOKEN` opens the door, but it doesn't make everyone who has it an admin of everything. Each action still checks whether it is allowed. Don't give it out for an address that you share with others: those use OAuth sign-ins of their own.
+**What the token can and can't do.** `LABBY_MCP_HTTP_TOKEN` lets everyone who has it in as an admin. Some actions, such as managing Teams, also check who the token stands for, so it doesn't open everything. Don't give it out for an address that you share with others: those use OAuth sign-ins of their own.
 
 To open the web page from a script while OAuth is on, send the token along. Where it gets you depends on the access that is set up in Labby:
 

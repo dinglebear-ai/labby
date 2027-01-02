@@ -125,7 +125,7 @@ Cells, in order:
    (`border-radius: 4px; border: 1px solid color-mix(in srgb, var(--aurora-border-strong) 85%, transparent); background: var(--gw0-0_48)`),
    the name, status badges (for example `AUTH`), and hover-revealed action icons.
 3. **Clients**: `justify-self: center; min-width: 0`. Icon + count, or `—`.
-4. **Address**: `justify-self: center; min-width: 0; max-width: 100%; padding: 0 10px`. Mono.
+4. **Endpoint**: `justify-self: center; min-width: 0; max-width: 100%; padding: 0 10px`. Mono.
 5. **Exposed**: `justify-self: center; min-width: 0`. Inner:
    `display: grid; grid-template-columns: 40px 40px 40px; column-gap: 6px; align-items: center`.
    Each count: `inline-flex; gap: 4px; font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums`.

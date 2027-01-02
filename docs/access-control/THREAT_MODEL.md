@@ -49,7 +49,7 @@ Attack: A caller manually calls a hidden tool/resource by name even though it wa
 
 Mitigations:
 
-- direct call always calls shared authorization;
+- a direct call always goes through shared authorization;
 - cached workspace must match current policy epoch/catalog generation;
 - target identity is canonicalized before checking;
 - tests call hidden targets directly through every supported surface.
@@ -262,8 +262,8 @@ Attack: Send to accepts an arbitrary URL and source Labby pushes Artifact bytes/
 Mitigations:
 
 - only paired destination IDs are accepted by normal transfer API;
-- pairing validates canonical address/identity under existing network/SSRF controls;
-- transfer does not accept redirect-based address substitution without validation;
+- pairing validates canonical endpoint/identity under existing network/SSRF controls;
+- transfer does not accept redirect-based endpoint substitution without validation;
 - no reusable organization bearer token is sent to destination.
 
 ### T18: Artifact byte/digest substitution during transfer
@@ -337,7 +337,7 @@ Mitigations:
 
 ### T24: Cross-tenant IDOR
 
-Attack: caller supplies Group/Project/Assignment/Artifact ID from another Organization directly to update/read addresses.
+Attack: caller supplies Group/Project/Assignment/Artifact ID from another Organization directly to update/read endpoints.
 
 Mitigations:
 

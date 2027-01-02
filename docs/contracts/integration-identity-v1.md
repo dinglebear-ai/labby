@@ -12,7 +12,7 @@ A program on the same machine can ask Labby which installation it is talking to.
 daemon. It uses normal `/v1` authentication and is mounted only when a static
 bearer or OAuth runtime is configured, the daemon initialized its installation
 identity, and trusted-host integration is disabled. It is not a public discovery
-address and is unavailable in trusted-host mode in this version.
+endpoint and is unavailable in trusted-host mode in this version.
 Responses use `Cache-Control: private, no-store` so installation metadata and
 mounted-service snapshots are not reused by intermediaries across runtime changes.
 
@@ -34,9 +34,9 @@ or advertise upstream health.
 canonical resource calculation. `token_endpoint_origin` is the URL origin,
 without an issuer path. These values are null without OAuth. There is no invented
 `/v1` audience or service-identity mode. `principal_cache_scope` and
-`credential_generation` are explicitly null: this address grants no principal
+`credential_generation` are explicitly null: this endpoint grants no principal
 cache authority and does not reveal or hash credentials. Callers must continue
 normal authentication and cannot use discovery as a credential-validation cache.
 
-`streams` describes this integration address only: it offers no event stream
+`streams` describes this integration endpoint only: it offers no event stream
 or resumable event cursor. Other service-specific streaming APIs are unchanged.

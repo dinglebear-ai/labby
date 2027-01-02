@@ -49,7 +49,7 @@ See [HTTP auth modes](../../docs/runtime/OAUTH.md),
 | `VerifiedIdentity`, `PrincipalLink`, `Authenticator` | Verified transport facts and stable external issuer/subject or local-credential links. Email is not a Principal key. |
 | `resource_registry::ResourceRegistry` | Configured OAuth resource scopes plus bounded temporary resource leases. Configuration replacement preserves independent leases. |
 | `AuthLayer`, `AuthContext`, `RequiredScopes` (`http-axum`) | Protected-route authentication, caller context, scope checks, and consumer-supplied authorization/revalidation hooks. |
-| `routes`, `authorize`, `token`, `metadata`, `cimd` (`http-axum`) | OAuth addresses, registration/metadata, grant exchange/revocation, and client metadata handling. |
+| `routes`, `authorize`, `token`, `metadata`, `cimd` (`http-axum`) | OAuth endpoints, registration/metadata, grant exchange/revocation, and client metadata handling. |
 | `session`, `static_session` (`http-axum`), `project_session` | Provider-bound sessions, process-local static-bearer browser sessions, and durable Project-bound browser sessions. |
 | `browser_authority` (`http-axum`) | Revalidated browser grants; the consuming policy supplies authorization. |
 | `callback_relay` (`callback-relay`) | The loopback callback listener, and the machine registry and forwarder behind the public callback address. |
@@ -91,7 +91,7 @@ false in the reusable builder; the product can opt in.
 Build a validated OAuth configuration before calling `AuthState::new`: provide
 its public URL, selected provider, admin allowlist, and persistent encryption
 key. Google requires client credentials and a registered callback. Authelia
-needs `http-axum` and trusted issuer discovery/token/JWKS addresses.
+needs `http-axum` and trusted issuer discovery/token/JWKS endpoints.
 Its discovery preflight completes before the database opens or migrates.
 
 This `http-axum` helper accepts configuration values and an owned state directory.
@@ -120,7 +120,7 @@ cleanup. Dropping the last shared cleanup owner aborts that task. Provider
 changes can invalidate persisted authorization/session state. Constructing
 `AuthState` is therefore a runtime action, not a read-only configuration check.
 
-`routes::router` mounts OAuth/browser addresses; it does not protect arbitrary
+`routes::router` mounts OAuth/browser endpoints; it does not protect arbitrary
 application routes. Apply `AuthLayer` to those routes with the correct resource,
 required scopes, cookie policy, and product hooks. `routes::bearer_only_router`
 provides the protocol subset without browser-only routes; its name does not

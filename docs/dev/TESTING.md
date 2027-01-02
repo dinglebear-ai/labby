@@ -85,7 +85,7 @@ Rules:
 
 This applies to:
 
-- new service addresses
+- new service endpoints
 - shared contract changes
 - bug fixes
 - refactors that change observable behavior

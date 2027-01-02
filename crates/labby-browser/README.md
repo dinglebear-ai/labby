@@ -8,7 +8,7 @@ live connection generations, call routing/cancellation, and metadata-only
 audits. It is an internal library (`publish = false`), not a WebSocket server
 or a browser automation client.
 
-The [product browser contract](../../docs/services/BROWSER.md) describes admin
+The [product browser contract](../../docs/services/BROWSER.md) describes operator
 behavior. [The HTTP adapter](../labby/src/api/services/browser.rs),
 [shared product dispatch](../labby/src/dispatch/browser.rs), and
 [Chrome extension](../../apps/chrome) supply transport admission, product
@@ -25,7 +25,7 @@ permissions, browser site access, and page execution around this library.
 | `BrowserEnvelope`, `BrowserMessage` | Typed versioned protocol, request correlation, pairing/authentication, catalog events, calls, cancellations, and replies. |
 | `CatalogObservation`, `ToolDescriptor` | Document-bound metadata and JSON schemas; executable callbacks never cross this wire. |
 | `Store` | Cloneable asynchronous facade over serialized SQLite work on Tokio's blocking pool. |
-| `BrowserRecord`, `PairingRequest`, `PairingStatus` | Durable browser identity and admin approval state. Public-key fields are excluded from normal serialization; private keys never enter the runtime. |
+| `BrowserRecord`, `PairingRequest`, `PairingStatus` | Durable browser identity and operator approval state. Public-key fields are excluded from normal serialization; private keys never enter the runtime. |
 | `DocumentSession`, `DocumentSessionSummary`, `SessionPage` | Exact catalog detail, metadata-only listings, and bounded cursor pagination. |
 | `BrowserStorageLock` | Offline ownership of the same protected storage directory used by the live runtime, without opening SQLite. |
 | `BrowserError`, `PageToolFailure`, `Result` | Typed failures retained until the product surface maps them. |
@@ -67,7 +67,7 @@ this crate does not discover an ambient product configuration.
 1. A validated extension adapter submits `request_pairing` with its public key,
    package ID, and display name. The short-lived request shows an out-of-band
    fingerprint that binds approval to that exact request and key.
-2. An authorized admin confirms the fingerprint through
+2. An authorized operator confirms the fingerprint through
    `BrowserBridge::approve_pairing`. The public key identifies a browser
    installation/profile; a package ID alone does not prove identity. Distinct
    keys under the same extension ID can remain paired concurrently.
@@ -77,7 +77,7 @@ this crate does not discover an ambient product configuration.
    consumes the challenge before installing a connection generation. A bad
    signature does not consume a valid challenge.
 4. The adapter forwards observations with that connection's browser and
-   connection IDs. Sessions begin disabled. An admin reviews exact session
+   connection IDs. Sessions begin disabled. An operator reviews exact session
    detail and submits its server-computed `catalog_digest` when enabling it.
 5. Calls name the browser, tab, immutable document ID, catalog revision/digest,
    and an observed tool. The server digest binds the actual catalog contents,
@@ -95,7 +95,7 @@ its replacement or complete calls admitted under another generation.
 The adapter must authenticate administrative actions and validate socket
 Origin/Host policy. The extension must enforce site permissions and exact page
 execution bindings. Catalog descriptions and annotations remain untrusted;
-admin consent is separate from product destructive-action authorization.
+operator consent is separate from product destructive-action authorization.
 Follow [the browser contract](../../docs/services/BROWSER.md) for those policies.
 
 ## Protocol and invocation lifecycle

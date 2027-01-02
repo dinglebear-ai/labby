@@ -102,7 +102,7 @@ current user or root. A separate executable can instead be supplied through
 uses the direct-process transport. The selected program must implement the same
 protocol. A new runner first receives `{"type":"protocol_version"}` and must reply
 with `{"type":"protocol_version","version":2}` before receiving user source,
-including when an admin selects a separate executable. Missing, malformed or
+including when an operator selects a separate executable. Missing, malformed or
 incompatible replies produce `runner_version_mismatch`. Shut down the host-owned pool with `RunnerPool::shutdown().await`.
 
 ## Runner lifecycle and broker protocol
@@ -222,7 +222,7 @@ before host tool dispatch. Their methods cannot route to a same-named upstream.
 | `openapi` | Uses `labby-openapi` registry and hardened HTTPS client outside that lock. Static/no-auth operations require unscoped admin/trusted authority. Subject-scoped OAuth operations can admit authenticated, unscoped execution callers with a verified subject; the host resolves credentials after the sandbox boundary. |
 
 Git uses `/usr/bin/git` on Unix by default. For systems such as Nix where Git
-lives elsewhere, set admin-owned `LABBY_CODE_MODE_GIT_EXE` to an absolute
+lives elsewhere, set operator-owned `LABBY_CODE_MODE_GIT_EXE` to an absolute
 executable path. Labby resolves symlinks and, on Unix, requires a root- or
 service-user-owned executable that is not group/world writable. The override
 does not inherit the caller environment or extend the sanitized child `PATH`.

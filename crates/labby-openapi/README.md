@@ -1,8 +1,8 @@
 # labby-openapi
 
-This crate lets an agent call an ordinary web API that is described by an OpenAPI file, within the limits that an admin sets.
+This crate lets an agent call an ordinary web API that is described by an OpenAPI file, within the limits that you set.
 
-`labby-openapi` turns admin-selected JSON OpenAPI documents into allowlisted
+`labby-openapi` turns operator-selected JSON OpenAPI documents into allowlisted
 operations for Code Mode's `openapi` provider. It owns operation extraction,
 bounded spec loading, an immutable registry, and hardened outbound HTTP.
 The host owns configuration discovery, caller authorization, and OAuth lookup.
@@ -91,7 +91,7 @@ README code fences are explanatory and are not Rustdoc doctests.
 with a caller-supplied deadline for each spec. URL fetches and regular-file reads
 have a byte cap before JSON parsing. Local loading checks for a regular file
 before and after opening; Unix also uses nonblocking open to avoid a FIFO
-replacement race. Paths are explicit admin input, not a directory scanner.
+replacement race. Paths are explicit operator input, not a directory scanner.
 
 A failed fetch, rejected base URL, malformed document, or timeout omits that spec
 and records a scrubbed warning. Extra specs or operations beyond their retention
@@ -222,11 +222,11 @@ labby code search getUser
 
 ### Add Server screen
 
-For the guided OpenAPI form, the gateway admin sets
+For the guided OpenAPI form, the gateway operator sets
 `LABBY_OPENAPI_MCP_BIN` to the canonical absolute path of the installed
-executable. Set `LABBY_OPENAPI_SPEC_ROOT` to an absolute, admin-managed
+executable. Set `LABBY_OPENAPI_SPEC_ROOT` to an absolute, operator-managed
 directory that is not writable by gateway clients. The spec and its parent
-directories must remain under admin control while the upstream is
+directories must remain under operator control while the upstream is
 configured. Keep the stdio spawn guard enabled. The guided flow uses a
 restricted launcher, so do not add the binary to `[gateway].extra_stdio_commands`
 just to enable the form.
@@ -239,7 +239,7 @@ as an ordinary stdio upstream. Labby tests the connection after the server is
 saved. Stopping that check does not remove the server; you can test it again
 from its detail page. This form does not upload spec files, fetch remote specs,
 or accept credentials. For those launch settings, use
-admin-managed stdio configuration as appropriate.
+operator-managed stdio configuration as appropriate.
 
 A server-scoped Bearer token or header API key can be read from a named
 child environment variable (`--bearer-token-env` or `--api-key-env`, with an

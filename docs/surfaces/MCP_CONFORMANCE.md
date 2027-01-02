@@ -335,7 +335,7 @@ MCP candidates in this order: `/.well-known/oauth-protected-resource/<path>`,
 `/.well-known/oauth-protected-resource`. Authorization-server discovery keeps
 the selected issuer path and tries RFC 8414 metadata, path-scoped OIDC metadata,
 then the issuer-path OIDC form. Published `issuer` values are compared exactly;
-address origins must match the issuer origin or explicitly configured
+endpoint origins must match the issuer origin or explicitly configured
 `additional_endpoint_origins` (including split-origin providers such as Google).
 
 Trusted enterprise issuers may be configured for enterprise-managed
@@ -493,7 +493,7 @@ credentials.
 
 ### Event stores and disconnect
 
-The hosted Labby address is intentionally stateless. It uses
+The hosted Labby endpoint is intentionally stateless. It uses
 `NeverSessionManager`, so there is no server-side resume cursor or disconnect
 cleanup contract. Event-store examples remain validated by the pinned rmcp SDK
 harness; a durable event-store deployment would be a separate mode.

@@ -25,7 +25,7 @@ Stable options:
 | Option | Meaning |
 |---|---|
 | `--port <u16>` | Override the external port for this call. |
-| `--auth <tailnet|bearer|oauth|none>` | Override the auth policy. |
+| `--auth <tailnet\|bearer\|oauth\|none>` | Override the auth policy. |
 | `--bearer-token <secret>` | One-run static token; implies bearer. |
 | `--bearer-token-stdin` | Read one-run static token from stdin; implies bearer. |
 | `--local` | Override exposure to a local loopback URL. |
@@ -130,7 +130,7 @@ The object never includes bearer tokens, authorization headers, JWTs, OAuth code
 
 The configured path accepts MCP Streamable HTTP traffic. The public URL includes the selected external port when it is not 443.
 
-The address preserves child MCP results and errors. Labby-generated failures use MCP JSON-RPC error data consistent with the existing bridge error mapping.
+The endpoint preserves child MCP results and errors. Labby-generated failures use MCP JSON-RPC error data consistent with the existing bridge error mapping.
 
 ## OAuth metadata
 
@@ -245,7 +245,7 @@ Labby records the external port and exact loopback target it requested. Cleanup 
 The exact owned command is
 `tailscale serve --yes --https=<port> http://127.0.0.1:<local-port>`. Startup
 and runtime status checks require that exact backend. Ctrl+C performs normal
-cleanup; after an uncatchable crash, an admin may use exact-port `off` only
+cleanup; after an uncatchable crash, an operator may use exact-port `off` only
 after verifying ownership in `tailscale serve status --json`.
 
 ## Setup and doctor
@@ -266,7 +266,7 @@ missing.
 
 ## Compatibility
 
-- The public address supports the modern stateless revision targeted by the pinned RMCP SDK.
+- The public endpoint supports the modern stateless revision targeted by the pinned RMCP SDK.
 - Legacy stdio children are adapted internally.
 - The CLI may gain new options without breaking this contract.
 - Removing or renaming the listed options, JSON fields, config keys, gateway

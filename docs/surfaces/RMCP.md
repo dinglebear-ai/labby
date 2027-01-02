@@ -243,7 +243,7 @@ Notes:
 
 - the `server` feature already pulls in `schemars` support upstream, but Labby should still treat JSON Schema generation as a hard requirement for RMCP-facing types
 - Labby deliberately uses both server and client RMCP surfaces, so outbound features are part of the intended product shape rather than speculative extras
-- server-side OAuth for Labby's HTTP MCP address is still enforced by Axum middleware and surrounding HTTP infrastructure even when RMCP `auth` support is enabled
+- server-side OAuth for Labby's HTTP MCP endpoint is still enforced by Axum middleware and surrounding HTTP infrastructure even when RMCP `auth` support is enabled
 
 ## Transport Contract
 
@@ -282,7 +282,7 @@ Axum route-boundary rules:
 
 - `/mcp` is protected by bearer/OAuth token auth when server auth is configured; it does not accept browser sessions.
 - `/v1/*` is protected by bearer/OAuth token auth and, where allowed by the API router, browser sessions. Static web UI auth-disable settings must not bypass `/v1` auth when server auth exists.
-- Static web asset serving is an SPA fallback, not an API auth policy. Browser UI auth-disable mode only affects browser-session addresses and UI behavior.
+- Static web asset serving is an SPA fallback, not an API auth policy. Browser UI auth-disable mode only affects browser-session endpoints and UI behavior.
 - `/dev/*` routes are development preview routes mounted before the SPA fallback. They share the same auth middleware whenever server auth is configured; no-auth `/dev/*` is only for explicit local development with no bearer/OAuth auth configured.
 
 ## Capability Contract
@@ -311,7 +311,7 @@ Rules:
 
 - keep the compact one-tool-per-service model plus the explicit gateway and control-plane tools owned by the root MCP surface
 - continue to dispatch service operations through `action` + `params`
-- do not create a separately maintained per-address or per-action catalog
+- do not create a separately maintained per-endpoint or per-action catalog
 - prompts and resources may be richer than tools, but they must still derive from the same shared catalog and dispatch ownership model
 
 Prompt and resource operations must carry the same observability posture as tool
@@ -459,7 +459,7 @@ What is useful:
 
 What does not fit Labby:
 
-- one-tool-per-address generation
+- one-tool-per-endpoint generation
 - treating the MCP layer as a generic REST proxy
 - expanding the tool surface to mirror every upstream API operation directly
 

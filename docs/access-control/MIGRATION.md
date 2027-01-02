@@ -200,8 +200,8 @@ digests. File-byte equality is not expected after a valid SQLite migration;
 logical digests are canonical encodings ordered by primary key.
 
 `scripts/ci/validate-multi-user-migration-rehearsal.py` is an
-**admin-run** tool: it generates and verifies a provenance-bound rehearsal
-manifest for stores the admin supplies, and CI runs only its unit tests
+**operator-run** tool: it generates and verifies a provenance-bound rehearsal
+manifest for stores the operator supplies, and CI runs only its unit tests
 against synthetic databases. It does not itself run a migration. The
 executable migration evidence CI does run is the Rust
 `labby-access` `migrations` test module in full: production-shaped v4 and v5 fixtures
@@ -271,7 +271,7 @@ does not skip ahead.
 
 ## Backup and restore
 
-The admin blocks writers and records a maintenance lease before backup.
+The operator blocks writers and records a maintenance lease before backup.
 SQLite backup uses its online backup API or `VACUUM INTO` from a validated
 connection after an explicit WAL checkpoint. Copying `access.db` alone while a
 WAL may contain committed state is invalid.
@@ -284,7 +284,7 @@ The restore set contains:
 - signing private/public keys;
 - bootstrap and enforcement generations.
 
-Restore occurs into a new owner-only directory. The admin verifies every
+Restore occurs into a new owner-only directory. The operator verifies every
 manifest digest before atomically selecting it, starts without traffic, opens
 and validates twice, verifies counts/digests/quarantine, and only then removes
 the maintenance lease. A partial or cross-generation restore enters

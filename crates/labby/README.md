@@ -2,7 +2,7 @@
 
 This crate is the `labby` program itself. It joins all the others together.
 
-`labby` composes the Labby product: the admin CLI, MCP server, HTTP API,
+`labby` composes the Labby product: the operator CLI, MCP server, HTTP API,
 static web serving, configuration, installation lifecycle, and shared product
 operations. This crate builds the `labby` binary and a library used by that
 binary, integration tests, and product composition code.
@@ -26,7 +26,7 @@ transport behavior, such as HTTP byte streaming or MCP elicitation.
 | Module or interface | Responsibility |
 | --- | --- |
 | `run()` | Process entrypoint: parse arguments, load configuration, initialize diagnostics, and dispatch the command. |
-| `cli` | Clap command graph, offline help/completion, admin commands, and presentation adapters. `Cli` and `Command` define the public CLI grammar. |
+| `cli` | Clap command graph, offline help/completion, operator commands, and presentation adapters. `Cli` and `Command` define the public CLI grammar. |
 | `dispatch` | Shared product operations and adapters to extracted runtimes; `dispatch::error::ToolError` re-exports the shared runtime error. |
 | `registry`, `catalog` | Service registration, dispatch capabilities, and shared action discovery. `ToolRegistry` and `build_catalog` connect metadata to surface projections. |
 | `mcp` | MCP server, descriptors, resources, prompts, elicitation, and upstream projection. `mcp::server` defines `LabMcpServer`. |
@@ -165,7 +165,7 @@ LABBY_HOME=/absolute/path/to/dev-state cargo run -p labby --bin labby -- serve -
 
 This is a long-running runtime action: startup opens state and can bootstrap a
 local bearer token in the selected `.env`. `labby serve` hosts HTTP API routes,
-streamable HTTP MCP at `/mcp`, authentication routes, and the static admin
+streamable HTTP MCP at `/mcp`, authentication routes, and the static operator
 UI when its assets are available. There is no production Node server.
 
 `labby mcp` selects stdio. With gateway support it can bridge to an existing

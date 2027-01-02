@@ -861,7 +861,7 @@ the installed binary.
    version's result independent so a newer complete release cannot hide an older
    incomplete one. It downloads each manifest and observes
    GitHub assets, npm version, and the MCP v0.1
-   version address. The MCP publisher and observer hash the same canonical JSON
+   version endpoint. The MCP publisher and observer hash the same canonical JSON
    object, so reconciliation fails closed unless the complete registry object,
    not merely its name and version, matches the published manifest digest. It
    also verifies the GitHub attestation identity for every

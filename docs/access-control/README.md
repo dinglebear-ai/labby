@@ -15,7 +15,7 @@ This folder describes how Labby decides who may see and use what when several pe
 > owner bootstrap (browser
 > and offline proof), Teams, invitations, platform administration, Project
 > memberships, and the v1 contract in
-> [MULTI_USER_AUTHORITY.md](./MULTI_USER_AUTHORITY.md). Admin behavior is in
+> [MULTI_USER_AUTHORITY.md](./MULTI_USER_AUTHORITY.md). Operator behavior is in
 > [services/ACCESS.md](../services/ACCESS.md). Treat other
 > sections as design unless code confirms them.
 
@@ -71,7 +71,7 @@ The access-control system MUST NOT grow department/user ACL fields directly into
 
 1. **Default deny.** No membership or grant means no domain access.
 2. **One shared authorization layer.** CLI, HTTP/API, MCP, Code Mode, and web UI consume the same resolver result and do not reimplement policy.
-3. **Authorization-aware discovery.** Unauthorized tools, resources, prompts, skills, Loadouts, and Artifacts are omitted from catalog/list/search surfaces whenever possible. Direct call is still re-authorized.
+3. **Authorization-aware discovery.** Unauthorized tools, resources, prompts, skills, Loadouts, and Artifacts are omitted from catalog/list/search surfaces whenever possible. Direct calls are still re-authorized.
 4. **Shared immutable assets, scoped assignments.** Projects and groups do not need private copies of every Artifact. They hold assignments/policy over shared immutable Artifact revisions or runtime capability references.
 5. **Groups model organizational structure.** Department, team, squad, business unit, and similar labels are group kinds, not separate authorization engines.
 6. **Projects remain first-class.** Projects carry active workspace, Loadout, runtime binding, secret, session, and audit significance and are not merely another group label.

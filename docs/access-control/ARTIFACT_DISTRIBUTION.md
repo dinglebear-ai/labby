@@ -134,7 +134,7 @@ A user may pair/register multiple Labby destinations, for example:
 
 Pairing establishes an authenticated destination identity and the ownership/trust relationship. The destination advertises supported transfer capabilities/versioning.
 
-A transfer request MUST target a known paired destination. An arbitrary caller-provided URL is not sufficient evidence that the address belongs to the user.
+A transfer request MUST target a known paired destination. An arbitrary caller-provided URL is not sufficient evidence that the endpoint belongs to the user.
 
 Long-lived destination credentials are stored in the appropriate secret/credential layer. Transfer records contain only opaque credential references.
 

@@ -22,8 +22,8 @@ A `config.toml` setting whose variable is in `.env` is written to `.env`, becaus
 that is the value that holds.
 
 `LABBY_PUBLIC_URL`, `LABBY_AUTH_ADMIN_EMAIL` and the other sign-in settings stay
-with the admin, as before: a listed administrator's browser session, a
-loopback caller, or an admin transport credential. `settings.state` marks them
+with the operator, as before: a listed administrator's browser session, a
+loopback caller, or an operator transport credential. `settings.state` marks them
 with `operator_only`, so that a client signed in for a person can say so instead
 of offering a change that is refused.
 

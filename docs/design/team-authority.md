@@ -47,7 +47,7 @@ Schema and capability releases use compatibility-ordered changes:
 2. producers populate it without relying on it;
 3. migration/backfill completes and is verified;
 4. enforcement switches to the new required semantics; and
-5. obsolete fields and addresses are removed in a later release.
+5. obsolete fields and endpoints are removed in a later release.
 
 A mismatch is a typed incompatible/blocked state, never permissive fallback.
 

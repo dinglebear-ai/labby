@@ -42,7 +42,7 @@ probe failed, they could create a local gateway view and read another
   public-URL probes followed by standalone local fallback.
 - Bind credentials to the target authority: the plugin target uses only
   `CLAUDE_PLUGIN_OPTION_API_TOKEN`, while `LABBY_SERVER_URL` and opportunistic
-  discovery use `LABBY_MCP_HTTP_TOKEN`. When the explicit admin target has
+  discovery use `LABBY_MCP_HTTP_TOKEN`. When the explicit operator target has
   no token override, it may use the OAuth session created by `labby auth login` for
   that exact destination. Explicit CLI/context targets also use their saved
   destination-bound OAuth session and never borrow either environment token. For CLI
@@ -57,18 +57,18 @@ probe failed, they could create a local gateway view and read another
   different origin after a redirect.
   The shared remote client must use `reqwest::redirect::Policy::none()` for
   health, identity, dispatch, and MCP initialization requests.
-- Build health, action, dispatch, and MCP addresses with `Url::join`; raw URL
+- Build health, action, dispatch, and MCP endpoints with `Url::join`; raw URL
   string concatenation is prohibited.
 - Explicit authority survives successful detection: later authentication,
   response decoding, dispatch, MCP initialization, or Code Mode failures must
   be returned to the caller and must never trigger local execution.
 - Bound the complete opportunistic discovery attempt and MCP initialization so
-  stale or half-alive addresses cannot stall one-shot commands or stdio startup
+  stale or half-alive endpoints cannot stall one-shot commands or stdio startup
   indefinitely.
 - Classify probe failures by stage using existing stable error kinds. Emit one
   sanitized terminal probe event with source name, origin, elapsed time, and
   kind; never log the raw environment value.
-- Human and JSON errors must identify the configured address without revealing
+- Human and JSON errors must identify the configured endpoint without revealing
   credentials or tokens and must explain that local fallback was intentionally
   suppressed.
 - The same resolver must be used by gateway CLI commands and stdio thin-client

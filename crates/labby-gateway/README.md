@@ -5,7 +5,7 @@ This crate connects Labby to your MCP servers and passes calls on to them. In th
 `labby-gateway` is Labby's surface-neutral MCP gateway runtime. It connects to
 upstream servers, discovers and publishes their capabilities, routes calls,
 maintains OAuth-scoped peers, and binds gateway capabilities to Code Mode.
-Developers embedding or changing the runtime start here; admin setup belongs
+Developers embedding or changing the runtime start here; operator setup belongs
 in the [gateway guide](../../docs/services/GATEWAY.md) and
 [upstream contract](../../docs/services/UPSTREAM.md).
 
@@ -140,7 +140,7 @@ synthetic capabilities do not become ordinary rows of the shared catalog. Preser
 native `ui://` identities and upstream annotations.
 
 `expose_tools`, `expose_resources`, and `expose_prompts` apply both to discovery
-and direct execution/read/get/completion paths. Admin inspection can retain
+and direct execution/read/get/completion paths. Operator inspection can retain
 hidden rows for administration; that snapshot does not authorize execution.
 Resource reads and listing use bounded cache warm-up, and `list_changed`
 refreshes coalesce per upstream before downstream notification. Refresh work for
@@ -169,7 +169,7 @@ configuration, including upstreams, mounted loadouts, routes,
 preferences, and Code Mode settings. Host loading owns environment and file
 precedence. Manager mutations serialize, validate, persist through the injected
 store, and coordinate live publication and rollback; import discovery preserves
-admin-owned configuration and import tombstones.
+operator-owned configuration and import tombstones.
 
 Configured gateway loadouts define reusable mounted capability projections.
 Changes that affect an enabled route can require staged desired state and a
@@ -222,7 +222,7 @@ is not a breaker failure, while an actual upstream timeout remains one.
 Typed `HEADER_MISMATCH` recovery refreshes the exact peer schema and permits one
 replay under the original deadline, not a general retry of arbitrary failures.
 
-Stdio configuration is trusted admin input but still passes command,
+Stdio configuration is trusted operator input but still passes command,
 argument, environment, and sandbox guards. The basename allowlist does not
 verify executable identity. Preserve caller, tenant, loadout, OAuth, and retained
 result isolation, as well as response budgets, redirect policy, SSRF preflight,

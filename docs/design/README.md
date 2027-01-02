@@ -23,7 +23,7 @@ These records document implemented UI boundaries or active acceptance work. They
 are maintained because they explain constraints that are not obvious from the
 component code, but they do not override the canonical contracts above.
 
-- [browser-bridge-operator-ui.md](./browser-bridge-operator-ui.md): implemented `/browsers` admin lifecycle and safety boundary.
+- [browser-bridge-operator-ui.md](./browser-bridge-operator-ui.md): implemented `/browsers` operator lifecycle and safety boundary.
 - [team-authority.md](./team-authority.md): implementation architecture for the normative [multi-user authority contract](../access-control/MULTI_USER_AUTHORITY.md).
 
 ## Superseded Decision Records

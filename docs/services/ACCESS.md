@@ -225,7 +225,7 @@ This part is for people who work on Labby.
 
 **Removing an entry** happens in this order: end the Team, Project and admin role (`access.allowlist.revoke`), delete the entry, then end sessions and renewals. Nobody else can write until the entry is gone, so a sign-in at the same moment can't bring the person back. Losing the last Team gives an entry of its own, with the reason `no_active_team`.
 
-**Running scripts.** A `codemode` run that goes on in the background as an MCP Task keeps the rights it started with. Labby checks the Team's key and the Project once more when it becomes a task, and stops it if they are gone. After that, a key you take back stops new requests, and not this run. It ends after `code_mode.timeout_ms` at the latest, 180 seconds by default. To close that gap, stop the task with `tasks/cancel`, or set `code_mode.task_promotion = false`.
+**Running scripts.** A `codemode` run that goes on in the background as an MCP Task keeps the rights it started with. Labby checks the Team's key and the Project once more when it becomes a task, and stops it if they are gone. After that, a key you take back stops new requests, and not this run. It ends after `code_mode.timeout_ms` at the latest, 300 seconds by default. To close that gap, stop the task with `tasks/cancel`, or set `code_mode.task_promotion = false`.
 
 **Version of the store.** Every new version means that people have to move their data while Labby is stopped. So it goes up only when something that ships needs the new tables. Version 8 added tables for planned tasks and container images, and both services are gone. Their tables stay, unused, until another change needs a new version. Version 9 added what Labby knows about artifacts that were handed out locally.
 

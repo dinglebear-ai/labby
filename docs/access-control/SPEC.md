@@ -24,7 +24,7 @@ The shared Rust implementation SHALL own policy evaluation and effective-workspa
 3. Model departments, teams, squads, and similar structures with a shared nestable Group primitive.
 4. Keep Project as a distinct runtime scope with memberships, Loadouts, credential bindings, sessions, and audit context.
 5. Resolve one deterministic EffectiveWorkspace for a principal and active project.
-6. Hide unauthorized catalog entries during discovery while re-authorizing direct call.
+6. Hide unauthorized catalog entries during discovery while re-authorizing direct calls.
 7. Allow organization/group/project baselines to compose with permitted personal additions.
 8. Support mandatory assets that cannot be overridden by a lower scope.
 9. Support explicitly overridable assignments without copying immutable Artifact payloads.
@@ -62,13 +62,13 @@ Milestone 1 proves the smallest security boundary end to end:
 - one Project selects one existing named `GatewayLoadoutConfig`;
 - the server binds one authenticated MCP session/request context to one Project;
 - discovery intersects the existing route/Loadout scope with Project membership; and
-- direct call repeats the same current authorization check immediately before dispatch.
+- a direct call repeats the same current authorization check immediately before dispatch.
 
 Milestone 1 has no authorization cache. It includes explicit single-owner bootstrap, redacted decision logging, storage failure behavior, and opt-in/shadow rollout before enforcement.
 
 ### Explicit first-owner workflow
 
-The original browser milestone creates the initial owner through `POST /v1/access/bootstrap-owner`, mounted only when OAuth browser mode exists. Without OAuth browser mode that route is absent and returns `404` before body validation. Current product bootstrap also supports the explicit offline `labby auth bootstrap` proof workflow and `/auth/bootstrap/consume`; these use the reserved bootstrap transaction rather than granting authority from loopback origin. The browser-specific requirements below apply to the browser address, not to every bootstrap workflow. See `crates/labby-access/src/bootstrap.rs`, `crates/labby/src/dispatch/access_bootstrap.rs`, and the admin [Access contract](../services/ACCESS.md).
+The original browser milestone creates the initial owner through `POST /v1/access/bootstrap-owner`, mounted only when OAuth browser mode exists. Without OAuth browser mode that route is absent and returns `404` before body validation. Current product bootstrap also supports the explicit offline `labby auth bootstrap` proof workflow and `/auth/bootstrap/consume`; these use the reserved bootstrap transaction rather than granting authority from loopback origin. The browser-specific requirements below apply to the browser endpoint, not to every bootstrap workflow. See `crates/labby-access/src/bootstrap.rs`, `crates/labby/src/dispatch/access_bootstrap.rs`, and the operator [Access contract](../services/ACCESS.md).
 
 The `/v1` middleware MUST validate the browser session and CSRF token and MUST derive both `AuthContext` and canonical `VerifiedIdentity`. The handler additionally requires `lab:admin` and an authenticated email equal to the configured bootstrap admin email. Email establishes eligibility for this one operation; the durable Principal link remains the verified provider issuer and subject. Caller input MUST NOT select or replace identity, and loopback origin MUST NOT grant authority.
 
@@ -78,7 +78,7 @@ The only success disclosures are `created` and `already_applied`. Responses MUST
 
 The following remain part of the initiative but are not Milestone 1 dependencies: nested Groups, Group-based Project membership, custom Roles and Grants, temporal membership, generalized Assignments, inheritance/slots/overrides/masks, personal overlay, per-capability assignment, Project credential binding, Artifact distribution, destination pairing/federation, Artifact-backed Loadouts, persistent explanation evidence, public/anonymous policy, and non-MCP surface parity.
 
-Artifact distribution and Personal Labby transfer form a separately gated dependent milestone. No network transfer implementation begins until its pairing, cryptographic identity, address validation, replay, idempotency, and crash-recovery protocol is frozen.
+Artifact distribution and Personal Labby transfer form a separately gated dependent milestone. No network transfer implementation begins until its pairing, cryptographic identity, endpoint validation, replay, idempotency, and crash-recovery protocol is frozen.
 
 ## Scope model
 
@@ -92,7 +92,7 @@ Organization assignments may be inherited into its Groups and Projects when the 
 
 A Group models an organizational unit. A Group has one optional parent Group in v1, creating an acyclic tree inside one Organization.
 
-Examples include department, team, squad, business unit, security group, or other admin-defined kinds. The kind is descriptive metadata and does not create a new policy engine.
+Examples include department, team, squad, business unit, security group, or other operator-defined kinds. The kind is descriptive metadata and does not create a new policy engine.
 
 A principal may be a direct member of multiple Groups. Effective group membership includes the ancestor closure of each direct membership.
 
@@ -155,7 +155,7 @@ When a principal lacks discover permission for an entry, that entry should not a
 - command-palette or web search results; or
 - Artifact browsing scoped to that principal.
 
-Direct call SHALL perform authorization again. Hiding discovery is not the security boundary.
+A direct call SHALL perform authorization again. Hiding discovery is not the security boundary.
 
 ### Add to My Labby
 
@@ -196,7 +196,7 @@ Expected presets include:
 - Organization: eligible organization members may discover/use.
 - Project: eligible members of one or more selected Projects may discover/use.
 - Group: eligible members of one or more selected Groups may discover/use.
-- Public: for Artifact-backed content, request ArtifactPublication visibility Public subject to publisher/license/takedown policy. Public publication does not by itself create or enable a new unauthenticated Labby serving address. If/when such a surface exists, it uses the constrained public-context rules in PERMISSIONS.md rather than a fake organization membership.
+- Public: for Artifact-backed content, request ArtifactPublication visibility Public subject to publisher/license/takedown policy. Public publication does not by itself create or enable a new unauthenticated Labby serving endpoint. If/when such a surface exists, it uses the constrained public-context rules in PERMISSIONS.md rather than a fake organization membership.
 
 Distribution rights are configured separately. Selecting Organization visibility does not automatically allow sync, fork, export, or reshare. Likewise Public visibility does not imply fork/export/reshare rights beyond the Artifact publication/distribution contract.
 
@@ -246,7 +246,7 @@ Membership, role, grant, assignment, project, destination, or source-policy chan
 After revocation:
 
 - newly resolved catalogs omit revoked entries;
-- direct call is refused;
+- direct calls are refused;
 - new managed-mirror syncs are refused;
 - active follow/subscription updates stop;
 - runtime credential bindings are no longer selected; and
@@ -277,7 +277,7 @@ The first production-ready release is complete only when all of the following ar
 3. A Group assignment inherited by a Project is deterministic and tested.
 4. A project-specific allowed override replaces an inherited slot; a mandatory assignment cannot be replaced.
 5. Personal overlay can add a permitted Skill/prompt without expanding tool/upstream authority.
-6. Unauthorized entries are absent from discovery and rejected by direct call.
+6. Unauthorized entries are absent from discovery and rejected on a direct call.
 7. Revoking a membership/grant invalidates cached catalog access.
 8. The same policy decision is enforced through CLI/API/MCP/Code Mode without transport-specific policy forks.
 9. Add to My Labby can pin an exact eligible Artifact revision while preserving provenance/license/lineage.

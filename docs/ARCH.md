@@ -8,7 +8,7 @@ updated: "2027-01-02"
 
 This page shows how Labby's code is put together: which part does what, and which part may use which. Read it before you move code or add a feature.
 
-`labby` is a Rust MCP gateway and control panel split between reusable runtime crates, shared product dispatch, and thin surface adapters. In addition to gateway, Code Mode, auth, and the direct stdio proxy, the current product owns access/Projects, Artifacts, Agents/Tasks, the browser lifecycle, and admin services. The [generated service catalog](./generated/service-catalog.md) and [service index](./services/README.md) are authoritative for exact registration and platform/feature exposure.
+`labby` is a Rust MCP gateway and control plane split between reusable runtime crates, shared product dispatch, and thin surface adapters. In addition to gateway, Code Mode, auth, and the direct stdio proxy, the current product owns access/Projects, Artifacts, Agents/Tasks, the browser lifecycle, and admin services. The [generated service catalog](./generated/service-catalog.md) and [service index](./services/README.md) are authoritative for exact registration and platform/feature exposure.
 
 ## Core Shape
 
@@ -97,7 +97,7 @@ the configuration asks for.
 `labby-agent-host` is the surface-neutral Agent Host Protocol (AHP) host. It
 speaks AHP 1.1 to clients and drives Claude and Codex over ACP v1 through
 their official adapters, under the owner's accounts, and gives each agent
-session a Labby MCP address scoped to its owner. It owns the host core,
+session a Labby MCP endpoint scoped to its owner. It owns the host core,
 provider runtime, session store, account resolution and the AHP/ACP mapping.
 The WebSocket upgrade route, the admin actions, and the installation's account
 file and its sealer stay in `labby`. See [Agent host](./services/AGENT_HOST.md).
@@ -205,7 +205,7 @@ opts into:
 - HTTP API and Labby web UI: `labby serve`
 
 `labby proxy` is deliberately different: it is a CLI-only foreground product
-runtime for one explicitly selected child. Its HTTP address offers the
+runtime for one explicitly selected child. Its HTTP endpoint offers the
 child's MCP surface directly and does not register a `proxy` MCP tool or
 `/v1/proxy` action route. OAuth lease management goes through the existing
 admin-authenticated `gateway` action surface on a live daemon.

@@ -8,7 +8,7 @@ updated: "2027-01-02"
 
 Labby needs to know who is asking before it lets anyone use your tools over the network. You have two choices, and you can have both:
 
-- **One token** (`LABBY_AUTH_MODE=bearer`). Everyone who has `LABBY_MCP_HTTP_TOKEN` gets in, with full rights. This is the easiest way if only you use Labby.
+- **One token** (`LABBY_AUTH_MODE=bearer`). Everyone who has `LABBY_MCP_HTTP_TOKEN` gets in as an admin. Some actions, such as managing Teams, also check who the token stands for, so it doesn't open everything. This is the easiest way if only you use Labby.
 - **Real sign-ins** (`LABBY_AUTH_MODE=oauth`). People sign in with an account they already have, and apps such as Claude and ChatGPT open a sign-in page. Each person can have different rights.
 
 For sign-ins you pick **one** service:
@@ -26,8 +26,8 @@ For sign-ins you pick **one** service:
 | You want | CLI | What Labby saves |
 |---|---|---|
 | Only a token | `--auth bearer --oauth none` | `LABBY_AUTH_MODE=bearer` and a new `LABBY_MCP_HTTP_TOKEN` |
-| Only sign-ins | `--auth oauth --oauth google|authelia` | `LABBY_AUTH_MODE=oauth` and no token |
-| Both | `--auth both --oauth google|authelia` | `LABBY_AUTH_MODE=oauth` and a new token, as your way in if the service is down |
+| Only sign-ins | `--auth oauth --oauth google\|authelia` | `LABBY_AUTH_MODE=oauth` and no token |
+| Both | `--auth both --oauth google\|authelia` | `LABBY_AUTH_MODE=oauth` and a new token, as your way in if the service is down |
 
 If you give `--oauth google|authelia` without `--auth`, you get both, as in older versions.
 

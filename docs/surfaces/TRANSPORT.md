@@ -77,7 +77,7 @@ names the process holding the lock. Close that client, or set
 Explicit targets fail closed when they are invalid, unreachable, unauthorized,
 or not a compatible Labby daemon. For a daemon on another host, use an HTTPS
 `LABBY_SERVER_URL` and the daemon's matching `LABBY_MCP_HTTP_TOKEN`; use the
-HTTP MCP address directly when the client cannot launch local commands. The
+HTTP MCP endpoint directly when the client cannot launch local commands. The
 full target and token rules are in [Environment](../runtime/ENV.md#remote-gateway-cli-usage).
 
 ## Streamable HTTP
@@ -88,7 +88,7 @@ Run:
 labby serve --host 127.0.0.1 --port 8765
 ```
 
-The native MCP address is `/mcp`. The hosted runtime also mounts supported
+The native MCP endpoint is `/mcp`. The hosted runtime also mounts supported
 `/v1/*` APIs, auth routes, health routes, protected MCP routes, and static web
 assets when available.
 
@@ -116,7 +116,7 @@ are not idle, however long they last.
 `labby proxy <child>` is a separate foreground transport adapter. It offers
 only that child over a stateless Streamable HTTP router bound to `127.0.0.1`.
 Tailscale Serve may publish the loopback router, but the aggregate Labby
-catalog and `/v1/*` APIs are not mounted on the proxy address.
+catalog and `/v1/*` APIs are not mounted on the proxy endpoint.
 
 The proxy keeps RMCP Host and Origin enforcement enabled. Allowed authorities
 and origins are loopback plus the exact public resource host and port when one
@@ -163,7 +163,7 @@ response-limit, health, and reprobe policies as other gateway transports. See
 ## Authentication
 
 - Admin routes use the configured bearer or OAuth mode.
-- The downstream MCP address uses the stateless `2026-07-28` lifecycle as its
+- The downstream MCP endpoint uses the stateless `2026-07-28` lifecycle as its
   primary contract. Its legacy `initialize` compatibility path declares and
   preserves every SDK-known historical protocol version it genuinely adapts,
   so older clients retain that version's request-validation and wire semantics.
@@ -191,8 +191,8 @@ CSRF protections. Do not make a route public merely to simplify browser calls.
 ## Unsupported Legacy Shapes
 
 The hosted runtime does not offer Fleet/node WebSockets, node enrollment APIs,
-Marketplace preview routes, ACP session addresses, old Agent Artifact Manager
-APIs, or MCP Registry compatibility addresses. Their historical transport
+Marketplace preview routes, ACP session endpoints, old Agent Artifact Manager
+APIs, or MCP Registry compatibility endpoints. Their historical transport
 contracts remain in Git history.
 On Linux, File Stash offers authenticated routes beneath
 `/v1/stash`; its bounded upload/download behavior and identity requirements are

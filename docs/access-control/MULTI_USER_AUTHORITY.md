@@ -246,7 +246,7 @@ Upgrade is explicit and resumable:
    Principal's Personal scope; never infer Team sharing;
 5. run shadow evaluation and compare decisions;
 6. enable enforcement only when unclassified-resource count is zero; and
-7. contract obsolete columns/addresses only in a later release.
+7. contract obsolete columns/endpoints only in a later release.
 
 The restore set includes database, WAL-consistent state, signing keys, schema
 fingerprints, and bootstrap generation. Restoring only one member of the set

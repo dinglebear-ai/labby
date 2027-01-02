@@ -13,7 +13,7 @@ Their other Labbys join it, run chats under those accounts, and open each
 other's agent hosts through it. A joined machine calls out and keeps that
 connection, so it needs no open port, VPN or address of its own.
 
-What an admin does is in [AGENT_HOST.md](../services/AGENT_HOST.md#share-accounts-with-your-other-machines).
+What an operator does is in [AGENT_HOST.md](../services/AGENT_HOST.md#share-accounts-with-your-other-machines).
 
 ## What it adds to the other ways
 

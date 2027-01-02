@@ -145,7 +145,7 @@ Gateway integration consumes an EffectiveWorkspace or a compiled workspace filte
 - filter tools/resources/prompts/skills;
 - preserve Loadout capability gates;
 - constrain Code Mode catalog/search;
-- re-authorize direct call; and
+- re-authorize direct calls; and
 - select only an opaque runtime-binding reference valid for the active Project.
 
 The current Loadout/route-scope model is therefore a natural enforcement adapter. EffectiveWorkspace narrows it; it never broadens it.
@@ -255,7 +255,7 @@ This filtered catalog feeds MCP list operations, Code Mode search, web command p
 
 ### Direct invocation
 
-Direct call repeats authorization using target identity and requested action. It may reuse a cached workspace only when the policy epoch and catalog generation are still current.
+A direct call repeats authorization using target identity and requested action. It may reuse a cached workspace only when the policy epoch and catalog generation are still current.
 
 This prevents a stale list result or manually constructed tool call from bypassing revocation.
 

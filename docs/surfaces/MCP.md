@@ -14,7 +14,7 @@ MCP. The same service dispatch layer backs MCP, CLI, and HTTP.
 ## Entry Points
 
 - Local stdio: `labby mcp`
-- Hosted Streamable HTTP: `labby serve`, address `/mcp`
+- Hosted Streamable HTTP: `labby serve`, endpoint `/mcp`
 - Protected MCP routes: route-specific paths configured through the gateway
 
 See [TRANSPORT.md](./TRANSPORT.md) for transport and authentication boundaries.
@@ -324,7 +324,7 @@ receives it. See [the output contract](../contracts/mcp-tool-output.md#c7-trunca
 
 ## Authentication And Routes
 
-The root administrative MCP address uses the configured bearer or OAuth mode.
+The root administrative MCP endpoint uses the configured bearer or OAuth mode.
 Public protected routes validate route-scoped Labby OAuth JWTs and their configured
 resource/scope contract. A static admin bearer token is not a public resource
 credential.
@@ -448,7 +448,7 @@ from these caches; each request still goes to the server or to Labby's catalog.
 ## Tool discovery
 
 With Code Mode off, `tools/list` contacts enabled upstreams whose tools are not
-known yet. On the root address it waits only for upstreams that have not been
+known yet. On the root endpoint it waits only for upstreams that have not been
 contacted before, for at most `gateway.mcp_list_warm_timeout_ms` in total;
 servers that answer later are announced with `tools/list_changed` and appear in
 the next listing, and a server that keeps
@@ -1303,7 +1303,7 @@ and the answer is `revisionMismatch`. This needs `LABBY_PUBLIC_URL`; without it 
 answer is `notSupported` and names `stash.delete`. In Code Mode
 `codemode.deleteResource` asks in the app itself where the app can show the question.
 
-**Request size.** Labby's MCP addresses take requests of up to 16 MiB, which fits the
+**Request size.** Labby's MCP endpoints take requests of up to 16 MiB, which fits the
 Stash's largest single write, 8 MiB, in base64.
 
 **Connected servers.** The same methods work on `lab://upstream/<name>/<uri>` when that
@@ -1395,11 +1395,11 @@ call had, not what they were.
 
 Labby publishes [MCP Server Cards](https://modelcontextprotocol.io/seps/2127-mcp-server-cards)
 so clients can discover a server's identity and connection details before
-connecting. Every card address is public, read-only, and served with
+connecting. Every card endpoint is public, read-only, and served with
 `Content-Type: application/mcp-server-card+json`, `Access-Control-Allow-Origin: *`,
 an `ETag` that honours `If-None-Match`, and `Cache-Control: public`.
 
-| Address | What it serves |
+| Endpoint | What it serves |
 | --- | --- |
 | `GET /mcp/server-card` | Labby's own card. Mounted only when the HTTP MCP transport is. |
 | `GET /.well-known/ai-catalog.json` | AI Catalog for the requesting host: Labby's card on its public host, plus the card of each enabled protected route on that host. |

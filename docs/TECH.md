@@ -42,8 +42,8 @@ The matching `rust-version` in `Cargo.toml` is the minimum version Cargo will ac
 | logging | `tracing`, `tracing-subscriber` |
 | embedded state | `rusqlite` |
 
-`url::Url` is the canonical URL type once an address has been parsed and
-validated. Do not carry validated service addresses as raw strings.
+`url::Url` is the canonical URL type once an endpoint has been parsed and
+validated. Do not carry validated service endpoints as raw strings.
 
 Cross-process lock files use `labby_auth::util::open_restricted_lock_file`
 plus `File::lock`; don't hand-roll `flock`. A SQLite store's first-open schema
