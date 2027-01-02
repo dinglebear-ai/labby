@@ -1,12 +1,14 @@
 ---
 title: "MCP Surface"
 created: "2026-07-30"
-updated: "2026-12-29"
+updated: "2027-01-02"
 ---
 
 # MCP Surface
 
-Labby exposes the supported gateway product through stdio and Streamable HTTP
+Apps such as Claude and Codex talk to Labby over MCP. This page describes what they see: the tools, resources, prompts and skills, and the rules for using them.
+
+Labby offers the supported gateway product through stdio and Streamable HTTP
 MCP. The same service dispatch layer backs MCP, CLI, and HTTP.
 
 ## Entry Points
@@ -22,7 +24,7 @@ See [TRANSPORT.md](./TRANSPORT.md) for transport and authentication boundaries.
 The generated [service catalog](../generated/service-catalog.md) is authoritative.
 The enabled service tools depend on the build features, runtime configuration,
 and platform. Use that catalog, protocol `tools/list`, or the `lab://catalog`
-resource for the current inventory exposed to your session. Linux additionally
+resource for the current inventory offered to your session. Linux additionally
 supports the principal-scoped File Stash.
 
 Each service tool accepts:
@@ -63,7 +65,7 @@ shared or cached. Leave out what a tool description or a skill already says.
 
 Write-capable Code Mode calls can register a durable inbox with
 `notification_inbox: true` and acknowledge previously offered notices through
-`ack_notifications`. Eligible results and executed-script failures may include
+`ack_notifications`. Eligible results, and failures of scripts that ran, may include
 bounded advisory notices alongside the original execution result. Read-only
 calls cannot register or acknowledge notices.
 
@@ -116,7 +118,7 @@ and [bounded vocabulary](../../crates/labby-primitives/src/trace.rs).
 `codemode` and `codemode_read` accept
 `_meta["ai.dinglebear.labby/responseBudget"] = { "maxResponseBytes": N }` on
 `tools/call`. It lets an MCP client program, not the model, request a larger
-final envelope than `code_mode.max_response_bytes`, bounded by the operator's
+final envelope than `code_mode.max_response_bytes`, bounded by the admin's
 `code_mode.max_programmatic_response_bytes`. Tool arguments and descriptors are
 unchanged. Rejected requests return `invalid_param` before execution; granted
 requests are echoed in result `_meta` under the same key. The value is a
@@ -140,8 +142,8 @@ Every builtin service tool returns the dispatch envelope as
 { "ok": true, "service": "gateway", "action": "gateway.list", "data": {} }
 ```
 
-Builtin service tools — plus the `add_server`, `gateway_status`, and `settings` admin app
-tools — advertise this envelope as their MCP `outputSchema`. The normative
+Builtin service tools (plus the `add_server`, `gateway_status`, and `settings` admin app
+tools) advertise this envelope as their MCP `outputSchema`. The normative
 contract is [mcp-tool-output.md](../contracts/mcp-tool-output.md) and the
 published schema is
 [dispatch-envelope.schema.json](../contracts/schemas/dispatch-envelope.schema.json);
@@ -152,7 +154,7 @@ schema cannot describe per-action payloads.
 Scope and caveats:
 
 - **Builtin routers move into Code Mode.** Under Code Mode, a caller that may
-  run `codemode` on a route that exposes Tools, has no upstream allowlist, and
+  run `codemode` on a route that offers Tools, has no upstream allowlist, and
   is not Project-bound reaches every builtin router it may call as the Code
   Mode `labby` namespace (`callTool("labby::gateway", { action, params })`),
   dispatched through the same `tools/call` path with the request's own
@@ -170,7 +172,7 @@ Scope and caveats:
   ecosystem convention, not explicit MCP spec text.
 - **No protocol-version gating.** The schema is serialized regardless of the
   negotiated protocol version; older clients ignore the unknown field.
-- **`mcp_app` advertises no schema** — its control payload is
+- **`mcp_app` advertises no schema**: its control payload is
   `{"kind": "mcp_app_control", …}`, not the envelope, and an inaccurate
   schema is a hard client-side error in strict SDKs.
 - Upstream tools relay their own `outputSchema` **shape** unchanged and preserve
@@ -178,7 +180,7 @@ Scope and caveats:
   `content`, `structuredContent` and `_meta` unchanged and gain only Labby's
   contract under `_meta["ai.dinglebear.labby/error"]`. In both, resource blocks
   name their resource by the URI that reads it through Labby (see
-  [URI Namespacing](../services/UPSTREAM.md#uri-namespacing)). An upstream JSON-RPC
+  [URI Namespacing](../services/UPSTREAM.md#addresses-of-resources)). An upstream JSON-RPC
   error goes back as the same JSON-RPC error (see
   [ERRORS.md](../dev/ERRORS.md#proxied-upstream-errors)).
   Documentation strings inside those
@@ -194,10 +196,10 @@ raw upstream tools are hidden from normal `tools/list`. The synthetic surface
 provides two text entry points:
 
 - `codemode_read` is available to `lab:read`, `lab`, and `lab:admin`. It is
-  annotated read-only and can discover or invoke only upstream tools whose live
+  annotated read-only and can discover or call only upstream tools whose live
   descriptor explicitly sets `readOnlyHint: true` without a contradictory
   `destructiveHint: true`. Missing or ambiguous annotations fail closed.
-  The operator can remove it with `code_mode.read_tool_enabled = false`; a
+  The admin can remove it with `code_mode.read_tool_enabled = false`; a
   direct call then fails with `unknown_tool`.
 - `codemode` is the full execution surface for `lab` and `lab:admin`. The
   optional `codemode_ui` tool has the same execution authority and adds the
@@ -213,7 +215,7 @@ destructive. Their annotations describe the approval boundary; upstream tool
 authorization is still enforced again at dispatch time.
 
 Approval-facing Code Mode descriptors include enabled, route-scoped upstream
-names and normalized operator hints. They change when those configuration
+names and normalized admin hints. They change when those configuration
 determinants change, but remain stable across runtime health and discovered-tool
 churn. Call `codemode.search(...)` and `codemode.describe(...)` inside a run to
 inspect the current route-scoped tool catalog.
@@ -268,7 +270,7 @@ follow:
   every built-in service router and atomic tool except the app callbacks
   (`snippets`, `server_logs` with its app, `artifacts` with its app,
   `add_server`, `gateway_status`, `settings`, and `mcp_app`).
-- An upstream's widgets pass through only when the operator trusts it with
+- An upstream's widgets pass through only when the admin trusts it with
   `proxy_apps = true` (it requires `proxy_resources`). Newly added upstreams default to `false`; a config entry saved before the flag existed has no key and stays trusted, so upgrades keep existing widgets.
   Without it, the upstream's tools stay callable as text, but its `ui://`
   resources are neither listed nor readable (including from Code Mode), its
@@ -289,14 +291,14 @@ other destructive callback.
 
 Synthetic Code Mode keeps ordinary raw upstream tools hidden, but valid upstream
 MCP Apps from trusted upstreams pass through automatically. An app owner must
-carry an exposed native `ui://` binding (`ui.resourceUri` or
+carry an offered native `ui://` binding (`ui.resourceUri` or
 `openai/outputTemplate`) on an allowed upstream with `proxy_resources = true`
 and `proxy_apps = true`; `expose_resources` applies to that exact widget URI. Callback-only markers such as `ui.visibility=["app"]` or
 `openai/widgetAccessible=true` are admitted only when the same upstream has such
-an exposed owner. Duplicate tool names across global or subject-scoped OAuth
+an offered owner. Duplicate tool names across global or subject-scoped OAuth
 upstreams fail closed and are omitted rather than binding an arbitrary owner.
 
-`lab:read` catalogs omit destructive upstream app tools/callbacks; invoking a
+`lab:read` catalogs omit destructive upstream app tools/callbacks; calling a
 known destructive app tool requires `lab` or `lab:admin`.
 When raw upstream tools are visible (Code Mode disabled, or a route whose
 loadout hides Code Mode), a caller without `lab` or `lab:admin` is listed and
@@ -305,7 +307,7 @@ may call only tools whose own annotations declare `readOnlyHint: true` and not
 reaches the upstream. This is the same read/execute ceiling `codemode_read`
 applies.
 
-A destructive built-in action is elicited only when the route exposes its
+A destructive built-in action is elicited only when the route offers its
 service and the caller's scope would let it run; otherwise the route-scope or
 admin gate answers with `route_scope_denied` or `forbidden` instead of asking a
 human to confirm an operation that cannot proceed.
@@ -314,7 +316,7 @@ subject's cached connection, and a subject-scoped resource denial is terminal
 rather than falling back to a global connection. These passthrough rules are
 independent of Labby-owned app toggles.
 
-Code Mode may call exposed upstream tools and eligible catalog-admitted
+Code Mode may call offered upstream tools and eligible catalog-admitted
 in-process actions. Reserved local providers have separate authority gates.
 Large results that fit the per-call ceiling should be reduced inside the sandbox
 before return; an oversized intermediate result is rejected before JavaScript
@@ -324,7 +326,7 @@ receives it. See [the output contract](../contracts/mcp-tool-output.md#c7-trunca
 
 The root administrative MCP endpoint uses the configured bearer or OAuth mode.
 Public protected routes validate route-scoped Labby OAuth JWTs and their configured
-resource/scope contract. A static operator bearer token is not a public resource
+resource/scope contract. A static admin bearer token is not a public resource
 credential.
 
 ## Destructive Actions
@@ -352,11 +354,11 @@ mismatched, expired, or replayed confirmations fail closed.
 A Stash delete or grant that the client cannot ask about, or whose question it
 closes with `cancel`, returns `confirmation_required` with an `approval_url` where
 the person signs in and answers. See
-[Operations and metadata](../services/STASH.md#operations-and-metadata).
+[Operations and metadata](../services/STASH.md#what-you-can-do-and-the-rules).
 
 When the client does **not** support form elicitation, destructive dispatch
 fails closed before the action or any upstream transport runs. An action-specific field such as `gateway.oauth.google_revoke`’s `confirm=true` remains required by shared dispatch and cannot satisfy MCP elicitation. The caller must use an elicitation-capable MCP
-client or an operator surface with its own explicit confirmation contract.
+client or an admin surface with its own explicit confirmation contract.
 
 `ActionSpec.destructive` is the single source of truth for this gate.
 Authorization scope and confirmation are separate checks.
@@ -385,11 +387,11 @@ Annotations on Labby's **own** tools are implemented by the shared
 current contract matter to clients: a Labby tool fronts
 a whole service, so a tool-level hint is the least-safe **union** of that
 service's actions and must not be read as a claim about a specific `action`; and
-in a labby → labby chain these hints feed the next hop's own gate, so they are
+in a chain of two Labbys these hints feed the next hop's own gate, so they are
 advisory to clients but not inert.
 
 Per-action truth (`destructive`, `requires_admin`) is available for
-registered service tools via `{"action": "help"}` or the `lab://<service>/actions`
+registered service tools through `{"action": "help"}` or the `lab://<service>/actions`
 resource. It is **not** available for `codemode`, `codemode_ui`, `mcp_app`,
 `add_server`, `gateway_status`, or `settings`, which are not registry services.
 
@@ -484,7 +486,7 @@ them:
 | `use-file` | `file`, `task` | Read a Stash file, or help choose one |
 | `run-action` | `service` (required), `action`, `params` (JSON object) | Run an action of Labby itself, or say what the service can do |
 
-The operator chooses the pinned ones with
+The admin chooses the pinned ones with
 [`[gateway].prompt_menu`](../runtime/CONFIG.md#prompt-menu). Everything else is
 reached through the general prompts, whose arguments have suggestions.
 
@@ -548,7 +550,7 @@ A persistent legacy session is registered for change delivery at
 modern subscribers' fan-out: the same coalescing, the same per-caller tool
 contract comparison (a `tools/list_changed` is sent only when the caller's
 visible tool contract moved), and the same route isolation (an upstream-scoped
-resource or prompt change reaches only sessions whose route exposes that
+resource or prompt change reaches only sessions whose route offers that
 upstream). `resources/subscribe` accepts only a URI an upstream subscription
 covers; `notifications/resources/updated` is sent only for URIs the session
 subscribed to and only while subscribed. Labby's own live documents, below, are
@@ -790,7 +792,7 @@ enabled = false
 The three tools are read-only, need a read scope, and carry
 `_meta.ui.visibility: ["app"]`, because a person starts them from the app and not
 the model. They are served on the root route, and on protected routes that
-expose Tools, Resources and the `stash` service. A Project-bound caller does not
+offer Tools, Resources and the `stash` service. A Project-bound caller does not
 get them.
 
 For connected servers:
@@ -868,7 +870,7 @@ have rules of their own: [files](#files-extension-sep-3635) and
   sent during a relayed request go to that request's client. Notifications on an
   upstream's shared `subscriptions/listen` stream, or on a legacy upstream's
   shared pooled connection, go to persistent legacy sessions whose route
-  exposes the upstream. A 2026-07-28 client asks for them with the extension's
+  offers the upstream. A 2026-07-28 client asks for them with the extension's
   own field in its `subscriptions/listen` filter, such as `fooListChanged`:
   see [Extension fields](#extension-fields-in-subscriptionslisten). Labby answers
   for Events itself: a listener that sets SEP-3415's `eventsListChanged` hears `notifications/events/list_changed`
@@ -917,12 +919,12 @@ Six limits follow:
 ## Supported Product Boundary
 
 Finding servers, skills and plugins is the [`discover`](../services/DISCOVER.md)
-tool. The MCP server does not expose ACP, Marketplace, Registry-browser, Fleet/node,
+tool. The MCP server does not offer ACP, Marketplace, Registry-browser, Fleet/node,
 Deploy-product, or old Agent Artifact Manager tools. Historical contracts
 remain only in Git history.
 
 On Linux, File Stash uses the ordinary one-tool service shape for
-bounded metadata operations and exposes authorized file reads as
+bounded metadata operations and offers authorized file reads as
 `stash://me/files/{opaque_file_id}` resources.
 The URI is a stable object identity, not a filesystem path or filename. See
 [STASH.md](../services/STASH.md) for the authorization, size, and error contract.
@@ -930,7 +932,7 @@ Unsupported platforms omit the service and its resources from MCP discovery.
 
 A fresh Linux install without completed owner setup has an explicit
 `access_setup_required` gate. Authenticated Stash listing and reading preserve
-that kind, the operator-facing setup message, and the standard recovery
+that kind, the admin-facing setup message, and the standard recovery
 metadata instead of collapsing the condition to `service_unavailable` or a
 permission denial. Discovery never bootstraps an owner or converts that error
 into an empty successful catalog. Corrupt, insecure, locked, read-only, or
@@ -1035,7 +1037,7 @@ once. Questions already on the screen stay.
 
 An app that cannot show the form, or closes it with `cancel`, gets
 `confirmation_required` with an `approval_url`, as for
-[Stash](../services/STASH.md#operations-and-metadata). Nothing is sent. The person
+[Stash](../services/STASH.md#what-you-can-do-and-the-rules). Nothing is sent. The person
 signs in there, reads the same question and answers. The run does not wait, so the
 agent then makes the same call again, without the calls of the script that already
 went through. A yes counts once, within 15 minutes, for the same app, caller, tool
@@ -1143,7 +1145,7 @@ note.
 | Rule | Behavior |
 |------|----------|
 | Relay mode | `[mcp.files] relay`: `"path_include_only"` (default) relays only targets the caller cannot use, `"all"` relays every target, `"off"` relays nothing: an upload request with a `path` or `include` target ends the call with `isError: true`, and a returned file with such a target is left out of the result with a note |
-| Tickets | A relay ticket is encrypted (XChaCha20-Poly1305) with the installation key, bound to the verified caller, and expires after two hours or at the target's own `expiresAt`. Another caller's ticket, an expired one or a tampered one gets `404`. So does a ticket used on another route, or after the route stopped exposing the upstream or its tools, or after the caller lost project access or the Team credential changed. Ticket values are replaced with `<ticket>` in logs and traces |
+| Tickets | A relay ticket is encrypted (XChaCha20-Poly1305) with the installation key, bound to the verified caller, and expires after two hours or at the target's own `expiresAt`. Another caller's ticket, an expired one or a tampered one gets `404`. So does a ticket used on another route, or after the route stopped offering the upstream or its tools, or after the caller lost project access or the Team credential changed. Ticket values are replaced with `<ticket>` in logs and traces |
 | Size limits | `max_file_bytes` (default 256 MiB) per file and `max_call_bytes` (default 1 GiB) per call. A relayed upload needs `Content-Length`, which may not exceed the file's declared `size` or the limit (`411`/`413`). Downloads are checked against their declared `size` and `digest` |
 | Time limits | A relayed upload may take 30 minutes in total. A download fails when no bytes arrive for 120 seconds |
 | Upstream credential | An `include` transfer is refused when the upstream has a credential configured that Labby cannot obtain. It goes out without one only when none is configured |
@@ -1306,7 +1308,7 @@ Stash's largest single write, 8 MiB, in base64.
 
 **Connected servers.** The same methods work on `lab://upstream/<name>/<uri>` when that
 server declares the extension itself. Labby checks the route, `proxy_resources`,
-`expose_resources` and the caller's scope, leaves children it does not expose out of
+`expose_resources` and the caller's scope, leaves children it does not offer out of
 listings, puts its own addresses in the answer and removes `ai.dinglebear.labby/` keys
 that the server set. A server each person signs in to with OAuth is asked under the
 caller's own sign-in. A Team route uses its Team's, and administrators and local use
@@ -1348,7 +1350,7 @@ itself.
 **What Labby advertises.** `server/discover` and `initialize` list in
 `agentCapabilities["1.0"].supportedCatalogIds` the catalogs of the
 [`a2ui` service](../services/A2UI.md), where the caller can reach it, and those of every
-upstream the caller sees and the operator trusts. `acceptsInlineCatalogs` is true only if
+upstream the caller sees and the admin trusts. `acceptsInlineCatalogs` is true only if
 Labby's own service is not on the route and every one of these upstreams says so.
 
 **What a client declares.** Labby looks for `rendererCapabilities` in the places and the
@@ -1439,7 +1441,7 @@ which is also published in-band as the `lab://contracts/skills-extension`
 resource so a client that does not speak the extension can still discover it.
 
 Labby declares `io.modelcontextprotocol/skills` in the peer's extension
-capabilities. The `directoryRead` setting is true on routes that expose Skills
+capabilities. The `directoryRead` setting is true on routes that offer Skills
 and Resources, also when Skills of connected servers are passed on. Check
 the connected peer's advertised setting before calling
 `resources/directory/read`. The server rechecks route policy on every call.
@@ -1450,32 +1452,32 @@ the connected peer's advertised setting before calling
 |--------|----------|
 | `skills/list` | First-party skills plus every enabled, skills-proxying upstream the caller's route can reach |
 | `skills/get` | One entry by URI. `-32602` means the URI is not a skill this server serves |
-| `resources/read` | Serves `skill://` files. Resource listing exposes visible Skill manifests. Use each manifest to discover its supporting files |
+| `resources/read` | Serves `skill://` files. Resource listing shows visible Skill manifests. Use each manifest to discover its supporting files |
 
 ### Product surfaces
 
 Labby does not register a duplicate `skills` action tool. Agents use the native
 `skills/list`, `skills/get`, and `resources/read` protocol methods. The local
-CLI offers `labby skill list|search|get|read` for operator inspection. Managed
-Artifact lifecycle operations are separate and are exposed through the
+CLI offers `labby skill list|search|get|read` for admin inspection. Managed
+Artifact lifecycle operations are separate and are offered through the
 authenticated `artifacts` tool and `POST /v1/artifacts`.
 
 ### Authorization
 
 `skills/list`, `skills/get`, and `skill://` reads require the same scope as
-listing resources or prompts (`lab:read` and up) — **not** admin. Agents are the
-intended consumers. The operator-facing `gateway.skills.list` action is separate
+listing resources or prompts (`lab:read` and up), **not** admin. Agents are the
+intended consumers. The admin-facing `gateway.skills.list` action is separate
 and does require admin, because it reports configuration state (which upstreams
 opted in, what was excluded and why) rather than skill content.
 
 Skills methods inherit the same per-client throttling posture as every other MCP
 method. Labby has no generic MCP rate limiter, so they are not specially
-protected — nor specially exposed.
+protected, nor specially shown.
 
 ### Operator-provided skills
 
 Drop a skill directory into `$LABBY_HOME/skills/<name>/` and it is served under
-the same reserved `labby` origin as the bundled ones — one first-party namespace
+the same reserved `labby` origin as the bundled ones: one first-party namespace
 from a client's point of view. A bundled skill wins a name collision, so a
 dropped-in directory cannot redefine what an existing `skill://labby/…` URI
 means.
@@ -1490,7 +1492,7 @@ A skill is skipped, with a logged reason, when it contains a symlink at any
 depth (the target could sit outside the root and would be served as first-party
 content), has no `SKILL.md`, has a directory name disagreeing with its
 frontmatter `name`, holds a file over 16 MiB, or holds more files than the
-per-skill manifest cap. One bad directory never costs an operator their other
+per-skill manifest cap. One bad directory never costs an admin their other
 skills.
 
 ### Origin namespacing
@@ -1498,7 +1500,7 @@ skills.
 Proxied skills are relabelled as `skill://<upstream-name>/…`. The label is
 host-assigned, which is what the threat model requires: a skill from one origin
 must never shadow a same-named skill from another. Nothing is deduplicated by
-name — names are labels, not identifiers, and one server may legitimately serve
+name: names are labels, not identifiers, and one server may legitimately serve
 two skills sharing a final segment. `labby` is reserved for first-party skills
 and an upstream with `proxy_skills` enabled may not claim it.
 
@@ -1510,7 +1512,7 @@ the caller's route may reach that upstream.
 
 Skill-file reads are **manifest-bound**: a read is granted because the URI
 appears in a verified skill manifest, not because `expose_resources` allows it.
-The two gates are independent — `expose_resources` neither grants nor blocks a
+The two gates are independent: `expose_resources` neither grants nor blocks a
 skill-file read, and a skill manifest cannot make an ordinary upstream resource
 readable.
 
@@ -1521,8 +1523,8 @@ content, and that *"[a]ny intermediary on the path, such as a gateway, can
 rewrite both the listing and the content together. Hosts MUST NOT treat a digest
 match as a security boundary."*
 
-Labby is exactly that intermediary. Verification here is a **consistency check**
-— it catches corruption, truncation, and staleness after a skill is updated. It
+Labby is exactly that intermediary. Verification here is a **consistency check**:
+it catches corruption, truncation, and staleness after a skill is updated. It
 is not tamper detection. A digest match proves the bytes are the ones the entry
 described; it proves nothing about whether those bytes are safe.
 
@@ -1530,7 +1532,7 @@ described; it proves nothing about whether those bytes are safe.
 
 A skill's `allowed-tools` frontmatter names tools in its *origin's* namespace.
 Downstream of Labby the catalog is aggregated, so those names could otherwise
-resolve against a different server's tools — or against Labby's own privileged
+resolve against a different server's tools, or against Labby's own privileged
 ones.
 
 Every aggregated entry therefore carries an `_meta` block under
@@ -1547,10 +1549,10 @@ for downstream:
 Native `skills/list` pages report direct-mode tool names once per origin in
 `_meta["ai.dinglebear.labby/skillOrigins"][label]`. Use the entry’s
 `skillOrigin.label` to find its names. The compatibility `skills.list` and
-`skills.search` actions expose this same label-to-names mapping as `origins`.
+`skills.search` actions offer this same label-to-names mapping as `origins`.
 
 Under Code Mode, raw upstream tools are hidden from `tools/list`, so
-`reachableTools` is deliberately **omitted** rather than emitted empty —
+`reachableTools` is deliberately **omitted** rather than emitted empty:
 publishing downstream names that do not exist would be a worse answer than
 saying so plainly.
 
@@ -1560,13 +1562,13 @@ field-by-field discrepancy against the fetched `SKILL.md`, so anything Labby
 adds has to sit outside it.
 
 Every value here is a fact about Labby's own catalog, never an interpretation of
-skill content — the skill remains data, not directives.
+skill content: the skill remains data, not directives.
 
 ### Enabling skills proxying is a trust decision
 
 `proxy_skills` is flipped through `gateway.update`, which is `destructive: false`
 and therefore not elicitation-gated the way `gateway.remove` is. Config mutation
-is reversible and backup-first, so that classification stands — but enabling
+is reversible and backup-first, so that classification stands, but enabling
 skills aggregation means an upstream's instructions reach agents through Labby.
 `gateway.skills.list` shows which upstreams have it on, along with each
 catalog's cache age and what was excluded or truncated.

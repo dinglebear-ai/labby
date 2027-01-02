@@ -1,10 +1,12 @@
 ---
 title: "Agent Notifications"
 created: "2026-10-02"
-updated: "2027-01-01"
+updated: "2027-01-02"
 ---
 
 # Agent Notifications
+
+Programs can leave short notes for an agent, which it sees with its next answer from Labby. This page explains how that works.
 
 Labby stores short advisory notices for an authenticated agent inbox. A notice
 can appear on a normal Code Mode response or, when enabled, go out through MCP
@@ -28,9 +30,9 @@ credential or a broadcast target. A producer with lab:admin submits a bounded JS
 body to POST /v1/notifications/agent. It supplies source, level, message, dedupe_key,
 inbox_id, and optional ttl_seconds. The producer's authority comes from HTTP
 middleware, never from the body. No public caller can choose an arbitrary actor
-inside the Code Mode function. Existing operator notifications remain separate.
+inside the Code Mode function. Existing admin notifications remain separate.
 
-The next eligible Code Mode result or executed-script failure includes up to three
+The next eligible Code Mode result, or the failure of a script that ran, includes up to three
 notices, no more than 1,024 serialized bytes, within the complete result's byte and
 estimated-token limits. Empty results are unchanged. Full results, contention,
 malformed text, and storage errors defer delivery instead of rewriting execution
@@ -466,7 +468,7 @@ Without that metadata, clients sharing authority share an inbox. Conversation
 metadata is not an independent security boundary. Stdio has a random server-owned
 connection identity; reconnects must register again rather than inheriting mail.
 
-Each store admits at most one queued/executing blocking database operation. SQLite
+Each store admits at most one queued/running blocking database operation. SQLite
 request lock contention is bounded to 25 ms; startup allows up to one second
 per SQLite lock acquisition. Each request store operation waits at most 250 ms
 for the store's single operation permit, then at most 250 ms for its database

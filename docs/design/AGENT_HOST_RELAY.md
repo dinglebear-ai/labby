@@ -1,10 +1,12 @@
 ---
 title: "Use One Labby's Accounts on Your Other Machines"
 created: "2026-12-25"
-updated: "2026-12-28"
+updated: "2027-01-02"
 ---
 
 # Use One Labby's Accounts on Your Other Machines
+
+This page explains how several of your Labbys can share the Claude and Codex accounts of one.
 
 One Labby, the main one, holds a person's Claude and Codex accounts and pools.
 Their other Labbys join it, run chats under those accounts, and open each

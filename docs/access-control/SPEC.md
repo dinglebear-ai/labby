@@ -1,11 +1,13 @@
 ---
 title: "Scoped Workspaces and Access Control Specification"
 created: "2026-08-22"
-updated: "2026-08-22"
+updated: "2027-01-02"
 status: "design"
 ---
 
 # Scoped Workspaces and Access Control Specification
+
+This page says what access control in Labby has to do. The other pages in this folder describe how.
 
 ## Product boundary
 
@@ -22,7 +24,7 @@ The shared Rust implementation SHALL own policy evaluation and effective-workspa
 3. Model departments, teams, squads, and similar structures with a shared nestable Group primitive.
 4. Keep Project as a distinct runtime scope with memberships, Loadouts, credential bindings, sessions, and audit context.
 5. Resolve one deterministic EffectiveWorkspace for a principal and active project.
-6. Hide unauthorized catalog entries during discovery while re-authorizing direct invocation.
+6. Hide unauthorized catalog entries during discovery while re-authorizing direct calls.
 7. Allow organization/group/project baselines to compose with permitted personal additions.
 8. Support mandatory assets that cannot be overridden by a lower scope.
 9. Support explicitly overridable assignments without copying immutable Artifact payloads.
@@ -60,7 +62,7 @@ Milestone 1 proves the smallest security boundary end to end:
 - one Project selects one existing named `GatewayLoadoutConfig`;
 - the server binds one authenticated MCP session/request context to one Project;
 - discovery intersects the existing route/Loadout scope with Project membership; and
-- direct invocation repeats the same current authorization check immediately before dispatch.
+- a direct call repeats the same current authorization check immediately before dispatch.
 
 Milestone 1 has no authorization cache. It includes explicit single-owner bootstrap, redacted decision logging, storage failure behavior, and opt-in/shadow rollout before enforcement.
 
@@ -70,7 +72,7 @@ The original browser milestone creates the initial owner through `POST /v1/acces
 
 The `/v1` middleware MUST validate the browser session and CSRF token and MUST derive both `AuthContext` and canonical `VerifiedIdentity`. The handler additionally requires `lab:admin` and an authenticated email equal to the configured bootstrap admin email. Email establishes eligibility for this one operation; the durable Principal link remains the verified provider issuer and subject. Caller input MUST NOT select or replace identity, and loopback origin MUST NOT grant authority.
 
-The only success disclosures are `created` and `already_applied`. Responses MUST NOT expose the Principal, provider subject, identity fingerprint, or stored policy shape and MUST be private/no-store. Handler failures use the canonical agent error envelope; authentication and CSRF failures retain the shared auth-middleware envelope. Setup, doctor, startup, and ordinary request handling MUST NOT implicitly invoke bootstrap.
+The only success disclosures are `created` and `already_applied`. Responses MUST NOT reveal the Principal, provider subject, identity fingerprint, or stored policy shape and MUST be private/no-store. Handler failures use the canonical agent error envelope; authentication and CSRF failures retain the shared auth-middleware envelope. Setup, doctor, startup, and ordinary request handling MUST NOT implicitly call bootstrap.
 
 ### Later milestones
 
@@ -117,7 +119,7 @@ A caller who activates Project Phoenix sees only the composition they are author
 3. Project Phoenix assignments;
 4. permitted personal overlay assignments.
 
-The resolver filters all layers by the caller's effective permissions before exposing the result.
+The resolver filters all layers by the caller's effective permissions before showing the result.
 
 ### Personal overlay
 
@@ -153,7 +155,7 @@ When a principal lacks discover permission for an entry, that entry should not a
 - command-palette or web search results; or
 - Artifact browsing scoped to that principal.
 
-Direct invocation SHALL perform authorization again. Hiding discovery is not the security boundary.
+A direct call SHALL perform authorization again. Hiding discovery is not the security boundary.
 
 ### Add to My Labby
 
@@ -202,7 +204,7 @@ Distribution rights are configured separately. Selecting Organization visibility
 
 A request that needs project-specific policy SHALL carry or resolve an explicit project context. The selected project becomes part of the authorization/cache/audit key.
 
-The system MUST NOT infer a privileged project merely because the caller belongs to one. If no project is required, the operation executes in organization/personal context according to its own contract.
+The system MUST NOT infer a privileged project merely because the caller belongs to one. If no project is required, the operation runs in organization/personal context according to its own contract.
 
 ## Effective workspace
 
@@ -227,9 +229,9 @@ Resolution must be deterministic for the same policy version, catalog generation
 
 Control-plane visibility and runtime authority are separate concerns.
 
-A shared GitHub MCP upstream, for example, may be visible to two projects while each project uses a different project-scoped credential binding. EffectiveWorkspace may reference a runtime binding identifier but MUST NOT expose secret material.
+A shared GitHub MCP upstream, for example, may be visible to two projects while each project uses a different project-scoped credential binding. EffectiveWorkspace may reference a runtime binding identifier but MUST NOT reveal secret material.
 
-Project context SHALL flow through runtime dispatch so that a capability resolved for one project cannot accidentally execute with another project's credential binding.
+Project context SHALL flow through runtime dispatch so that a capability resolved for one project cannot accidentally run with another project's credential binding.
 
 ## Identity requirements
 
@@ -244,7 +246,7 @@ Membership, role, grant, assignment, project, destination, or source-policy chan
 After revocation:
 
 - newly resolved catalogs omit revoked entries;
-- direct invocation is refused;
+- direct calls are refused;
 - new managed-mirror syncs are refused;
 - active follow/subscription updates stop;
 - runtime credential bindings are no longer selected; and
@@ -262,7 +264,7 @@ Administrative tooling SHALL support bounded answers to questions such as:
 - Which role/grant supplied this permission?
 - Which inherited assignment was overridden or masked?
 - Which policy/license restriction prevented a sync/fork/export?
-- Who can execute a selected production capability?
+- Who can run a selected production capability?
 
 Unauthorized callers SHALL receive non-enumerating refusal responses. Rich explanations are permission-gated and must not reveal hidden asset names or membership details.
 
@@ -271,11 +273,11 @@ Unauthorized callers SHALL receive non-enumerating refusal responses. Rich expla
 The first production-ready release is complete only when all of the following are true:
 
 1. Two users in different Groups can resolve different MCP/Code Mode catalogs from the same Labby instance.
-2. Two Projects can expose different subsets of the same shared upstream/catalog.
+2. Two Projects can offer different subsets of the same shared upstream/catalog.
 3. A Group assignment inherited by a Project is deterministic and tested.
 4. A project-specific allowed override replaces an inherited slot; a mandatory assignment cannot be replaced.
 5. Personal overlay can add a permitted Skill/prompt without expanding tool/upstream authority.
-6. Unauthorized entries are absent from discovery and rejected by direct invocation.
+6. Unauthorized entries are absent from discovery and rejected on a direct call.
 7. Revoking a membership/grant invalidates cached catalog access.
 8. The same policy decision is enforced through CLI/API/MCP/Code Mode without transport-specific policy forks.
 9. Add to My Labby can pin an exact eligible Artifact revision while preserving provenance/license/lineage.

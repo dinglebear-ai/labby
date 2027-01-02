@@ -146,7 +146,7 @@ Supported code may emit additional stable kinds, including:
   server that was named (the message gives the cause, such as a refused
   connection). Both come before the action is sent, so they carry
   `side_effects: none_expected` and say how to start Labby (`labby serve`);
-- [browser page calls](../services/BROWSER.md#page-call-failures): `tool_failed`
+- [browser page calls](../services/BROWSER.md#when-a-call-fails): `tool_failed`
   (the page tool threw, or the browser reported a kind Labby does not know;
   `origin: tool_execution`, `side_effects: possible`, `inspect_and_escalate`
   with `same_arguments: discouraged`), `stale_document`, `stale_catalog`, and
@@ -313,7 +313,7 @@ A completed MCP result with `isError: true` proves the upstream protocol
 connection worked. Such results come back with `content`, `structuredContent`
 and `_meta` unchanged; Labby only adds its contract under
 `_meta["ai.dinglebear.labby/error"]` (`tool_execution` origin) and the
-[URI prefix](../services/UPSTREAM.md#uri-namespacing) on resource blocks. They **never** count toward the upstream circuit
+[URI prefix](../services/UPSTREAM.md#addresses-of-resources) on resource blocks. They **never** count toward the upstream circuit
 breaker or health state. The same holds for a valid JSON-RPC/MCP `ErrorData`
 rejection (`CapabilityCallError::Mcp`): a well-formed protocol error proves the
 peer is reachable, so the pool records a breaker **success** for it. Only a

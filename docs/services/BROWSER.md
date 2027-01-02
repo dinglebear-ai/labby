@@ -1,73 +1,107 @@
 ---
-title: "Browser Bridge"
+title: "Use tools that websites offer"
 created: "2026-08-29"
-updated: "2026-12-27"
+updated: "2027-01-02"
 ---
 
-# Browser Bridge
+# Use tools that websites offer
 
-The `browser` service is Labby's Rust-native bridge to browser WebMCP tools. Labby owns durable browser identities, operator-approved pairing, authenticated live connections, sanitized catalog persistence, explicit per-document enablement, bounded invocation routing, cancellation, and stale-document protection. It does not run a separate Webby, Phoenix, LiveView, or Next.js application.
+Some websites offer tools to agents, such as "add to cart" or "create an issue". The standard for that is called WebMCP. With Labby's Chrome extension, your agents can find these tools on the pages you have open, and use the ones you allow.
 
-An unpacked Manifest V3 extension lives in `apps/chrome`. JavaScript remains only at the browser boundary because Chrome executes the WebMCP probe and tool call inside the page's main world. The extension connects to Labby's `/browser/socket` WebSocket and speaks the versioned JSON protocol implemented by `labby-browser`. The server accepts protocol v1 and v2 during the rolling upgrade; the shipped extension remains v1-compatible, including fingerprint-bound pairing and pairing-status polling, while unknown versions fail closed. Loopback endpoints may use HTTP/WS; remote endpoints must use HTTPS/WSS and still pass configured Host validation. Chrome 116 or newer is required; the extension sends an acknowledged versioned heartbeat every 20 seconds so WebSocket activity keeps the Manifest V3 service worker alive during otherwise idle periods and a half-open path is forced through normal reconnect handling when the heartbeat reply times out.
+The extension is in `apps/chrome`, and its [README](../../apps/chrome/README.md) says how to install it. It needs Chrome 116 or newer. It talks straight to your Labby, and nothing else has to run. You control it with the `browser` service and the web page. The [services](../generated/service-catalog.md) and [actions](../generated/action-catalog.md) lists have the exact fields.
 
-## Connect or turn off the extension
+## Connect the extension
 
-Select **Pair** in the extension to start a connection. An unpaired installation
-stays offline until then. On startup the extension resumes a pending request or
-authenticates an approved browser. A rejected or expired request stops polling
-and closes the unpaired socket. Labby closes unauthenticated sockets after two
-minutes and logs `handshake_timeout`. Heartbeats do not extend that deadline.
+1. Select **Pair** in the extension. Until then it stays offline.
+2. It shows a short code, the fingerprint. In Labby, approve the request and type the same code (`browser.pairing.approve`). That proves that you approve this browser, and not another one that uses its name.
 
-To stop all connections, open `chrome://extensions` and turn off **Labby Browser
-Bridge**. Turn it back on to reconnect with the saved identity. **Pause scanning**
-keeps an approved connection open and stops discovery and new page calls.
+The extension stays connected from then on, and connects again after a restart. If a request is refused or runs out, it stops asking. Labby closes connections that haven't signed in after two minutes, and logs `handshake_timeout`.
 
-## Trust and consent
+**To disconnect,** open `chrome://extensions` and turn off **Labby Browser Bridge**. Turn it on again to come back. **Pause scanning** keeps the connection, but finds and runs nothing.
 
-`browser.call` is classified as destructive because page callbacks may delete durable data. Page-provided read-only annotations cannot override this classification. Administrator access and catalog consent remain separate requirements; MCP clients use the gateway’s existing destructive-action confirmation contract.
+Your Labby needs an HTTPS address. Only on this same computer may it be HTTP. The host name has to be one that Labby allows.
 
-Pairing uses an extension-generated Ed25519 identity and requires operator approval through the `browser` service. The Chrome extension id identifies the extension package for Origin admission; the Ed25519 public key identifies one browser installation/profile, so multiple installations of the same extension may remain paired concurrently. The private key is non-extractable and is stored as a structured-cloned `CryptoKey` in the extension's IndexedDB database; it is never exported to or stored in `chrome.storage.local`. Authentication challenges are short-lived, single-use, globally bounded, and limited to one outstanding challenge per browser identity; consumed, expired, or superseded challenge rows are pruned when Labby issues a new challenge. A pending pairing retry may be reused only by the same extension public key and never extends the request’s original expiry; a conflicting key cannot mutate an operator-visible approval target. Each pending request also has a short fingerprint derived from the request identity and public key. The extension displays that fingerprint, and `browser.pairing.approve` requires the operator to submit the matching value before Labby creates a durable browser identity. The WebSocket Origin syntax check and configured Host validation are admission filters, not proof of browser identity; a remote browser becomes trusted only after fingerprint-confirmed pairing and subsequent Ed25519 challenge authentication.
+## Allow a page
 
-The extension intentionally fails closed when identity state is missing, corrupt, revoked, or still in the legacy extractable-JWK format. It deletes the unusable credential and its `browserId`/pending pairing association, generates a fresh non-extractable identity, and requires the operator to pair and approve it again. Removing and reinstalling the extension likewise loses the device credential and requires re-pairing. There is no key export or recovery phrase; recovery is revocation followed by a new operator-approved pairing.
+Labby lists the tools it finds, but a page starts turned off. To allow one:
 
-The validated extension socket initializes the local daemon's browser runtime. Until that happens, runtime actions report `browser_unavailable`; `help` and `schema` remain available without opening browser state. CLI or stdio processes must target the owning daemon rather than creating a disconnected second browser runtime.
+1. Look at it with `browser.session.get`. You see its tools, and a `catalog_digest` that stands for exactly what you see.
+2. Turn it on with `browser.session.enable`, and send that `catalog_digest`. Each `browser.call` needs it too.
 
-Browser storage admits one process owner through a persistent lock and requires an owned private directory with unaliased SQLite files and sidecars. Offline backup and restore share that ownership lock. Their guard also works when a folder above the directory is writable by others, as `/mnt/user/appdata` is on Unraid; the live store refuses that. Existing shared directories are refused without silently changing their permissions; repair the directory explicitly; the next extension connection retries without a daemon restart. The socket adapter admits at most 64 connections overall, at most 8 simultaneous unauthenticated handshakes per client address, and at most 8 successful pairing requests per client address in a five-minute admission window; every unauthenticated handshake is bounded to two minutes and writes are bounded to five seconds. The per-client permit is released immediately after Ed25519 authentication, so established sockets do not consume pre-authentication allowance. Direct socket peers define the client address by default; when `api.trust_forwarded_headers` is enabled behind a sanitizing reverse proxy, the first `X-Forwarded-For` address defines that admission bucket.
+**If the page then changes its tools, your approval no longer counts**, and you have to look again. The digest covers the site, the version and each tool with what it takes. If another site put a tool into the page, its `origin` shows that, and the web page tells you.
 
-Once initialized, the runtime remains available after the extension socket disconnects. A failed initialization is not cached: that connection is refused with `browser_unavailable`, and the next extension connection tries again. Correct the underlying problem and let the extension reconnect; the daemon does not need a restart.
+With `enabled: false` you turn a page off. That also stops its running calls: each ends with `stale_document`, and the page is asked to stop. A page that ignores this may still finish, so look at the page before you assume that nothing happened. Other pages aren't touched.
 
-Extension authentication and page-call replies are bound to the socket generation that started them. Disconnects cancel that generation's pending page calls; late results cannot be sent through a replacement connection. Each page retains at most 1,024 cancellation/call records. If cancellation evidence exceeds this bound, new invocations fail closed until the page is reloaded, rather than evicting evidence that could allow a delayed invocation to run.
+**Every `browser.call` counts as something that could destroy data**, whatever the page says about its tools. So you need admin access and the page's approval, and your app may ask you as well.
 
-### Page-call failures
+## When a call fails
 
-A failed page call reports its own `kind` on every surface and in the invocation audit. The kind comes from the paired browser, so Labby accepts only the kinds below; any other reported kind becomes `tool_failed`. Labby supplies the message itself and does not pass on the browser's text.
+Every failure has a `kind`. Labby takes only the kinds below from the browser, and makes `tool_failed` of any other. The message is always Labby's own, and never the text of the page.
 
-| Kind | Meaning | HTTP |
+| Kind | What it means | HTTP |
 | --- | --- | --- |
-| `tool_failed` | The page tool threw, or the browser reported a failure Labby does not know. | 422 |
-| `permission_denied` | Scanning is paused, or the site is no longer granted in the extension. The tool was not started. | 403 |
-| `stale_document` | The document was replaced, closed, or never enabled with this catalog. | 409 |
-| `stale_catalog` | The page's live tools differ from the reviewed catalog. | 409 |
-| `tool_not_found` | The page no longer offers the tool. | 404 |
-| `webmcp_unavailable` | The page has no usable WebMCP interface. | 503 |
-| `result_too_large` | The result exceeds 128 KiB or 32 levels. The tool may have completed. | 413 |
-| `browser_call_capacity_exhausted` | The page's call record is full; reload the page. | 409 |
+| `tool_failed` | The page's tool failed, or the browser reported something that Labby doesn't know. | 422 |
+| `permission_denied` | Scanning is paused, or the extension may no longer use this site. The tool didn't start. | 403 |
+| `stale_document` | The page was replaced, closed, or never allowed with these tools. | 409 |
+| `stale_catalog` | The page's tools are no longer the ones you looked at. | 409 |
+| `tool_not_found` | The page no longer has this tool. | 404 |
+| `webmcp_unavailable` | The page has no WebMCP that works. | 503 |
+| `result_too_large` | The result has more than 128 KiB or 32 levels. The tool may have done its work. | 413 |
+| `browser_call_capacity_exhausted` | The page can't keep track of more calls. Reload it. | 409 |
 | `renderer_crashed`, `worker_crashed` | The page or the extension stopped during the call. | 502 |
-| `cancelled` | The page call was aborted. | 502 |
+| `cancelled` | The call was stopped. | 502 |
 
-Only `permission_denied` reports `side_effects: none_expected`. For every other kind a page callback may already have acted, so `side_effects` is `possible` or `unknown` and `recovery.same_arguments` is `discouraged` or `never`: check the page or its site before repeating a change. When a tool throws, the extension reports `tool_failed` whatever the page's error says.
+**Only after `permission_denied` can you be sure that nothing happened** (`side_effects: none_expected`). After any other kind, the page may already have done something. `side_effects` is then `possible` or `unknown`, and `recovery.same_arguments` is `discouraged` or `never`. Look at the page before you repeat a change.
 
-Discovery stores only the origin, sanitized path, title, immutable Chrome document identity, catalog revision/fingerprint, and bounded tool metadata. It does not store page contents, cookies, form values, or executable callbacks. Observed sessions begin disabled. An administrator reads `browser.session.get` and submits its server-computed `catalog_digest` with both `browser.session.enable` and `browser.call`. The digest binds the reviewed origin, revision, fingerprint, and actual tool schemas. Each tool in the session detail also carries the page's `title` and the `origin` of the document that registered it, as the browser reports them; both are left out when they were not reported. An `origin` other than the session's own means that another site registered the tool, and the console says so. The digest covers both fields. Reusing a peer-supplied revision or fingerprint cannot preserve consent after the catalog changes. Submitting `enabled: false` turns the document off and cancels its running calls: the extension is told to abort them through the page tool's `AbortSignal`, each caller gets `stale_document`, and a call that starts at the same moment is either refused or cancelled. Calls in other documents keep running, and enabling never cancels a call. A page tool that ignores its signal can still finish its work, so check the page before assuming that nothing happened. Calls fail closed when the browser disconnects, the document or catalog revision changes, the tool is absent, capacity is exhausted, or the deadline expires.
+Calls also fail when the browser disconnects, the page or its tools change, there are too many calls, or time runs out.
 
-Every page shares one socket, so a message about one page never ends the connection. An observation outside the protocol bounds, or a message whose payload cannot be decoded, gets an `error` reply of kind `invalid_request` with its `request_id`, and Labby closes the session of a document whose new catalog it refused. The socket still closes for a protocol version change, text that is not an envelope, lost authority, or a storage failure. Both sides count text in UTF-16 units: a page title has at most 200 in the extension and 512 in Labby, a tool name 128 and 256, and a description 1,000 and 8,192. A catalog has at most 64 tools, 32 levels of nesting and 256 KiB of JSON on both sides. The extension replaces lone surrogates before it sends anything.
+## If you have to connect again
 
-`browser.sessions` returns metadata-only pages of at most 100 sessions and an opaque `next_cursor`; it never expands stored tool schemas. Its `catalog_fingerprint` is a fixed-size digest of the fingerprint the browser reported, which `browser.session.get` returns as reported. The shipped extension reports the SHA-256 of the canonical catalog; an older one reports the catalog itself. Use `browser.session.get` with an exact `session_id` when an operator needs the bounded catalog detail for one document. Browser SQLite work runs through a bounded blocking executor so database contention does not occupy Tokio request workers. The store applies numbered migrations transactionally and refuses databases created by a newer Labby version. The v3-to-v4 credential migration fails closed on ambiguous reused public keys by revoking all duplicated active identities, closing their sessions, invalidating their challenges, and expiring duplicated pending approvals before installing the new credential-uniqueness indexes.
+The extension has a secret key (Ed25519) that it can use but never hand out. It is in this Chrome profile's IndexedDB, and not in `chrome.storage.local`. If it is missing, broken, taken back or of the old kind (JWK), the extension deletes it, makes a new one and asks you to approve it again. The same happens when you remove and install the extension again. You can't export the key, and there is no recovery code. Take back the old connection in Labby, and approve the new one.
 
-The v4-to-v5 migration adds a partial index for invocations still marked `started`. Recovery uses the index to mark interrupted invocations `abandoned` without scanning completed audits. Builds that support only schema v4 cannot reopen a migrated database.
+## What Labby keeps
 
-Use the generated [service catalog](../generated/service-catalog.md) and [action catalog](../generated/action-catalog.md) for the exact registered surfaces, parameters, and scope requirements.
+For each page: its site, its path without secrets, its title, Chrome's ID for it, and its tools. Labby never keeps what is on the page, cookies, what you typed, or code.
 
-## Extension checks
+`browser.sessions` lists up to 100 pages at a time, with a `next_cursor` for more. It leaves out the tools, so use `browser.session.get` for one page.
+
+## Limits
+
+| What | Limit |
+| --- | --- |
+| Connections | 64 |
+| Connections from one address that haven't signed in | 8 at once, each for two minutes |
+| Requests to pair from one address | 8 in five minutes |
+| Sending a message to a browser | 5 seconds |
+| Calls that Labby keeps track of for one page | 1,024. After that, new calls fail until you reload the page |
+| Tools on one page | 64, with 32 levels and 256 KiB of JSON |
+| Title of a page | 200 in the extension, 512 in Labby |
+| Name of a tool | 128 and 256 |
+| Description of a tool | 1,000 and 8,192 |
+
+Texts are counted in UTF-16 units. The address is the one that connects. If `api.trust_forwarded_headers` is on, behind a proxy that cleans these headers, it is the first one in `X-Forwarded-For`.
+
+## How it works inside
+
+This part is for people who work on Labby. The code is in `labby-browser`.
+
+**Messages.** The extension connects to `/browser/socket` and speaks JSON with a version. Labby understands versions 1 and 2, and the extension speaks version 1. Anything else is refused. Every 20 seconds the extension sends a sign of life, which keeps Chrome from stopping it. If no answer comes, it connects again. JavaScript is used only where it has to be: inside the page, where WebMCP lives.
+
+**Who is who.** The extension's ID and the Origin only say which program knocks. The key says which browser it is, so several browsers can be paired at once. A challenge can be used once, runs out soon, and each browser has one at a time. Asking again with the same key keeps the same request and its end time. Another key can't change a request that you are looking at.
+
+**Starting.** The first checked connection of an extension opens the store. Before that, actions answer `browser_unavailable`, while `help` and `schema` work. If opening fails, that connection is refused, and the next one tries again, so you can fix the cause without a restart. A command or a stdio process has to ask the running Labby, and doesn't open a second store.
+
+**The store.** One process owns it, with a lock that backup and restore use too. It wants a private folder of its own, without links to its files. It refuses a shared one and doesn't change its permissions. Backup and restore also work when a folder above can be written to by others, as `/mnt/user/appdata` on Unraid. The live store doesn't.
+
+**Updates of the store** happen in numbered steps, and a store from a newer Labby is refused. Step 3 to 4 takes back every browser whose key was used twice, closes its pages and ends its open requests. Step 4 to 5 adds an index, so that calls which were cut off can be marked `abandoned` quickly. A Labby that knows only version 4 can't open the store after that.
+
+**Connections and calls.** An answer counts only on the connection that the call started on. When it ends, its calls are cancelled, and late answers go nowhere.
+
+**One page can't break the others.** All pages share one connection. A message about one page that isn't right gets an `error` of kind `invalid_request` with its `request_id`, and Labby closes that page's session if it refused its tools. The connection ends only for a change of version, text that isn't a message at all, a lost approval, or a store that fails. The extension repairs broken characters before it sends anything.
+
+`catalog_fingerprint` in `browser.sessions` is a short digest of what the browser sent, and `browser.session.get` shows that itself. Today's extension sends a SHA-256, and older ones send all the tools.
+
+### Check your changes
 
 ```bash
 npm ci --prefix apps/chrome

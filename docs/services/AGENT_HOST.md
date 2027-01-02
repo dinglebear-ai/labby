@@ -1,31 +1,28 @@
 ---
-title: "Agent Host"
+title: "Run coding agents through Labby"
 created: "2026-12-19"
-updated: "2026-12-29"
+updated: "2027-01-02"
 ---
 
-# Agent host
+# Run coding agents through Labby
 
-The agent host lets AHP clients start, watch and steer coding agents through
-Labby. It speaks the [Agent Host Protocol](https://github.com/microsoft/agent-host-protocol)
-(AHP) 1.1 to any number of clients over one WebSocket, and drives Claude and
-Codex over ACP through their official adapters (`claude-agent-acp`,
-`codex-acp`), each under one of the owner's accounts, and any other ACP agent
-configured under `[agent_host.<name>]`, which runs with its own login. Every
-client subscribed to a session sees the same ordered action stream, and every
-agent session gets a Labby MCP endpoint scoped to its owner, so agents get the
-owner's tools.
+Labby can run Claude, Codex and other coding agents on its computer, and let you talk to them from the web page, the desktop app or any app that speaks the same protocol. You can start a chat on one device and go on with it on another. Each agent also gets your tools from Labby. This part of Labby is called the agent host.
 
-Status: in development. The runtime lives in `crates/labby-agent-host`. The
-host core serves `GET /v1/agent-host` (a WebSocket, `lab:admin`, same-origin
-for browsers). The first connection, or Labby itself once there is a session
-index, starts the installation's host: its
-session index in `<root>/agent-host/sessions.sqlite3`, the owner's accounts,
-and the adapters `[agent_host]` configures (see
-[Configuration](../runtime/CONFIG.md#supported-sections)). An adapter that
-speaks ACP can stand in for a provider's official one this way, and any other
-ACP agent can join as its own provider under its own name. The service
-is absent from the generated catalogs for now.
+It's still being built, and for now you need to be an admin (`lab:admin`) to use it.
+
+Where to start:
+
+- [What it needs to run](#availability)
+- [Sign in to your Claude and Codex accounts](#accounts)
+- [What to do when something doesn't work](#troubleshooting)
+- [Use the agents of another computer](#linked-labbys)
+- [Let agents start by themselves](#automations)
+
+The first half of this page is for everyone who uses agents through Labby. From [Ownership](#ownership) on, it's the contract for people who write apps or adapters, with the exact names of messages and fields.
+
+**How it fits together.** Apps connect with the [Agent Host Protocol](https://github.com/microsoft/agent-host-protocol) (AHP) 1.1 over one WebSocket, `GET /v1/agent-host`. A browser must be on Labby's own address. Labby runs Claude and Codex with their official adapters, `claude-agent-acp` and `codex-acp`, which speak a second protocol, ACP. Each runs under one of your accounts. You can add any other agent that speaks ACP under `[agent_host.<name>]`, with its own login, or put your own adapter in place of an official one. See [the settings](../runtime/CONFIG.md#supported-sections). Every app that follows a chat sees the same things in the same order.
+
+The code is in `crates/labby-agent-host`. The agent host starts with the first connection, or with Labby if there are chats from before. The list of chats is in `<root>/agent-host/sessions.sqlite3`. The generated lists of actions don't have this part yet.
 
 ## Availability
 
@@ -1027,7 +1024,7 @@ This sign-in always asks for `lab:admin`, which the agent host needs, and is onl
 sessions: no tool call uses it, so an agent working for you here does not get it. `scopes`
 is for the link's tools, which such an agent does call with your own tool sign-in, so leave
 `lab:admin` out unless it should have that there. Without `scopes`, Labby asks for all the
-other Labby offers, `lab:admin` included. The operator's shared sign-in (`gateway.oauth.start`),
+other Labby offers, `lab:admin` included. The shared sign-in (`gateway.oauth.start`),
 which administrators use for the linked Labby's tools, never opens anybody's sessions, so
 an administrator who wants both signs in twice. The other Labby must allow this one's
 callback, `https://<this labby>/auth/upstream/callback`, in
@@ -1070,7 +1067,7 @@ link that signs people in must be at the other Labby's `/mcp`, not at a protecte
 The peer checks its own scopes, owners and limits. Only an upstream reached over HTTP is
 relayed, and none that named itself anything but `labby` when the gateway connected.
 Clients find linked Labbys in `gateway.status`, whose `server_name` is `labby` for each
-one the gateway has connected; for an OAuth link that takes the operator's shared sign-in.
+one the gateway has connected; for an OAuth link that takes the shared sign-in.
 
 In the web UI, Phoenix shows the chats of a linked Labby or [device](#devices) once you pick it
 under **Threads**; the choice is there only when there is such a machine. Give each a name of its
@@ -1273,7 +1270,7 @@ retired service names, routes and feature flags stay retired and stay in
 
 ## Ownership
 
-`crates/labby-agent-host` is surface-neutral. The `labby` product crate owns
+`crates/labby-agent-host` knows nothing of HTTP, MCP or the web page. The `labby` product crate owns
 the WebSocket upgrade route, the admin actions and their ActionSpecs, and the
 installation's account file and its sealer.
 
@@ -2123,7 +2120,7 @@ moves to another session gets what that one's clients lend.
 - **`list`**. The agent lists each skill with its own, as `labby:<name>` in
   Claude and `<name>` in Codex, and reads it from a file. These are the skills
   every client of Labby sees: the bundled ones, those in `$LABBY_HOME/skills`,
-  and what the [skill sources](./SKILL_SOURCES.md) expose. Each one takes room in
+  and what the [skill sources](./SKILL_SOURCES.md) offer. Each one takes room in
   every chat, so `expose_skills` is worth setting. Codex gets their folder as one
   more folder of the session.
 - **`off`**. Neither.
@@ -2131,11 +2128,11 @@ moves to another session gets what that one's clients lend.
 ### Labby's own library
 
 Labby gives the chats it starts the subagents that its
-[skill sources](./SKILL_SOURCES.md#subagents) expose, with nothing to install
+[skill sources](./SKILL_SOURCES.md#subagents) offer, with nothing to install
 for the account. Claude's adapter gets them as local plugins next to the ones a
 client lends. Codex gets each as `agents.<name>` in the configuration of its
 process (`CODEX_CONFIG`), with the file it reads the instructions from. An
-`agents.<name>` in the operator's own `CODEX_CONFIG` wins. An agent added under
+`agents.<name>` in your own `CODEX_CONFIG` wins. An agent added under
 `[agent_host.<name>]` gets none.
 
 A session lists them in `customizations`, as `plugin` entries with no `clientId`,
@@ -2752,7 +2749,7 @@ with `flowControl`.
   start a session and is sent to the adapter in that session's `session/new`
   request (`_meta.claudeCode.options.env`). A Claude account's `token` may be
   an `op://vault/item/field` reference instead of the token; Labby reads it
-  once with the [1Password CLI](../runtime/ENV.md#1password-references) and
+  once with the [1Password CLI](../runtime/ENV.md#keys-from-1password) and
   seals the value. Codex keeps its own `auth.json` in each account's
   `CODEX_HOME`, so Labby holds no Codex token. Tokens never appear in configuration, the action log or errors, and
   Labby redacts known secret shapes in adapter output (stderr, other
@@ -2841,7 +2838,7 @@ ACP v2 has no such roster yet. `provider/v2_tests.rs`, `rewind_tests.rs` and
 `session_tests.rs` run the host against a scripted v2 agent (`mock_acp_v2_agent.py`). The
 first reads what the host sends with the v2 types of `agent-client-protocol`.
 Its one test with a real agent needs one you supply: see
-[tests that need an operator's setup](../dev/TESTING.md#tests-that-need-an-operators-setup).
+[tests that need your own setup](../dev/TESTING.md#tests-that-need-your-own-setup).
 
 ## AHP shared test cases
 

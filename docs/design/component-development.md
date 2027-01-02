@@ -1,10 +1,12 @@
 ---
 title: "Component Development Process"
 created: "2026-07-30"
-updated: "2026-12-25"
+updated: "2027-01-02"
 ---
 
 # Component Development Process
+
+This page walks you through building or changing a part of the web console.
 
 **Status:** Active  
 **Scope:** `apps/web` web UI feature and component work

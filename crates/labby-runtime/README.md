@@ -1,5 +1,7 @@
 # labby-runtime
 
+This crate holds what several Labby crates need at run time, such as settings, stored artifacts and skills.
+
 `labby-runtime` is the internal, surface-neutral domain and runtime layer shared
 by the product, gateway, Code Mode, and authentication crates. It owns stable
 contracts and executable behavior: Artifact persistence/materialization, Skill

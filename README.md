@@ -5,67 +5,38 @@
 
 Discover and run MCP tools, use skills and share files from one gateway with Claude and Codex chats.
 
-Canonical remote: `git@github.com:dinglebear-ai/labby.git`.
+In short, Labby is one place on your own server for what your AI agents use. Connect your MCP servers once, and Claude, Codex and ChatGPT can all use them. You can chat with Claude and Codex in its web page too.
 
-The root README is the public entrypoint. The topic docs in
-[docs/](./docs/README.md) own the detailed contracts; when this file and a topic
-doc disagree, fix the topic doc first and then refresh this summary.
+An **MCP server** is a program that gives an AI app new tools, such as reading your mail or restarting a container. Without Labby, you set up every server again in every app. With Labby, each app connects to Labby, and you decide there what it may use.
 
 ## Contents
 
-- [What Labby Does](#what-labby-does)
-- [Quick Start](#quick-start)
-- [Core Workflows](#core-workflows)
-- [Runtime Surfaces](#runtime-surfaces)
-- [Configuration](#configuration)
-- [Current Catalogs](#current-catalogs)
-- [Architecture](#architecture)
-- [Development](#development)
-- [Documentation](#documentation)
+- [What Labby does](#what-labby-does)
+- [Quick start](#quick-start)
+- [Everyday use](#everyday-use)
+- [Ways to use Labby](#ways-to-use-labby)
+- [Settings](#settings)
+- [Full lists](#full-lists)
+- [How it is built](#how-it-is-built)
+- [Work on Labby](#work-on-labby)
+- [All the docs](#all-the-docs)
 
-## What Labby Does
+## What Labby does
 
-Labby is centered on the current gateway/operator surface:
+- **Connects your MCP servers.** They can run on the same machine or elsewhere on the web. You see the tools, files and prompts each one offers, and choose which of them your agents get.
+- **Keeps the door locked.** People and apps sign in with OAuth, the "Sign in with Google" kind of sign-in, or with a token, a long password for programs. You can also give a group of tools an address of its own.
+- **Saves room in the chat with Code Mode.** An agent gets 1 tool, `codemode`, in place of hundreds. It searches for what it needs and writes a small script that uses it. You can save scripts you like as **snippets**.
+- **Shares one server on its own.** `labby proxy /path/to/dist.js` puts a single local MCP server on your Tailscale network or on this computer only.
+- **Chats with Claude and Codex** in the web page, through the [agent host](./docs/services/AGENT_HOST.md).
+- **Keeps files and skills** in [Stash](./docs/services/STASH.md) (on Linux) and the [skill library](./docs/services/SKILLS.md), and [finds new ones](./docs/services/DISCOVER.md) in public lists.
+- **Checks itself.** `labby doctor` tells you what is wrong and what to do, and `labby logs` shows what happened.
+- **Sets up its own server.** One command prepares an Ubuntu machine just for Labby.
 
-- **MCP gateway** - connect HTTP and stdio upstream MCP servers, inspect their
-  tools/resources/prompts, apply exposure filters, publish protected MCP routes,
-  and optionally collapse the upstream catalog into Code Mode `search` and
-  `execute`.
-- **Direct stdio proxy** - launch one stdio MCP server with
-  `labby proxy /path/to/dist.js` and expose its unmodified MCP surface over
-  loopback or an owned Tailscale Serve HTTPS port with tailnet, bearer, OAuth,
-  or explicit no-auth policy.
-- **Authentication and protected routes** - run bearer or OAuth authentication,
-  manage route-scoped access, authorize upstream OAuth connections, and publish
-  protected MCP endpoints.
-- **Code Mode snippets** - author, store, and run reusable JavaScript snippets
-  against the upstream catalog, with artifacts persisted under `$LABBY_HOME`.
-- **Setup and doctor** - bootstrap `~/.labby`, provision the host service, and
-  run a health audit across env, reachability, auth, and versions.
-- **Filesystem service** - scoped, path-safety-checked file operations exposed
-  through the same action dispatch as every other service.
-- **Server logs** - search and tail the local `labby serve` log stream.
-- **Dedicated host setup** - provision and operate a dedicated Labby
-  gateway host without introducing a separate fleet or deployment product.
-- **Generated discovery** - publish code-owned service, action, environment,
-  proxy configuration, API route, OpenAPI, MCP help, CLI help, and
-  feature-matrix artifacts under
-  [docs/generated](./docs/generated/README.md).
-
-Use the generated service, action, and CLI catalogs below for the complete
-current product surface instead of copying inventories into hand-written
-documentation. The old standalone ACP chat, Marketplace/MCP Registry browser, Fleet,
-Deploy, and the old Agent Artifact Manager (Stash) remain retired; current Linux principal-scoped File Stash is a separate contract, and today's Claude and Codex chats run on the
-[agent host](./docs/services/AGENT_HOST.md). The
-[Discover service](./docs/services/DISCOVER.md) reads the MCP Registry, skills.sh
-and plugin marketplaces without bringing the old browser back. Bounded provider-backed discovery
-through the `artifacts` control-plane service does not restore those products.
-
-## Quick Start
+## Quick start
 
 ### Install Labby
 
-Download the reviewed installer snapshot over canonical HTTPS, then run it locally:
+Download the installer, then run it:
 
 ```bash
 curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fSLo labby-install.sh \
@@ -73,62 +44,88 @@ curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fSLo labby-install.sh \
 sh labby-install.sh
 ```
 
-This initial script is trusted through canonical HTTPS delivery and the explicitly reviewed commit snapshot above; the download does not follow a mutable branch. Its reviewed, embedded SHA-256 pins authenticate the verifier bootstrap; the installer never downloads a replacement checksum to decide which verifier to trust. It uses an installed GitHub CLI **2.102.0 or newer**, or downloads and verifies pinned 2.102.0 into a private temporary directory. It does not change your PATH or install that helper globally. Required system tools are `curl`, `tar`, and `sha256sum` or `shasum`; macOS bootstrap also uses `unzip`.
+It installs the `labby` program, then starts `labby setup`, which asks whether this computer should run Labby or connect to a Labby you already have.
 
-Prebuilt Linux binaries need glibc 2.39 or newer (Ubuntu 24.04, Debian 13 or later). On an older system, [build from source](#build-from-source).
+**You need** Linux or a Mac, with `curl`, `tar`, and `sha256sum` or `shasum`. On a Mac it also uses `unzip`, which is part of the system. On Linux you need glibc 2.39 or newer, which Ubuntu 24.04 and Debian 13 have. On an older system, [build from source](#build-from-source). There is no download for Windows yet.
 
-Labby release archives still require checksum and provenance verification against the exact repository, release workflow, immutable tag and hosted-runner policy. Releases with `<archive>.sigstore.jsonl` bundles need no GitHub account: verification runs without tokens and with an empty credential store. Older releases without bundles require your own GitHub authentication; the installer stops before downloading their archive if authentication is unavailable. No privileged credential is supplied or shared. Installing a binary does not establish complete onboarding; the subsequent product-owned setup checks remain required.
+**What setup does for a server on this computer:**
 
-The recommended local setup uses a native service, loopback listener, generated protected credentials, and a short-lived browser handoff. In Settings, register selected supported clients, then add an MCP server and verify a tool call. Required failures remain visible and resumable; installation alone is not full readiness. No manual configuration-file edits are needed on this path.
+1. It starts Labby as a service, so it keeps running, and lets only this computer reach it.
+2. It makes the keys it needs and keeps them in a protected file.
+3. It opens your browser already signed in.
 
-#### Optional agent-assisted guidance
+Then go to Settings, connect the apps you use, add an MCP server and try one of its tools. If something that Labby needs fails, it says so and you can pick up where you stopped. Installing alone doesn't mean that everything works, so do try a tool. You don't have to edit any files.
 
-The checked-in `install-labby` skill helps with guided installation, advanced deployments, and repair. It is optional. To add it to a skill-aware agent:
+#### How the installer checks the download
+
+- The address above names one exact, reviewed version of the installer, so nobody can change it later without changing the address. You still trust GitHub to deliver it.
+- The installer checks where each Labby release was built and that the download is whole. For that it uses GitHub's command line tool, `gh`, 2.102.0 or newer. If you don't have it, the installer fetches version 2.102.0 into a private temporary folder, checks it against a checksum built into the script, and leaves your own programs and PATH alone.
+- You don't need a GitHub account for a release that comes with an `<archive>.sigstore.jsonl` file. Older releases need you to sign in to `gh` first. Without that, the installer stops before it downloads them.
+
+[Release verification](docs/services/SETUP.md#release-verification) has the details.
+
+#### Install without questions, or only the program
+
+- **Without questions:** set `LABBY_SETUP_ROLE=server` or `client`, and the `LABBY_SETUP_*` options that go with it. The [setup guide](./docs/services/SETUP.md) has examples.
+- **Only the program:** set `LABBY_INSTALL_NO_SETUP=1`. Updates with `labby host update` never run the first setup either.
+- **Another folder, version or repository:** set `LABBY_INSTALL_DIR`, `LABBY_INSTALL_VERSION` or `LABBY_INSTALL_REPO`.
+- **Build it when there is no download that runs here:** set `LABBY_ALLOW_SOURCE_FALLBACK=1`. This is off unless you ask for it. If you also set `LABBY_INSTALL_VERSION`, exactly that version is built.
+
+#### Go back to the version before
+
+```bash
+LABBY_INSTALL_ROLLBACK=1 sh ./labby-install.sh
+```
+
+This works offline, because the installer keeps the version before in `<install-dir>/.labby-install/`. It switches only the program. Your settings, keys and data stay as they are, and **data that a newer version has changed isn't changed back**. When the version it kept is the one you already have, it stops and says so. `<install-dir>/.labby-install/receipt` says what is installed.
+
+#### If an install is interrupted
+
+- **You stopped it** with Ctrl-C, or closed the terminal: it removes its own temporary files first.
+- **It was killed, or the power went out:** the next run puts everything back as it was before the install. If it can't, it stops and keeps its notes in `.labby-install/`.
+- **A check or a write failed:** you keep the version you had, and its backup. Each new program first has to start and give the right version number.
+- **It says that another install is running, and none is:** remove the lock folder that the message names. A lock whose owner is gone is taken over at once, and one without an owner after 10 minutes.
+
+To test a release you have already downloaded, set `LABBY_INSTALL_LOCAL_BINARY` to its path and `LABBY_INSTALL_LOCAL_SHA256` to its checksum in lowercase. The installer then uses no network.
+
+#### Let an agent help you install
+
+The `install-labby` skill helps an agent guide you through the install, a more advanced setup or a repair. You don't need it. To add it:
 
 ```bash
 npx skills add https://github.com/dinglebear-ai/labby --skill install-labby
 ```
 
+Then ask for it in your agent:
+
 ```text
 $install-labby
 ```
 
-The skill inspects the selected host, follows binary-owned setup operations, helps with explicitly requested advanced deployment choices, and verifies the same required first-use checks. Security-sensitive durable writes remain owned by the Labby binary.
-
-See [`skills/install-labby/SKILL.md`](./skills/install-labby/SKILL.md) for the canonical APM orchestration skill and [`docs/adr/0001-install-labby-first-class-install-orchestrator.md`](./docs/adr/0001-install-labby-first-class-install-orchestrator.md) for the architecture decision.
+The skill uses the same setup commands and the same checks as you would. Labby itself writes your keys and settings, not the skill. See [the skill](./skills/install-labby/SKILL.md) and [why it works this way](./docs/adr/0001-install-labby-first-class-install-orchestrator.md).
 
 #### Install through APM
 
-Teams that standardize on the [Agent Package Manager](https://microsoft.github.io/apm/)
-get the skills and the MCP registration in one step:
+The [Agent Package Manager](https://microsoft.github.io/apm/) gives your team the skills and the connection to Labby in one step:
 
 ```bash
 apm install -g dinglebear-ai/labby
 ```
 
-That deploys `install-labby`, `using-labby`, `using-codemode`, `using-snippets`,
-`making-pages`, and `implement-in-microsandbox` into
-`~/.claude/skills` and `~/.agents/skills` and registers the `labby` stdio MCP
-server (`npx -y @dinglebear/labby mcp`) for Claude Code and Codex; `apm.yml` at
-the repository root is the manifest and `apm outdated -g` reports new
-releases. APM does not install the `labby` binary or provision a gateway host:
-use the standalone installer above and `labby setup` for that. The optional
-`$install-labby` skill can guide those steps.
+That deploys `install-labby`, `using-labby`, `using-codemode`, `using-snippets`, `making-pages`, and `implement-in-microsandbox` into `~/.claude/skills` and `~/.agents/skills`. It also connects Claude Code and Codex to the `labby` MCP server (`npx -y @dinglebear/labby mcp`). `apm outdated -g` tells you about new versions, and `apm.yml` in this repository is the list of what is in it.
 
-#### Manual Verified Release
+APM doesn't install the `labby` program or set up a server. Use the installer above and `labby setup` for that.
 
-For independent verification of the installer itself, use GitHub CLI **2.102.0 or newer**. Older versions are rejected by Labby's installer and release gates because they lack the corrected signer and source-ref verification policy. Public provenance bundles allow this verification without GitHub login; legacy attestation lookup requires your own `gh auth login` or `GH_TOKEN`.
+#### Check the installer yourself
 
-Linux/macOS:
-
-> **Release compatibility gate:** select a release that publishes `labby-install.sh` and contains the documented first-run `labby setup --role ...` interface. Confirm the selected tag exposes the installer and checksum before continuing; do not assume an older release matches the current setup contract.
+You can check the installer before you run it. You need `gh` 2.102.0 or newer, because older ones can't check the signer properly. Pick a release that has `labby-install.sh` among its files. Older releases may not match this page.
 
 ```bash
 version=vX.Y.Z
 base="https://github.com/dinglebear-ai/labby/releases/download/$version"
 curl -fSLO "$base/labby-install.sh"
 curl -fSLO "$base/labby-install.sh.sha256"
-# For releases publishing bundles; older releases require authenticated verification.
+# Older releases don't have this file, and need a GitHub sign-in to check.
 curl -fSLO "$base/labby-install.sh.sigstore.jsonl"
 gh attestation verify labby-install.sh \
   --bundle labby-install.sh.sigstore.jsonl \
@@ -140,107 +137,39 @@ shasum -a 256 -c labby-install.sh.sha256
 LABBY_INSTALL_VERSION="$version" sh ./labby-install.sh
 ```
 
-MCP clients that prefer npm launchers can run Labby through the Node wrapper:
+With the `.sigstore.jsonl` file you don't need to sign in to GitHub. Without it, run `gh auth login` first or set `GH_TOKEN`.
+
+#### Run it with npx
+
+If your app starts MCP servers with npm, use:
 
 ```bash
 npx -y @dinglebear/labby mcp
 ```
 
-The launcher passes `TERM`, `INT`, `HUP`, and `QUIT` signals on to Labby, waits
-for it to shut down, and exits with the same status or signal. `npx` itself does
-not pass `TERM` on, so a process supervisor should start an installed `labby`
-command instead of `npx`. If one of these signals arrives while the npm package
-is still downloading or extracting the release, the installer removes its
-temporary folders, keeps the binary that was there before, and ends by that
-signal.
+**This checks less than the installer does.** It compares the download with the `.sha256` file (or the `SHA256SUMS` list) next to it, but doesn't check where it was built. Use `labby-install.sh` when that matters to you.
 
-The npm launcher is a weaker trust path than the installer scripts. It
-downloads the release archive for the current platform and verifies only the
-`.sha256` sidecar (or the `SHA256SUMS` manifest) published next to it on the
-same release; it does not require `gh` and does not verify GitHub build
-provenance. Use `labby-install.sh` on Linux or macOS when provenance
-verification matters. Current releases do not publish Windows binaries or
-installers. The Windows installer source uses the same reviewed verifier pins,
-protected temporary extraction, and account-free bundle policy; Windows runtime
-qualification is still required before a Windows release claim.
+If another program starts and stops Labby for you, let it run an installed `labby` and not `npx`. `npx` doesn't pass on the `TERM` signal, the usual way to ask a program to stop. The `labby` launcher itself passes on `TERM`, `INT`, `HUP` and `QUIT`, waits for Labby to close, and ends the same way. If it is stopped while it still downloads, it cleans up and keeps the program you had.
 
-The separately downloaded and attested install scripts resolve an immutable GitHub Release containing the current
-platform asset, prepare a verified GitHub CLI, verify the archive's attestation against the
-Labby repository, `release.yml`, exact tag, and hosted-runner policy, verify its checksum, and install `labby` onto the
-user PATH. The installation confirmation reports the version from the installed
-file, not whichever `labby` the current shell finds first. When an earlier PATH
-entry holds another copy, the installer names the file that runs instead. The shell
-installer then runs `labby setup`, which
-asks whether this machine should run a server or connect to an existing one.
-Server setup configures authentication and a managed native service. Client
-setup saves the explicit gateway URL and configures browser sign-in or a bearer
-token.
-For Labby's supported ChatGPT web connection, configure the server in OAuth mode
-and expose it through a publicly reachable HTTPS `LABBY_PUBLIC_URL`; bearer-only
-mode is for local/CLI clients and is not the supported ChatGPT web path. The web
-UI offers bearer token sign-in only over HTTPS or a direct loopback connection;
-behind a TLS-terminating proxy, set `LABBY_PUBLIC_URL=https://...` to unlock it.
+### Connect ChatGPT
 
-For unattended shell installs, set `LABBY_SETUP_ROLE=server` or `client` and the
-corresponding `LABBY_SETUP_*` options. For a binary-only install, set
-`LABBY_INSTALL_NO_SETUP=1`. Manual and automatic `labby host update` operations always
-skip first-run setup. See the [setup guide](./docs/services/SETUP.md) for examples.
+ChatGPT on the web needs a Labby that it can reach from the internet, at an HTTPS address, with OAuth sign-in. Set that address as `LABBY_PUBLIC_URL`. A Labby with only a token works for local apps and the command line, but not for ChatGPT on the web. [The setup guide](docs/services/SETUP.md#google-oauth-and-chatgpt-web) goes through it step by step.
 
-Override install behavior with `LABBY_INSTALL_DIR`, `LABBY_INSTALL_VERSION`, or
-`LABBY_INSTALL_REPO`. Source fallback is off by default. Opt in with
-`LABBY_ALLOW_SOURCE_FALLBACK=1`; a pinned `LABBY_INSTALL_VERSION` is passed to
-Cargo as the exact tag instead of silently building the default branch. The
-fallback also builds from source when the release binary does not run on this system.
-
-Each successful install retains the verified binary by SHA-256 plus an
-owner-only receipt beneath `<install-dir>/.labby-install/`. At least the prior
-verified artifact remains available when distribution is unavailable. Restore
-it without downloading or changing `$LABBY_HOME`:
-
-```bash
-LABBY_INSTALL_ROLLBACK=1 sh ./labby-install.sh
-```
-
-Rollback switches only the installed executable and receipt. It does not
-downgrade or delete configuration, credentials, databases, or other durable
-state. When the retained version is already the installed one, rollback stops
-with an error. Inspect the receipt at `<install-dir>/.labby-install/receipt`.
-
-Release qualification can install an already-downloaded candidate without
-network or source fallback by setting `LABBY_INSTALL_LOCAL_BINARY` and its exact
-lowercase `LABBY_INSTALL_LOCAL_SHA256`. The installer copies that input once to
-private staging, verifies the staged bytes, and activates those same bytes. It
-also rehashes every existing cached artifact before reuse. Every install, update,
-and rollback first runs the staged binary with `--version`; a release binary must
-report its own tag. If that check or any write fails, the installer exits with an
-error and keeps the installed version and its rollback copy. Before changing the
-binary or either receipt, the installer writes a recovery journal beneath
-`.labby-install/`; a later invocation restores the complete pre-install
-snapshot when it finds an interrupted activation. If restoration fails, the
-installer stops and retains the journal for diagnosis.
-All Unix installer entry points share a process-level transaction lock and
-flush journal boundaries before advancing them. The next installer reclaims a
-lock whose owner is gone, or one that has named no owner for ten minutes. In any
-other case it stops, and its message names the lock directory to remove if no
-installation is running. Successful activation retains only the current artifact
-and the immediately previous artifact required for offline rollback. Reinstalling
-the active version keeps that previous artifact. An installer stopped by Ctrl-C,
-a hangup or `SIGTERM` removes its own temporary files and staging and releases
-the lock first; no other directory is touched.
+**Signing in to the web page with a token** works only over HTTPS or a direct loopback connection, which means from the same computer. If another program in front of Labby handles HTTPS for it, set `LABBY_PUBLIC_URL=https://...` to allow it.
 
 ### Automatic updates on macOS
 
-For a persistent macOS server, enable daily updates in the existing server job:
+Automatic updates are off until you turn them on. They need a Mac with an Apple chip.
+
+If Labby runs as a service on your Mac, run this from a copy of this repository:
 
 ```bash
 LABBY_SERVICE_AUTO_UPDATE=1 bash scripts/install-macos-service.sh install
 ```
 
-This runs `labby serve --auto-update` under launchd and removes the separate
-updater job after the server passes its health check. See the
-[macOS setup instructions](docs/services/SETUP.md#macos-server-and-automatic-updates).
+The service then looks for a new version every day. The [Mac setup guide](docs/services/SETUP.md#macos-server-and-automatic-updates) says more.
 
-For an installation without a persistent server, use the standalone daily job:
+If you only use the `labby` command:
 
 ```bash
 labby host update auto enable
@@ -248,27 +177,17 @@ labby host update auto status
 labby host update auto disable
 ```
 
-Both modes require Apple Silicon. Neither needs GitHub CLI installed: the installer
-uses an existing `gh` 2.102.0 or newer, or bootstraps its pinned verifier in a
-private temporary directory. Only a release without a public provenance bundle
-needs an authenticated GitHub CLI; see
-[Release verification](docs/services/SETUP.md#release-verification). Both modes skip
-drafts, prereleases, missing platform assets, and versions
-equal to or older than the installed binary. The installer verifies attestations
-and checksums before atomic replacement. No separate language runtime is required.
-Use `labby host update --automatic --dry-run` to check without installing.
+Both ways install only a newer, finished release, and check it as the installer does. To see what would happen without installing anything, run `labby host update --automatic --dry-run`.
 
-### Build From Source
+### Build from source
 
-Prerequisites:
+You need:
 
-- Rust 1.99.1 or newer. CI/release verifies with Rust 1.99.1.
-- `just` for repo commands.
-- `cargo-nextest` for the main test suite.
-- Node.js 22.x and `pnpm 9.15.9` to build the Labby web UI. The repo pins these in
-  [.mise.toml](./.mise.toml) and
-  [apps/web/package.json](./apps/web/package.json).
-- `openssl` if you want to generate a bearer token manually.
+- Rust 1.99.1 or newer. Labby's own checks use exactly 1.99.1.
+- `just`, which runs this repository's commands
+- Node.js 22.x and `pnpm 9.15.9`, to build the web page. [.mise.toml](./.mise.toml) and [apps/web/package.json](./apps/web/package.json) name the versions.
+- `cargo-nextest`, to run the tests
+- `openssl`, only to make a token by hand
 
 ```bash
 git clone git@github.com:dinglebear-ai/labby.git
@@ -277,77 +196,55 @@ just install
 labby serve --host 127.0.0.1 --port 8765
 ```
 
-`just install` installs the locked frontend dependencies, builds and validates
-the static web UI, then embeds it in the all-features release binary and installs
-it at `~/.local/bin/labby`. The normal build, run, and service-install recipes
-also build the UI automatically before compiling Rust. Node.js and pnpm are
-build-time tools only; prebuilt release binaries already include the UI.
+`just install` builds the web page, puts it inside the program and installs that as `~/.local/bin/labby`. You need Node.js and pnpm only to build.
 
-On macOS, install the gateway as a persistent per-user service instead of
-running `labby serve` in a terminal:
+**Keep it running on a Mac:**
 
 ```bash
 just macos-service-install
 just macos-service-status
 ```
 
-This installs a `launchd` LaunchAgent that keeps Labby listening on
-`127.0.0.1:8765`, restarts it after login or exit, and uses the stable absolute
-`LABBY_HOME` (default `~/.labby`) as both working directory and durable
-configuration root. It never persists the directory from which installation
-was invoked. Logs default to the same root. Use `just macos-service-restart`
-after changing service settings
-or `just macos-service-uninstall` to remove it. The cross-platform
-`just service-install`, `just service-status`, `just service-restart`, and
-`just service-uninstall` bindings select launchd on macOS and systemd on
-Linux. This is suitable for a Tailscale Serve/Funnel route whose OAuth
-callback targets the local gateway.
+Labby then listens on `127.0.0.1:8765`, and starts again after you log in or if it stops. Settings and logs are in `LABBY_HOME`, which is `~/.labby` unless you change it. Run `just macos-service-restart` after you change the service's settings, and `just macos-service-uninstall` to remove it. This works well behind Tailscale Serve or Funnel.
 
-When overriding the launchd paths, `LABBY_SERVICE_BIN`, `LABBY_STATE_DIR`, and
-`LABBY_HOME` must all be absolute; relative paths fail before the plist or
-service is changed.
+`just service-install`, `just service-status`, `just service-restart` and `just service-uninstall` do the same on Linux and on a Mac.
 
-### First Run
+If you set `LABBY_SERVICE_BIN`, `LABBY_STATE_DIR` or `LABBY_HOME`, give full paths. Anything else is refused before it changes your service.
 
-For loopback development, `labby serve` can bootstrap a missing bearer token for
-you. If `LABBY_MCP_HTTP_TOKEN` is absent and `LABBY_AUTH_MODE` is not `oauth`, it
-generates a token, saves it in `~/.labby/.env`, uses it in the running
-process, prints configuration guidance, and continues. The token itself is stored in
-`~/.labby/.env` rather than printed.
+### First run
 
-Bootstrap writes these keys, also when the file already exists without a token:
+The installer's setup already does this for you. If you built Labby or installed only the program, run:
 
-- `LABBY_MCP_HTTP_TOKEN` (generated random 64-character hex token)
-- `LABBY_AUTH_MODE=bearer`
+```bash
+labby setup --role server --config-only
+labby serve
+```
 
-Every other setting in the file stays as it is. The listener comes from
-`config.toml`, or defaults to HTTP on `127.0.0.1:8765`. When the file connects this
-computer to another Labby server (`LABBY_SERVER_URL`), or the token cannot be saved,
-`labby serve` stops with an instruction instead of running without authentication.
+Then open `http://127.0.0.1:8765/` and sign in with the token.
 
-It also enforces secure file creation via Labby's `env_merge` path (`0600` perms on
-Unix). This is a minimal loopback bootstrap, not the guided onboarding flow.
-Run `labby setup` for interactive server/client configuration, or
-`labby setup state --json` to inspect the snapshot without changing configuration. Ongoing configuration is available in the operator UI's Settings pages.
+The first command makes the token and the owner of this Labby, and installs no service. The token is `LABBY_MCP_HTTP_TOKEN` in `~/.labby/.env`, a file that only you can read. Labby tells you where the token is but doesn't print it.
 
-For explicit setup with a manually generated bearer token:
+If you skip the first command, `labby serve` still makes a token (64 random characters) and sets `LABBY_AUTH_MODE=bearer`, which means that a token opens the door. But without an owner you can't add a server: you get `access_setup_required`. Stop Labby, run the first command and start it again.
+
+`labby serve` makes a token only when there is none yet and `LABBY_AUTH_MODE` isn't `oauth`. If the token can't be saved, or this computer is set up to use another Labby (`LABBY_SERVER_URL`), it stops and says what to do. It never runs without a lock on the door.
+
+For a guided setup that also keeps Labby running, use `labby setup`. To only look at how things are, run `labby setup state --json`. Later you change settings on the Settings pages.
+
+To make the token yourself:
 
 ```bash
 mkdir -p ~/.labby
 printf 'LABBY_AUTH_MODE=bearer\nLABBY_MCP_HTTP_TOKEN=%s\n' "$(openssl rand -hex 32)" > ~/.labby/.env
 chmod 600 ~/.labby/.env
-labby setup
+labby setup --role server --config-only
 labby serve --host 127.0.0.1 --port 8765
 ```
 
-Open `http://127.0.0.1:8765/`. Release binaries and normal source builds already
-include the operator UI; no separate web-assets step is needed.
+**This replaces the `~/.labby/.env` you have**, so use it only for a new install.
 
-### Self-Host The Gateway
+### Give Labby a server of its own
 
-Run the gateway on a dedicated amd64 Ubuntu 26.04 host or VM. Labby does not
-ship a Docker image or Compose deployment; stdio MCP servers and agent CLIs are
-installed and launched at runtime.
+Use an amd64 machine or VM with Ubuntu 26.04. There is no Docker image, because Labby installs and starts MCP servers and agents itself.
 
 ```bash
 labby setup --provision --dry-run
@@ -356,13 +253,11 @@ systemctl status labby --no-pager
 curl -fsS http://127.0.0.1:8765/ready
 ```
 
-See [docs/runtime/HOST_GATEWAY.md](./docs/runtime/HOST_GATEWAY.md) for the full
-runbook, including updates and rollback.
+The first command only shows what would change. The [server guide](./docs/runtime/HOST_GATEWAY.md) has the rest, with updates and going back.
 
-### Proxy One Stdio MCP Server
+### Share one MCP server
 
-After installing Labby, configure proxy defaults once and launch a JavaScript
-stdio server without proxy flags:
+You have one local MCP server, written in JavaScript, and want to use it from your other devices:
 
 ```bash
 labby config proxy set
@@ -370,21 +265,18 @@ labby doctor proxy
 labby proxy /path/to/dist.js
 ```
 
-The built-in zero-flag policy is Tailscale Serve plus tailnet authorization on
-a random high port. Child flags follow the first child token unchanged, and an
-explicit separator is available for unusual commands:
+The first 2 commands are needed once: they save how to share, and check that everything is there. Labby then gives the server an address on your Tailscale network, on a random high port. Only devices on that network can use it.
+
+Options after the file's name go to your server. With `--` you can start any other command:
 
 ```bash
 labby proxy /path/to/dist.js --workspace /srv/data --read-only
 labby proxy -- npx -y @modelcontextprotocol/server-filesystem /srv/data
 ```
 
-Use `labby proxy --local --auth none ...` for explicit loopback-only
-development. Bearer and OAuth setup, exact-port resource audiences, safe Serve
-ownership, configuration precedence, output modes, and recovery are covered in
-the [stdio MCP proxy guide](./docs/guides/STDIO_MCP_PROXY.md).
+To try it on this computer only, without a sign-in, use `labby proxy --local --auth none ...`. The [sharing guide](./docs/guides/STDIO_MCP_PROXY.md) covers tokens, OAuth and what to do when something goes wrong.
 
-## Core Workflows
+## Everyday use
 
 ### Start Labby
 
@@ -393,18 +285,12 @@ labby serve --host 127.0.0.1 --port 8765
 labby mcp
 ```
 
-`labby serve` starts the hosted HTTP runtime: `/v1` product APIs, `/mcp`
-streamable HTTP MCP, auth routes, OAuth relay endpoints, and static Labby web
-assets when an export is available. `labby mcp` is the stdio MCP entrypoint for
-local MCP clients. A client configured to launch `labby mcp` does not need an
-HTTP URL: when a `labby serve` daemon is reachable, the stdio process becomes a
-transparent bridge to that daemon and uses its gateway configuration, upstream
-connections, and OAuth state. If no daemon is found and no explicit target is
-set, it starts a standalone local gateway instead. See the
-[local bridge guide](./docs/surfaces/TRANSPORT.md#local-bridge-to-the-running-daemon)
-for client configuration and `LABBY_SERVER_URL` fail-closed behavior.
+- `labby serve` runs Labby itself: the web page, the address for AI apps (`/mcp`) and the address for your own programs (`/v1`).
+- `labby mcp` is for an AI app on the same computer that starts its MCP servers by itself. It connects to the running `labby serve`, so it has the same servers and sign-ins. If none runs and you named none, it starts a small Labby of its own.
 
-### Discover Commands
+If you name a Labby with `LABBY_SERVER_URL` and it can't be reached, `labby mcp` stops. It doesn't quietly use another one. See [how the two connect](./docs/surfaces/TRANSPORT.md#local-bridge-to-the-running-daemon).
+
+### Find a command
 
 ```bash
 labby --help
@@ -414,12 +300,9 @@ labby help --search oauth
 labby help --all --json
 ```
 
-Public command names use separate words without hyphens. Flags and resource
-names retain normal syntax. Help and completion work offline, even with broken
-configuration. See the [CLI guide](./docs/surfaces/CLI.md) and
-[breaking migration map](./docs/generated/cli-migration.md).
+Help works offline, even when your settings are broken. The [command line guide](./docs/surfaces/CLI.md) explains the commands, and [this list](./docs/generated/cli-migration.md) has the new names of old ones.
 
-### Select A Gateway
+### Use a Labby on another machine
 
 ```bash
 labby context add homelab --server https://example.invalid --use
@@ -428,11 +311,9 @@ labby --context homelab server list
 labby config check
 ```
 
-Contexts save non-secret destinations in the existing host configuration.
-Explicit `--server` or `--context` never borrows an unrelated environment token
-and never falls back to local execution. Host-local commands remain local.
+A context is a saved address with a name. It holds no password. When you name a Labby with `--server` or `--context`, the command goes there or fails. It never uses a token meant for another Labby, and never runs here instead.
 
-### Manage Upstream MCP Servers
+### Add an MCP server
 
 ```bash
 labby server add github \
@@ -443,16 +324,9 @@ labby gateway reload
 labby server list
 ```
 
-Stdio upstreams can execute local commands when tested or reconciled. Review
-configuration before adding or testing them; the CLI retains each operation's
-existing authorization and confirmation requirements.
-The stdio spawn guard allows known runtimes such as `npx`, `uvx`, `docker`,
-`node`, `python`, `python3`, `deno`, `pipx`, and `dnx`; customize it in
-`[gateway]` inside `config.toml`.
+`--bearer-token-env` takes the name of the setting that holds the server's token, not the token itself. If you leave something out, `labby server add` asks for it. In a script, give everything and add `--no-input --json`.
 
-Missing creation arguments can be filled by `labby server add` in an interactive
-terminal. Scripts should use complete arguments and `--no-input --json`.
-Timeouts use explicit units, such as `30s` or `2m`.
+**A server that you add with a command runs that command on Labby's machine**, also when you only test it. Look at it before you add it. Labby allows the usual starters: `npx`, `uvx`, `docker`, `dnx`, `pipx`, `node`, `bun`, `python`, `python3`, `deno`, `ssh` and `claude`. You can change that under `[gateway]` in `config.toml`.
 
 ```bash
 labby server restart alpha beta --timeout 30s
@@ -461,15 +335,13 @@ labby --context homelab completions refresh
 labby completions zsh --resources
 ```
 
-Restart waits for observed completion and a connected replacement unless
-`--no-wait` is explicit. Bulk operations report every target and return a failing
-exit status when any target fails; uncertain operations are never replayed.
-Optional cached completion is authority-scoped and offline on every Tab key.
+A restart waits until the server is back, unless you add `--no-wait`. Write times with their unit, such as `30s` or `2m`. With several servers, you get a line for each, and the command fails if one of them fails. When it isn't clear whether something worked, Labby doesn't try it again by itself.
+
+The last 2 commands let your shell complete names with Tab. They save the names first, so Tab works offline.
 
 ### Use Code Mode
 
-When `[code_mode].enabled = true`, Labby hides raw proxied upstream tools from MCP
-`list_tools()` and exposes the canonical synthetic `codemode` tool.
+With Code Mode on, agents see 1 tool, `codemode`, in place of the tools of all your servers. To turn it on, run `labby code enable` or set `enabled = true` under `[code_mode]`.
 
 ```bash
 labby code status
@@ -479,7 +351,7 @@ labby code describe github.search_issues
 labby code run --file ./task.js
 ```
 
-MCP call shapes:
+An agent sends a small script, first to search and then to use what it found:
 
 ```json
 { "code": "async () => (await codemode.search({\"query\":\"github issues\",\"limit\":5})).results" }
@@ -489,14 +361,11 @@ MCP call shapes:
 { "code": "async () => callTool(\"github::search_issues\", {\"query\":\"repo:dinglebear-ai/labby gateway\"})" }
 ```
 
-Code Mode can call exposed upstream tools and eligible catalog-admitted
-in-process Labby actions. Route, Loadout, caller, and action policy still
-apply; sandbox access does not grant unrestricted administration.
+A script can use the tools you chose to offer and some of Labby's own. It can't do more than the person or app that runs it may do.
 
-### Work With Code Mode Snippets
+### Save a script as a snippet
 
-Create and run a snippet with a gateway-enabled build. This example needs no
-upstream tools. Save a bare async arrow function in `hello-snippet.js`:
+This example needs no servers. Save it as `hello-snippet.js`:
 
 ```js
 async ({ name = "world" }) => ({ greeting: "Hello, " + name + "!" })
@@ -510,56 +379,41 @@ labby snippet validate hello-snippet
 labby snippet run hello-snippet
 ```
 
-The run prints `greeting : Hello, world!` under `result`. Add `--json` for
-machine-readable output, or `--param name=Ada` to pass an input.
+The last command prints `greeting : Hello, world!` under `result`. Add `--param name=Ada` to greet someone else, or `--json` for a form that programs can read.
 
-To run it through MCP Code Mode, create it in the Labby home used by that
-gateway and call:
+An agent runs it in Code Mode with:
 
 ```json
 { "code": "async () => codemode.run(\"hello-snippet\", {})" }
 ```
 
-Snippets are stored per-user under `$LABBY_HOME` and executed through the
-gateway Code Mode runner, so they can reach exposed upstream tools and eligible
-catalog-admitted in-process actions. The `snippets` service is gateway-gated: it is unavailable in builds
-without the `gateway` feature. See the [snippet guide](docs/snippets/README.md)
-for built-in upstream requirements and fixture testing.
+Everyone who uses the same Labby shares its snippets. They are kept in `$LABBY_HOME` there. The [snippet guide](docs/snippets/README.md) shows how to write and test them.
 
-### Audit Health And Logs
+### See what is wrong
 
 ```bash
-labby doctor            # system, auth, gateway, and relay audit
-labby doctor system     # local env vars, disk, toolchain
-labby doctor auth       # auth/OAuth env vars, files, permissions
-labby doctor proxy      # zero-route stdio-proxy config/dependency preflight
+labby doctor            # everything
+labby doctor system     # this computer: settings, disk, programs
+labby doctor auth       # sign-in: settings, files, who may read them
+labby doctor proxy      # is this computer ready to share one server?
 labby doctor proxy --app-url URL --mcp-url URL --route /path
-                        # routed public reverse-proxy checks remain available
-labby doctor relay
-labby gateway status    # query the selected daemon and its upstream state
-labby logs --lines 50    # bounded local rolling logs, without systemd
+                        # does a public address in front of Labby work?
+labby doctor relay      # do passed-on OAuth sign-ins arrive?
+labby gateway status    # the running Labby and your servers
+labby logs --lines 50   # the last lines of the log files
 labby logs --level error --query REQUEST_ID --json
-labby logs journal --follow  # explicitly stream the deployment journal
+labby logs journal --follow  # the system's log of the service, as it grows
 ```
 
-`labby doctor --json` is the CI-friendly form; the exit code reflects the worst
-severity found. Runtime errors include their command, origin, side-effect
-classification, recovery guidance, and a request ID. `--json` errors remain one
-JSON envelope on stderr; command results stay on stdout. Use `-v` or `-vv` for
-diagnostics. `--quiet` suppresses console logs but never hides the actual error.
+An error says what failed, whether anything was changed and what to do next. It has a request ID, which finds it in the logs. Add `-v` or `-vv` to see more. `--quiet` hides the rest but never the error itself.
 
-> **Removed surfaces.** Earlier releases documented `labby marketplace`,
-> `labby stash`, `labby nodes`, and `labby deploy`, along with the old ACP chat, the MCP
-> Registry browser, and device/fleet runtimes. Those products have been deleted
-> from source, manifests, packaging, and CI — not merely feature-gated.
-> `scripts/check-retired-features.sh` guards against reintroduction, and the
-> historical designs remain in [Git history](https://github.com/dinglebear-ai/labby/tree/3fdf9b8b3/docs/archive/retired-labby). Plugin
-> marketplace assets now live in the separate
-> [dendrite](https://github.com/dinglebear-ai/dendrite) repo.
+For scripts, `labby doctor --json` ends with an exit code for the worst thing it found. With `--json`, results go to standard output and errors to standard error.
 
-### Drive The API
+> **Gone in this version:** `labby marketplace`, `labby stash`, `labby nodes` and `labby deploy`, the old chat, the old MCP Registry page and the device and fleet features. Today's Stash, chats and Discover are new and work differently. The old designs are in [Git history](https://github.com/dinglebear-ai/labby/tree/3fdf9b8b3/docs/archive/retired-labby), and the plugins moved to [dendrite](https://github.com/dinglebear-ai/dendrite). `scripts/check-retired-features.sh` keeps the old code from coming back.
 
-Generic action dispatch:
+### Use it from your own programs
+
+Every service takes the name of an action and its details:
 
 ```bash
 curl -s -X POST http://127.0.0.1:8765/v1/gateway \
@@ -568,24 +422,19 @@ curl -s -X POST http://127.0.0.1:8765/v1/gateway \
   -d '{"action":"gateway.list","params":{}}'
 ```
 
-Dedicated product routes also exist for catalog discovery (`/v1/{service}/actions`),
-setup, doctor, snippets, filesystem, server logs, gateway OAuth
-(`/v1/gateway/oauth/*`), OAuth relay, auth allowlists (`/v1/auth/allowed-emails`),
-`/v1/openapi.json`, a readable API reference at `/v1/docs`, and the browser session routes under `/auth/*`. See
-[generated API routes](./docs/generated/api-routes.md) and
-[OpenAPI](./docs/generated/openapi.json).
+`/v1/{service}/actions` lists what a service can do. Open `/v1/docs` on your Labby to read about the whole API, or take `/v1/openapi.json` for your tools. There is also a [list of all addresses](./docs/generated/api-routes.md) and an [OpenAPI file](./docs/generated/openapi.json) here.
 
-## Runtime Surfaces
+## Ways to use Labby
 
-| Surface | Entry Point | Notes |
+| Way | How to open it | Good to know |
 | --- | --- | --- |
-| CLI | `labby <command>` | Current commands are generated in [docs/generated/cli-help.md](./docs/generated/cli-help.md). Use `--json` for machine-readable output and `--color auto|plain|color` for human output styling. |
-| MCP stdio | `labby mcp` | Local editor/desktop MCP clients. |
-| MCP HTTP | `labby serve` plus `/mcp` | Streamable HTTP MCP with bearer or OAuth JWT auth. |
-| HTTP API | `labby serve` plus `/v1/*` | Generic `POST /v1/{service}` action dispatch plus dedicated product routes. |
-| Web UI | `labby serve` plus exported assets | Main routes are `/` (overview), `/gateways`, `/gateway`, `/snippets`, `/usage`, `/settings` (with `core`, `services`, `services/[service]`, `surfaces`, `features`, `doctor`, `extract`, `advanced` subpages), `/docs`, `/design-system`, and `/mcp/code-mode`. |
+| Web page | `labby serve`, then `http://127.0.0.1:8765/` | Chats, servers, skills, snippets, usage and settings. |
+| Command line | `labby <command>` | [All commands](./docs/generated/cli-help.md). `--json` is for programs, and `--color auto\|plain\|color` sets the colors. |
+| AI app on this computer | `labby mcp` | The app starts it by itself. |
+| AI app elsewhere | `labby serve`, then `/mcp` | Needs a token or an OAuth sign-in. |
+| Your own programs | `labby serve`, then `/v1/*` | `POST /v1/{service}` with an action. |
 
-MCP service tools use the shared action shape:
+Labby's own MCP tools take the same form, with `help` and `schema` as extra actions on each:
 
 ```json
 {
@@ -594,59 +443,47 @@ MCP service tools use the shared action shape:
 }
 ```
 
-Every service tool also supports `help` and `schema` through the shared
-dispatcher. Destructive MCP actions require the MRTR elicitation exchange.
-Clients without form elicitation receive `confirmation_required`;
-`params.confirm` does not authorize execution.
+**Before something that can't be undone, Labby asks you in your AI app.** If the app can't show such a question, the answer is `confirmation_required` and nothing happens. An agent can't say yes for you by sending `params.confirm`.
 
-## Configuration
+## Settings
 
-Configuration is split deliberately:
-
-| Data | Location | Examples |
+| What | Where | For example |
 | --- | --- | --- |
-| Secrets and endpoint values | `$LABBY_HOME/.env` | `LABBY_MCP_HTTP_TOKEN`, `LABBY_GOOGLE_CLIENT_SECRET`, upstream bearer token env values |
-| Preferences | `$LABBY_HOME/config.toml` | transport, CORS, auth mode, gateway spawn guard, and upstream behavior |
+| Passwords, keys and addresses | `$LABBY_HOME/.env` | `LABBY_MCP_HTTP_TOKEN`, `LABBY_GOOGLE_CLIENT_SECRET`, the tokens of your MCP servers |
+| Everything else | `$LABBY_HOME/config.toml` | how apps connect, how people sign in, which commands may run |
 
-`LABBY_HOME` selects the one authoritative configuration and durable-state
-root and must be absolute. It defaults to `~/.labby`; Labby does not implicitly
-read CWD or XDG fallback files. Existing process environment values win over
-values loaded from the selected `.env`. Runtime precedence is:
+`LABBY_HOME` is the one folder for settings and data. It is `~/.labby` unless you change it, and has to be a full path. Labby reads no settings from the folder you happen to be in.
 
-1. CLI flags
-2. Environment variables
+When a setting is in several places, the first of these counts:
+
+1. Options on the command line
+2. Environment variables. One that is already set counts before the same one in `.env`.
 3. `config.toml`
-4. Built-in defaults
+4. What Labby comes with
 
-Useful environment variables:
+These are useful to know:
 
-| Variable | Purpose |
+| Setting | What it does |
 | --- | --- |
-| `LABBY_MCP_HTTP_TOKEN` | Static bearer token for protected admin/API/MCP routes. |
-| `LABBY_AUTH_MODE` | `bearer` or `oauth`. |
-| `LABBY_PUBLIC_URL` | Public base URL for OAuth metadata, issuer/audience, callbacks, and allowed-host derivation. |
-| `LABBY_AUTH_PROVIDER` | Inbound OAuth identity provider: `google` (stable), `authelia` (open beta), `linear`, or `oidc`. |
-| `LABBY_GOOGLE_CLIENT_ID` / `LABBY_GOOGLE_CLIENT_SECRET` | Google credentials when Google is selected. |
-| `LABBY_AUTHELIA_ISSUER_URL` / `LABBY_AUTHELIA_CLIENT_ID` / `LABBY_AUTHELIA_CLIENT_SECRET` | Authelia OIDC configuration; see the pinned registration contract in the OAuth guide. |
-| `LABBY_OIDC_ISSUER_URL` / `LABBY_OIDC_CLIENT_ID` | Any other OpenID Connect login, as a public client; see the OAuth guide for who gets in. |
-| `LABBY_AUTH_ADMIN_EMAIL` | Administrator email or comma-separated emails; required in OAuth mode. |
-| `LABBY_OAUTH_ENCRYPTION_KEY` | Base64 32-byte key required for encrypted upstream OAuth credentials. Rotation requires reauthorizing affected upstreams. |
-| `LABBY_WEB_ASSETS_DIR` | Override static Labby export directory. |
-| `LABBY_WEB_UI_AUTH_DISABLED` | Development-only browser auth bypass. |
-| `LABBY_LOG` / `LABBY_LOG_FORMAT` / `LABBY_LOG_COLOR` | Tracing filter, text/json format, and non-TTY color policy. |
-| `LABBY_LOG_DIR` | Optional rolling JSON file log directory, from the process environment or `.env`. `labby logs` reads the same directory. |
-| `LABBY_ACTOR_KEY_SECRET` | Stable secret for redacted actor correlation in logs. |
-| `LABBY_ADMIN_ENABLED` | Runtime opt-in for the `lab_admin` tool. |
+| `LABBY_MCP_HTTP_TOKEN` | The token that opens Labby. |
+| `LABBY_AUTH_MODE` | `bearer` for a token, or `oauth`. |
+| `LABBY_PUBLIC_URL` | The address where others reach your Labby. OAuth needs it. |
+| `LABBY_AUTH_PROVIDER` | Who checks people's sign-in: `google` (stable), `authelia` (open beta), `linear` or `oidc`. |
+| `LABBY_GOOGLE_CLIENT_ID` / `LABBY_GOOGLE_CLIENT_SECRET` | The ID and secret that Google gives you. |
+| `LABBY_AUTHELIA_ISSUER_URL` / `LABBY_AUTHELIA_CLIENT_ID` / `LABBY_AUTHELIA_CLIENT_SECRET` | The same for Authelia. The OAuth guide says how to register Labby there. |
+| `LABBY_OIDC_ISSUER_URL` / `LABBY_OIDC_CLIENT_ID` | Any other OpenID Connect sign-in, without a secret. The OAuth guide says who gets in. |
+| `LABBY_AUTH_ADMIN_EMAIL` | Your email as the admin, or several with commas. OAuth needs it. |
+| `LABBY_OAUTH_ENCRYPTION_KEY` | Protects the saved sign-ins of your MCP servers: 32 bytes in Base64. **If you change it, you have to sign in to those servers again.** |
+| `LABBY_WEB_ASSETS_DIR` | Another folder for the web page's files. |
+| `LABBY_WEB_UI_AUTH_DISABLED` | Turns off the web page's sign-in. **Only for working on Labby itself.** |
+| `LABBY_LOG` / `LABBY_LOG_FORMAT` / `LABBY_LOG_COLOR` | How much Labby writes to its log, as text or JSON, and in color or not. |
+| `LABBY_LOG_DIR` | The folder for log files, which `labby logs` reads too. |
+| `LABBY_ACTOR_KEY_SECRET` | Keeps the stand-in names for people in the logs the same over time. |
+| `LABBY_ADMIN_ENABLED` | Turns on the `lab_admin` tool. |
 
-Static bearer authentication establishes an operator transport ceiling, not a
-universal durable administrator grant. Operation-specific access authority
-still applies. Public protected MCP routes validate route-scoped Labby OAuth
-JWTs; do not treat `LABBY_MCP_HTTP_TOKEN` as a public resource credential.
+**What the token can and can't do.** `LABBY_MCP_HTTP_TOKEN` lets everyone who has it in as an admin. Some actions, such as managing Teams, also check who the token stands for, so it doesn't open everything. Don't give it out for an address that you share with others: those use OAuth sign-ins of their own.
 
-When driving the web UI with automation while OAuth is enabled, pass the bearer
-token as a same-origin header. `/auth/session` recognizes that token and returns
-an authenticated session projection whose authority depends on durable access
-state; a bearer credential does not universally grant durable administration:
+To open the web page from a script while OAuth is on, send the token along. Where it gets you depends on the access that is set up in Labby:
 
 ```bash
 TOKEN=$(awk -F= '/^LABBY_MCP_HTTP_TOKEN=/{print $2}' ~/.labby/.env)
@@ -654,116 +491,93 @@ agent-browser open http://127.0.0.1:8765/gateways \
   --headers "{\"Authorization\":\"Bearer $TOKEN\"}"
 ```
 
-See [runtime configuration](./docs/runtime/CONFIG.md),
-[environment variables](./docs/runtime/ENV.md), and
-[OAuth](./docs/runtime/OAUTH.md).
+Read more about [settings](./docs/runtime/CONFIG.md), [environment variables](./docs/runtime/ENV.md) and [OAuth](./docs/runtime/OAUTH.md).
 
-## Current Catalogs
+## Full lists
 
-Do not maintain action, feature, env, or coverage inventories by hand in this
-README. The generated artifacts describe the all-feature documentation
-projection. Runtime feature, platform, startup, route, and caller authorization
-gates still determine what a running gateway exposes:
+These lists are made from the code, so they are always complete. They show what a Labby with everything in it can do. What yours shows depends on how it was built and set up, and on who asks.
 
-| Artifact | Purpose |
+| List | What is in it |
 | --- | --- |
-| [service-catalog.md](./docs/generated/service-catalog.md) | Service metadata, conditional registration, features, categories, and supported surfaces. |
-| [action-catalog.md](./docs/generated/action-catalog.md) | Per-service actions and destructive metadata. |
-| [env-reference.md](./docs/generated/env-reference.md) | Env vars generated from service metadata. |
-| [api-routes.md](./docs/generated/api-routes.md) | Mounted HTTP routes. |
-| [openapi.json](./docs/generated/openapi.json) | OpenAPI 3.1 schema. |
-| [feature-matrix.md](./docs/generated/feature-matrix.md) | Cargo feature invariants. |
-| [mcp-help.md](./docs/generated/mcp-help.md) | MCP help projection. |
-| [cli-help.md](./docs/generated/cli-help.md) | Clap command help snapshot. |
+| [service-catalog.md](./docs/generated/service-catalog.md) | Labby's services, and where each can be used |
+| [action-catalog.md](./docs/generated/action-catalog.md) | What each service can do, and what can't be undone |
+| [env-reference.md](./docs/generated/env-reference.md) | Environment variables of the services |
+| [api-routes.md](./docs/generated/api-routes.md) | Web addresses of the API |
+| [openapi.json](./docs/generated/openapi.json) | The API as an OpenAPI 3.1 file |
+| [feature-matrix.md](./docs/generated/feature-matrix.md) | What can be left out of a build |
+| [mcp-help.md](./docs/generated/mcp-help.md) | Help for the MCP tools |
+| [cli-help.md](./docs/generated/cli-help.md) | Help for every command |
 
-Refresh and verify them with:
+Don't edit them by hand. Change the code, then make and check them again:
 
 ```bash
 just docs-generate
 just docs-check
 ```
 
-`labby docs check` verifies generated-artifact freshness and invariants. The
-`just docs-check` recipe also checks Markdown links, documentation policy,
-instruction topology, and control-plane contracts with their regression tests.
-Neither establishes live service health or deployment acceptance. Fix generated
-content at the entrypoints in the [source-ownership index](./docs/generated/README.md),
-then regenerate; that index is itself generated.
+`just docs-check` also checks the links and rules of the other docs. It doesn't tell you whether a running Labby is well. [The index](./docs/generated/README.md) says which code each list comes from.
 
-## Architecture
+## How it is built
 
-The workspace uses Rust 2024, resolver 3, a single
-`[workspace.package]` version, shared `[workspace.dependencies]`, and shared
-`[workspace.lints]` (`unsafe_code = "forbid"`, `mod_module_files = "deny"`,
-`disallowed_macros = "deny"`). The member inventory and exact Git-pinned MCP SDK
-revision are maintained in [Cargo.toml](./Cargo.toml);
-[Architecture](./docs/ARCH.md) owns the complete crate map.
+Labby is written in Rust, in several parts called crates. [Cargo.toml](./Cargo.toml) lists them all and [Architecture](./docs/ARCH.md) explains how they fit together.
 
-| Path | Role |
+| Folder | What is in it |
 | --- | --- |
-| [crates/labby-primitives](./crates/labby-primitives) | Workspace dependency-leaf crate: `ActionSpec`/`ParamSpec`, `PluginMeta`/`EnvVar`/`Category`, `UiSchema`, static SSRF checks. |
-| [crates/labby-auth](./crates/labby-auth) | OAuth/JWT/session middleware, route support, and upstream OAuth runtime. |
-| [crates/labby-core](./crates/labby-core) | Settings, where an installation keeps its files, and shared helpers. |
-| [crates/labby-sign-in](./crates/labby-sign-in) | Signing in from the command line: saved sessions, the browser, and the local callback. |
-| [crates/labby-output](./crates/labby-output) | How the command line writes to a terminal: results, colors, tables, progress. |
-| [crates/labby-access](./crates/labby-access) | Accounts, Teams, roles, Product credentials, and the access store with its migrations. |
-| [crates/labby-runtime](./crates/labby-runtime) | Surface-neutral contracts and helpers: `ToolError`, gateway config DTOs, dispatch helpers, redaction, path safety, and security helpers. |
-| [crates/labby-codemode](./crates/labby-codemode) | Client-neutral Code Mode runner kernel, broker, result shaping, snippets, and TypeScript descriptor generation. |
-| [crates/labby-gateway](./crates/labby-gateway) | Gateway manager, upstream MCP proxy pool, Code Mode host adapter, discovery/imports, protected routes, and OAuth lifecycle. |
-| [crates/labby-openapi](./crates/labby-openapi) | OpenAPI-to-Code-Mode derivation and hardened outbound HTTP execution. |
-| [crates/labby-browser](./crates/labby-browser) | Reusable browser bridge, pairing, permission, and invocation runtime. |
-| [crates/labby-model](./crates/labby-model) | Model-checking and verification support; never a product dependency. |
-| [crates/labby-web](./crates/labby-web) | Embedded/filesystem web asset serving with symlink escape defense. |
-| [crates/labby](./crates/labby) | Product binary crate: CLI, MCP, HTTP API, config loading, gateway dispatch, logs, setup, snippets, and output rendering. |
-| [crates/labby-winjob](./crates/labby-winjob) | Windows Job Object process-tree support, isolated so the main workspace can keep `unsafe_code = "forbid"`. |
-| [crates/labby-js-heap](./crates/labby-js-heap) | Memory limit of the Code Mode engine, isolated for the same reason. |
-| [crates/xtask](./crates/xtask) | Repo automation tasks; not published. |
-| [apps/web](./apps/web/README.md) | Labby web UI, statically exported and served by `labby serve`. |
-| [packages/labby-mcp](./packages/labby-mcp) | npm launcher wrapper behind `npx -y @dinglebear/labby mcp`. |
-| [plugins](./plugins) | Claude/Codex plugin assets and skills. |
-| [docs](./docs/README.md) | Topic documentation and generated inventories. |
+| [crates/labby](./crates/labby) | The program itself: command line, MCP, web API, settings, logs, setup and snippets. |
+| [crates/labby-gateway](./crates/labby-gateway) | Connects to your MCP servers, finds their tools, keeps their sign-ins and runs Code Mode for them. |
+| [crates/labby-codemode](./crates/labby-codemode) | Runs Code Mode scripts and snippets safely, and describes tools to them in TypeScript. |
+| [crates/labby-auth](./crates/labby-auth) | Sign-in: OAuth, tokens and sessions, also for the servers you connect. |
+| [crates/labby-sign-in](./crates/labby-sign-in) | Signing in from the command line, in your browser, and the session that Labby keeps for it. |
+| [crates/labby-access](./crates/labby-access) | Accounts, Teams and roles, and the database that keeps them. |
+| [crates/labby-core](./crates/labby-core) | Settings, where Labby keeps its files, and small helpers that the other parts share. |
+| [crates/labby-runtime](./crates/labby-runtime) | What the other parts share: errors, settings of the gateway, hiding secrets, and safe file paths. |
+| [crates/labby-primitives](./crates/labby-primitives) | The smallest shared pieces, such as the description of an action, and the check that blocks web requests to private addresses. |
+| [crates/labby-openapi](./crates/labby-openapi) | Turns an OpenAPI description into tools for Code Mode, and sends the requests safely. |
+| [crates/labby-browser](./crates/labby-browser) | Lets agents use a browser that you have paired and allowed. |
+| [crates/labby-web](./crates/labby-web) | Serves the web page's files. |
+| [crates/labby-output](./crates/labby-output) | How the command line looks: results, colors, tables and progress. |
+| [crates/labby-model](./crates/labby-model) | Checks Labby's rules with mathematical models. Never part of the program. |
+| [crates/labby-winjob](./crates/labby-winjob) | Stops a program and all that it started on Windows. It is apart because it needs `unsafe` code, which the rest forbids. |
+| [crates/labby-js-heap](./crates/labby-js-heap) | The memory limit of Code Mode, apart for the same reason. |
+| [crates/xtask](./crates/xtask) | Helpers for working on this repository. |
+| [apps/web](./apps/web/README.md) | The web page. |
+| [packages/labby-mcp](./packages/labby-mcp) | What `npx -y @dinglebear/labby mcp` runs. |
+| [plugins](./plugins) | Plugins and skills for Claude and Codex. |
+| [docs](./docs/README.md) | All the guides. |
 
-Shared operations belong in the owning extracted runtime or product dispatch.
-`labby-gateway` owns upstream discovery, routing, OAuth lifecycle, and the
-gateway Code Mode host; `labby-codemode` owns the host-neutral kernel.
-Product adapters under
-`crates/labby/src` translate input, caller context, and output without duplicating
-authorization, validation, or operation semantics. See
-[Architecture](./docs/ARCH.md) and [Dispatch](./docs/dev/DISPATCH.md).
+The command line, MCP, the web API and the web page share the same code for each thing Labby does. They only translate what goes in and what comes out. What is allowed is decided once, underneath. See [Dispatch](./docs/dev/DISPATCH.md).
 
-## Development
+## Work on Labby
 
-Read the canonical [AGENTS.md](./AGENTS.md), the [development workflow](./docs/dev/DEVELOPMENT.md), and the nearest nested instructions before changing code. `CLAUDE.md` and `GEMINI.md` are compatibility symlinks to AGENTS.md. See [documentation maintenance](./docs/dev/DOCUMENTATION.md) for documentation ownership and checks.
+Read [AGENTS.md](./AGENTS.md) and the [development guide](./docs/dev/DEVELOPMENT.md) first. `CLAUDE.md` and `GEMINI.md` are links to the same file. For docs, read [how to keep them up to date](./docs/dev/DOCUMENTATION.md).
 
-Builds and tests do not update an installed gateway. The install, service, host-sync, and auth-disabled local-preview commands below are separate opt-in operations, not routine validation steps.
-
-Prefer the `just` aliases:
+**Building and testing never changes a Labby you have installed.** The commands for installing, services, `host-sync` and `chat-local` below do more than check, so run them only when you mean to. **`chat-local` has no sign-in, and every device on your network can open it.**
 
 ```bash
-just check            # cargo check --workspace --all-features
-just test             # cargo nextest run --workspace --all-features
-just test-integration # cargo nextest run --workspace --all-features --run-ignored ignored-only
-just lint             # skill drift + toolchain sync + module reachability + clippy + fmt
-just docs-check       # generated freshness + links + documentation policy and regressions
-just rustdoc-check    # strict Rustdoc + workspace doctests
-just deny             # cargo deny check
-just build            # web export + optimized all-features Rust build
-just build-release    # web export + release build and binary installation
-just service-install  # build and install the native persistent gateway service
-just service-status   # inspect the native service manager state
-labby host service install --install-self -y # install current binary + start system service
-labby host service restart --install-self -y # reinstall current binary + restart service
-labby host service status --json # inspect the host Labby gateway service
-just host-sync        # repo dev shortcut: rebuild + install binary + restart host service
-just web-build        # locked dependency install + validated static UI export
-just web-watch        # rebuild web assets when frontend files change
-just run -- help      # web export + cargo run --all-features -- <args>
-just chat-local       # local Labby admin UI workflow with browser auth disabled
-just install          # web export + release build + install ~/.local/bin/labby
-just mcp-token        # set a new LABBY_MCP_HTTP_TOKEN in $LABBY_HOME/.env; print only the path
+just check            # does it all compile?
+just test             # the tests
+just test-integration # the slow tests that the others leave out
+just lint             # Clippy, format, and that copies and versions match
+just docs-check       # the docs: links, lists and rules
+just rustdoc-check    # the docs inside the Rust code, and their examples
+just deny             # licenses and security holes of what we use
+just build            # the web page and a fast build of the program
+just build-release    # the web page and a release build, and installs it
+just service-install  # builds Labby and installs it as a service
+just service-status   # how the service is doing
+labby host service install --install-self -y # installs this program and starts it as a service
+labby host service restart --install-self -y # installs this program again and restarts the service
+labby host service status --json # how Labby's service on this machine is doing
+just host-sync        # builds and installs Labby, and restarts its service
+just web-build        # only the web page
+just web-watch        # builds the web page again when its files change
+just run -- help      # builds the web page and runs labby with what follows
+just chat-local       # the web page without a sign-in, open to your whole network
+just install          # the web page and a release build, as ~/.local/bin/labby
+just mcp-token        # makes a new LABBY_MCP_HTTP_TOKEN and prints only where it is
 ```
 
-Use all-feature workspace verification plus affected standalone feature slices:
+Check the whole workspace with all features, and each feature you touched on its own:
 
 ```bash
 cargo check --workspace --all-features
@@ -772,77 +586,48 @@ cargo nextest run --workspace --all-features
 cargo build --workspace --all-features
 ```
 
-Direct Cargo commands are low-level backend development paths: they do not build
-the frontend and may embed no UI in a clean checkout. Use `just build` or
-`just install` to produce a complete gateway binary. `just check`, `just test`,
-and `just lint` do not invoke the frontend build; `just web-build` is an optional
-frontend-only command, not a prerequisite users need to run separately.
+`cargo` alone doesn't build the web page, so a program built that way may come without it. Use `just build` or `just install` for a complete one. If you change the web page, also run the `pnpm` checks in `apps/web`.
 
-CI uses the same posture and runs nextest with its CI profile. Use `cargo test`
-only for narrow local slices or when a tool specifically requires it.
+### Labby on its own server
 
-Frontend changes should also run the relevant `pnpm` scripts under
-`apps/web`, and `just web-build` when exported assets matter.
-
-### Host Gateway Runtime
-
-The self-hosted gateway runtime is a dedicated host or VM converged with
-`labby setup --provision`. The default service is
-`/etc/systemd/system/labby.service`, running as `User=labby`, `Group=labby`, with
-`ExecStart=/usr/local/bin/labby serve`. From a source checkout, `just host-sync`
-remains the rebuild-and-restart developer shortcut.
+`labby setup --provision` sets up `/etc/systemd/system/labby.service`. It runs `/usr/local/bin/labby serve` as the user `labby` in the group `labby`. While you work on the code, `just host-sync` builds it again and restarts that service.
 
 ### Releases
 
-Release Please maintains the version/changelog pull request and creates the
-stable tag plus draft GitHub release when that pull request merges. The stable
-tag triggers the heavy GitHub-hosted candidate workflow. It builds Linux and
-macOS archives with checksums, publishes the npm launcher, and publishes Labby's
-`server.json` metadata to the official MCP Registry. Only after qualification
-and publication succeed does the workflow promote the draft GitHub release.
+Release Please keeps a pull request with the next version and its changelog. When that is merged, it makes the tag and a draft release. The tag starts the full build on GitHub: the Linux and Mac downloads with their checksums, the npm package, and Labby's entry (`server.json`) in the official MCP Registry. The draft becomes a real release only after all of that has worked.
 
-### Plugin Setup
+### Plugins
 
-`plugins/labby` supplies usage skills; `plugins/install-labby` owns the installer
-skill, MCP configuration, and `userConfig`. Neither bundles the Labby binary
-or automatic lifecycle hooks. The former
-`plugins/labby/hooks/hooks.json` (SessionStart / ConfigChange shims) has been
-removed; operators run `labby setup` themselves. Do not reintroduce a `hooks/`
-directory, bundle a binary under `plugins/labby/bin/`, or add
-Docker/systemd bootstrap logic to plugin assets.
+`plugins/labby` has the skills for using Labby. `plugins/install-labby` has the skill for installing it, the MCP connection and its settings. Neither contains the `labby` program, and neither runs anything by itself when your agent starts: you run `labby setup`. Keep it that way. Don't add a `hooks/` folder, a program under `plugins/labby/bin/`, or Docker or systemd setup to a plugin.
 
-`just validate-plugin` runs the supported read-only `labby setup check` flow
-against an isolated Labby home. Plugin lifecycle hooks and per-service plugin
-mutation commands remain retired.
+`just validate-plugin` tests the plugin with `labby setup check` in a separate Labby home. It changes nothing.
 
-## Related Servers
+## Other servers from us
 
-- [soma](https://github.com/dinglebear-ai/soma) - RMCP runtime for provider-backed MCP servers.
-- [unifi-rmcp](https://github.com/dinglebear-ai/runifi) - UniFi controller REST API bridge.
-- [tailscale-rmcp](https://github.com/dinglebear-ai/rtailscale) - Tailscale API bridge for devices, users, and tailnet operations.
-- [unraid](https://github.com/dinglebear-ai/unraid) - Unraid monorepo; the Rust GraphQL bridge (`runraid`) lives in `unraid-rs/`.
-- [apprise-rmcp](https://github.com/dinglebear-ai/rapprise) - Apprise notification fan-out bridge for many delivery backends.
-- [gotify-rmcp](https://github.com/dinglebear-ai/rgotify) - Gotify push notification bridge for sends, messages, apps, and clients.
-- [arcane-rmcp](https://github.com/dinglebear-ai/rarcane) - Arcane Docker management bridge for containers and related resources.
-- [ytdl-rmcp](https://github.com/dinglebear-ai/rytdl) - Media download and metadata workflow server.
-- [synapse-rmcp](https://github.com/dinglebear-ai/synapse) - Local Synapse workflow server for scout and flux actions.
-- [cortex](https://github.com/dinglebear-ai/cortex) - Syslog and homelab log aggregation MCP server.
-- [axon](https://github.com/dinglebear-ai/axon) - RAG, crawl, scrape, extract, and semantic search project.
+- [soma](https://github.com/dinglebear-ai/soma): a base for building MCP servers.
+- [unifi-rmcp](https://github.com/dinglebear-ai/runifi): your UniFi network.
+- [tailscale-rmcp](https://github.com/dinglebear-ai/rtailscale): the devices and people on your Tailscale network.
+- [unraid](https://github.com/dinglebear-ai/unraid): your Unraid server. The MCP server (`runraid`) is in `unraid-rs/`.
+- [apprise-rmcp](https://github.com/dinglebear-ai/rapprise): notifications to many services through Apprise.
+- [gotify-rmcp](https://github.com/dinglebear-ai/rgotify): push notifications with Gotify.
+- [arcane-rmcp](https://github.com/dinglebear-ai/rarcane): Docker containers through Arcane.
+- [ytdl-rmcp](https://github.com/dinglebear-ai/rytdl): downloading media and its details.
+- [synapse-rmcp](https://github.com/dinglebear-ai/synapse): local workflows with Synapse's scout and flux actions.
+- [cortex](https://github.com/dinglebear-ai/cortex): logs of all your machines in one place.
+- [axon](https://github.com/dinglebear-ai/axon): reading websites and searching them by meaning.
 
-## Documentation
+## All the docs
 
-Start at [docs/README.md](./docs/README.md). High-value entrypoints:
+Start at [docs/README.md](./docs/README.md). These are the ones people need most. If one of them says something else than this page, the other doc is right.
 
-- [Architecture](./docs/ARCH.md)
-- [Configuration](./docs/runtime/CONFIG.md)
-- [Environment](./docs/runtime/ENV.md)
-- [OAuth](./docs/runtime/OAUTH.md)
-- [Transport](./docs/surfaces/TRANSPORT.md)
-- [Gateway](./docs/services/GATEWAY.md)
-- [Setup](./docs/services/SETUP.md)
-- [Server Logs](./docs/services/SERVER_LOGS.md)
-- [Testing](./docs/dev/TESTING.md)
-- [Operations](./docs/OPERATIONS.md)
+- [Set up Labby](./docs/services/SETUP.md)
+- [Settings](./docs/runtime/CONFIG.md) and [environment variables](./docs/runtime/ENV.md)
+- [OAuth sign-in](./docs/runtime/OAUTH.md)
+- [Gateway](./docs/services/GATEWAY.md), which connects your MCP servers
+- [How apps connect](./docs/surfaces/TRANSPORT.md)
+- [Server logs](./docs/services/SERVER_LOGS.md)
+- [Running Labby](./docs/OPERATIONS.md)
+- [Architecture](./docs/ARCH.md) and [testing](./docs/dev/TESTING.md)
 
 ## License
 

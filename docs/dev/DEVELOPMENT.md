@@ -1,10 +1,12 @@
 ---
 title: "Development Workflow"
 created: "2026-09-27"
-updated: "2026-10-20"
+updated: "2027-01-02"
 ---
 
 # Development Workflow
+
+This page takes you from a fresh copy of the code to a checked change.
 
 This is the checkout-to-validation guide for contributors. Read the repository
 [AGENTS.md](../../AGENTS.md) and the nearest nested AGENTS.md before editing.
@@ -73,7 +75,7 @@ build as a routine workaround.
 | OpenAPI parsing and hardened outbound execution | `crates/labby-openapi` |
 | Shared runtime, Artifact, task, and authority contracts | `crates/labby-runtime` |
 | Product operations and thin CLI/MCP/API adapters | `crates/labby/src` |
-| Static operator UI | `apps/web` |
+| Static web console | `apps/web` |
 
 Do not add a built-in service for an external capability that can be an upstream
 MCP server. Follow [Service Onboarding](./SERVICE_ONBOARDING.md) for a genuine

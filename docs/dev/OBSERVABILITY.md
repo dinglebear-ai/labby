@@ -1,12 +1,12 @@
 ---
 title: "Observability"
 created: "2026-07-30"
-updated: "2026-12-25"
+updated: "2027-01-02"
 ---
 
 # Observability
 
-This document is the canonical observability contract for `lab`.
+This page says what Labby writes to its logs, what it must never write there, and how you follow one request through all of its parts.
 
 It defines:
 
@@ -28,9 +28,9 @@ Every user-visible service action must be traceable end to end across:
 - shared SDK transport
 - service health probes
 
-When a request fails, operators must be able to answer:
+When a request fails, admins must be able to answer:
 
-- which surface invoked it
+- which surface called it
 - which service and action ran
 - which instance was targeted
 - which outbound request was attempted
@@ -92,7 +92,7 @@ Optional when applicable:
 - `instance`
 - `operation = "health"`
 - `kind` on failure
-- `input_tokens` / `output_tokens` — estimated request/response token counts
+- `input_tokens` / `output_tokens`: estimated request/response token counts
   (≈compact UTF-8 bytes/4 heuristic; `output_tokens = 0` on failure) on the dispatch finish event
 
 ### API Dispatch
@@ -112,7 +112,7 @@ Optional when applicable:
 - `instance`
 - `operation = "health"`
 - `kind` on failure
-- `input_tokens` / `output_tokens` — estimated request/response token counts
+- `input_tokens` / `output_tokens`: estimated request/response token counts
   (≈compact UTF-8 bytes/4 heuristic; `output_tokens = 0` on failure) on the dispatch finish event
 
 This same contract applies to auth-adjacent HTTP handlers that are part of the
@@ -127,8 +127,8 @@ they are not mounted under `/v1/{service}`.
 
 ### Actor Correlation
 
-Operator-facing events that have an authenticated subject must use `actor_key`
-for activity scoping instead of persisting or exposing the raw subject. The
+Admin-facing events that have an authenticated subject must use `actor_key`
+for activity scoping instead of persisting or revealing the raw subject. The
 actor key is:
 
 - `HMAC-SHA256(subject, LABBY_ACTOR_KEY_SECRET)`
@@ -205,7 +205,7 @@ SEP-2243 tool-header recovery has its own structured sub-events. A typed rmcp
 `action = "tool.header_cache.refresh"` with `event = "start|finish|error"` and
 `schema_refresh_count`; a replay emits `action = "tool.header_cache.retry"` with
 `event = "finish|error"` and the corresponding retry counter. Gateway runtime
-status exposes these cumulative per-upstream values as `header_recovery`, omitted
+status shows these cumulative per-upstream values as `header_recovery`, omitted
 while all counts are zero. Never emit tool arguments or synthesized
 `Mcp-Param-*` values in these events.
 
@@ -231,7 +231,7 @@ use `kind = "timeout"`, identify the phase, and set `partial_result = true`;
 the request returns all prompts completed before the deadline.
 
 Cold subject-scoped tool, prompt, and resource discovery shares the configured
-fleet-wide discovery concurrency gate. Resource aggregation additionally emits
+limit on how many upstreams are discovered at once. Resource aggregation additionally emits
 a warning when its global item or serialized-byte cap truncates the partial
 catalog; the event includes `limit` and the accepted item or byte count. These
 events must not include the OAuth subject.
@@ -293,11 +293,11 @@ seconds at exit for queued rows to land. A `gateway.usage.metrics` call with
 hourly activity. Skill rows for the first-party `labby` origin are visible
 only to unscoped callers.
 
-Query it via `gateway.usage.metrics` and `gateway.usage.calls` — both admin-gated, same as `gateway.enrich.*`. `gateway.usage.metrics` computes complete-window totals, failures, latency percentiles, top/least/slow targets, actors, upstream distribution (calls, failures, mean and nearest-rank median latency per upstream), throughput, hourly activity, time buckets, and optional stable filter facets from the durable store. Exact aggregation is limited to 1,000,000 matching rows; broader queries return `invalid_param` and must be narrowed. Optional facets also return `invalid_param` when any facet exceeds 1,000 distinct values rather than silently returning an incomplete inventory. Hourly activity accepts an IANA timezone for DST-correct local-hour buckets, with `timezone_offset_minutes` retained as a fixed-offset compatibility fallback in the inclusive range -1440 to 1440. `gateway.usage.calls` is the bounded keyset-paginated event explorer and supports the same upstream/target/capability/operation/subject-scope/actor/outcome/search filters. Metrics facets enumerate capability, operation, and shared-versus-subject scope alongside targets, actors, upstreams, and outcomes; slowest-target rows preserve that complete dimensional identity. CLI: `labby gateway usage metrics` / `labby gateway usage calls`; the CLI exposes the same filters and aggregate bucket/facet options as the shared action contract. Both actions enforce the same route-scope restriction as `gateway.enrich.*` — a route-scoped caller only sees usage data for the upstreams visible on their route.
+Query it through `gateway.usage.metrics` and `gateway.usage.calls`: both admin-gated, same as `gateway.enrich.*`. `gateway.usage.metrics` computes complete-window totals, failures, latency percentiles, top/least/slow targets, actors, upstream distribution (calls, failures, mean and nearest-rank median latency per upstream), throughput, hourly activity, time buckets, and optional stable filter facets from the durable store. Exact aggregation is limited to 1,000,000 matching rows; broader queries return `invalid_param` and must be narrowed. Optional facets also return `invalid_param` when any facet exceeds 1,000 distinct values rather than silently returning an incomplete inventory. Hourly activity accepts an IANA timezone for DST-correct local-hour buckets, with `timezone_offset_minutes` retained as a fixed-offset compatibility fallback in the inclusive range -1440 to 1440. `gateway.usage.calls` is the bounded keyset-paginated event explorer and supports the same upstream/target/capability/operation/subject-scope/actor/outcome/search filters. Metrics facets enumerate capability, operation, and shared-versus-subject scope alongside targets, actors, upstreams, and outcomes; slowest-target rows preserve that complete dimensional identity. CLI: `labby gateway usage metrics` / `labby gateway usage calls`; the CLI has the same filters and aggregate bucket/facet options as the shared action contract. Both actions enforce the same route-scope restriction as `gateway.enrich.*`: a route-scoped caller only sees usage data for the upstreams visible on their route.
 
 Set `LABBY_GATEWAY_USAGE_DISABLED=1` to disable capture entirely (no store is opened at startup). Retained rows are pruned on a 6-hour cycle to a 30-day retention window; `labby serve` starts the loop but the batched deletion logic (`UsageStore::spawn_prune_loop`/`prune_older_than`, deleting up to 5,000 rows per statement so a large backlog never holds SQLite's writer lock for long) lives entirely in `UsageStore`.
 
-In-flight fire-and-forget writes are capped by a semaphore (`WRITE_SEMAPHORE_PERMITS`, 64 permits) — a saturated burst drops the write and logs a warning rather than queuing unboundedly or spawning an unbounded number of tasks. `~/.labby/usage.db` is created with owner-only (`0600`) permissions since `actor` is a stable per-user identifier, even though nothing in the store is a credential.
+In-flight fire-and-forget writes are capped by a semaphore (`WRITE_SEMAPHORE_PERMITS`, 64 permits): a saturated burst drops the write and logs a warning rather than queuing unboundedly or spawning an unbounded number of tasks. `~/.labby/usage.db` is created with owner-only (`0600`) permissions since `actor` is a stable per-user identifier, even though nothing in the store is a credential.
 
 This store captures upstream calls, not dispatch-level events for gateway
 management actions such as `gateway.add`. Schema version 3 retains the v2
@@ -316,13 +316,13 @@ up `usage.db` before upgrading if a rollback is possible. See `usage/store.rs`, 
 `labby-runtime/src/usage_actor.rs`. `response_bytes` is present for complete
 responses and remains null for outcomes without one.
 
-The operator UI deliberately separates these two retention shapes:
+The web console deliberately separates these two retention shapes:
 
 - **Usage** reads the 30-day SQLite store for durable upstream volume, latency, outcome, actor, capability, operation, OAuth-scope, and response-size analysis.
 - **Traces** reads a bounded admin-only `server_logs.query` window with `correlated_only` and `stop_after_limit` enabled, then groups emitted `trace_id`, `request_id`, or `execution_id` fields into request timelines. The log normalizer promotes those correlation identifiers plus `span_id` and numeric `call_ordinal` from tracing span context into the normalized event fields, so nested upstream events inherit the outer request identity without flattening arbitrary span metadata. Root request terminal events determine success/failure; child upstream finishes or warnings cannot complete or fail the parent request. When the retained query is truncated, the oldest correlation group is discarded because it may have been cut at the sample boundary.
 - **Overview** combines the durable Usage totals with a bounded retained-log sample for dispatch-by-surface, estimated tokens-by-tool, and Code Mode fan-out. Its log query stops after the retained-entry limit and uses a small scan budget; the dashboard refreshes on a slower cadence than the live trace view so observability does not become a sustained log-scanning workload. Those panels must be labeled as retained samples; token values are the `compact UTF-8 bytes / 4` estimates emitted at dispatch boundaries, not provider billing totals. A successful empty log query is a collected zero, while an unavailable log query leaves only those three dimensions uncollected.
 
-Raw source IP is not a Usage or Traces metric. Do not add it merely to populate an operator card; retain the privacy-safe `actor_key` contract above unless a separately reviewed security requirement calls for network-source retention.
+Raw source IP is not a Usage or Traces metric. Do not add it merely to populate an admin card; retain the privacy-safe `actor_key` contract above unless a separately reviewed security requirement calls for network-source retention.
 
 ### Log Files
 
@@ -371,7 +371,7 @@ Gateway reconcile actions must log their mutation intent and outcome:
 - `gateway.reload`
 
 Those actions must also log reconcile phase transitions and outcome details
-without exposing credential-bearing URLs, commands, tokens, or secret env
+without revealing credential-bearing URLs, commands, tokens, or secret env
 values.
 
 ### Catalog Change Notifications
@@ -385,7 +385,7 @@ instrumented as a first-class boundary.
 
 **One choke point.** Every emitter funnels through
 `mcp/catalog_notifications.rs::notify_catalog_peers`. Churn accounting happens
-there and nowhere else — recording at the individual emitters would count one
+there and nowhere else: recording at the individual emitters would count one
 diff once per connected peer. New emitters must route through it rather than
 calling `peer.notify_*_list_changed()` directly.
 
@@ -425,14 +425,14 @@ shared by the gateway and MCP crates:
 | `upstream.notification_lag` | bounded authoritative catalog reconciliation after the subscription receiver skipped events |
 | `skills.directory` | rescan of `$LABBY_HOME/skills` that published a changed skill set (`resources/list_changed`) |
 | `coalesced` | several emitters converged on one net change; see the `catalog.notify.flush` event for the contributors |
-| `unknown` | unattributed — means a new emitter shipped without a label |
+| `unknown` | unattributed: a new emitter shipped without a label |
 
 Adding or renaming a label is a change to this table in the same commit.
 
 **The fanout is per peer, not a broadcast.** `tools/list_changed` is a claim
 about one session's tool list, and two sessions can hold different contracts
-over the same gateway state — `McpRouteScope` restricts which upstreams and
-services a route exposes, and a protected route may set
+over the same gateway state: `McpRouteScope` restricts which upstreams and
+services a route offers, and a protected route may set
 `expose_code_mode = false`, which shows that session raw upstream tools while
 everyone else sees the constant `codemode` tool. So `tools_changed` reaching
 `notify_catalog_peers` is a **hint** ("something happened that could move a tool
@@ -452,10 +452,10 @@ and either `refreshed_tools`, `resource_count`, and `prompt_count`, or
 `source = "upstream.notification_lag"`: refresh futures may have mutated only
 part of the caches before the outer deadline. Timeout uses
 `outcome = "timeout_partial_unknown"` and `convergence_scheduled = true` so an
-operator can distinguish bounded partial recovery from a clean refresh.
+admin can distinguish bounded partial recovery from a clean refresh.
 
 A trigger that moves nobody's contract emits `action = "catalog.notify.skipped"`
-at `DEBUG` and is **not** counted as a notification — the healthy outcome for
+at `DEBUG` and is **not** counted as a notification: the healthy outcome for
 raw upstream churn under Code Mode.
 
 **Required fields on `action = "catalog.notify"`** (`surface = "mcp"`,
@@ -481,13 +481,13 @@ actually feel.
 **Notifications are coalesced and deferred while calls are open.** Emitters call
 `catalog_coalesce::schedule_catalog_notification` rather than the fanout
 directly. A trigger starts a settle window (restarted by each new trigger), so
-a burst — a reload plus its follow-on enrichment and per-call triggers — is
+a burst (a reload plus its follow-on enrichment and per-call triggers) is
 delivered as one notification instead of one per trigger. The flush then waits
 for in-flight tool calls to drain, because a notification delivered while a
 call is open invalidates the binding that call is using; that is the failure
 clients report, and it leaves no trace on the dispatch path because the call
-dies before reaching Labby. Deferral is bounded by `max_hold` — a late
-notification is a nuisance, a lost one is a bug — and a flush forced by that
+dies before reaching Labby. Deferral is bounded by `max_hold` (a late
+notification is a nuisance, a lost one is a bug) and a flush forced by that
 bound logs a non-zero `in_flight_tool_calls`.
 
 The batch is logged at `DEBUG` as `action = "catalog.notify.flush"` with
@@ -499,7 +499,7 @@ so the delivered notification reflects settled state, never a stale
 intermediate.
 
 Code Mode's synthetic descriptors include enabled, route-scoped upstream names
-and normalized operator hints from gateway configuration. A name, hint, enabled
+and normalized admin hints from gateway configuration. A name, hint, enabled
 state, or route-scope change is a real descriptor change and must produce a
 `tools/list_changed` notification. Runtime health and discovered-tool churn do
 not change the host-cached `codemode`, `codemode_read`, or `codemode_ui`
@@ -508,24 +508,24 @@ determinants from suppressed raw-tool churn. Final Code Mode responses are also
 shaped against the configured budget after trace composition. Truncation is
 visible, but retained call metadata can still exceed that best-effort envelope
 budget; see [Code Mode](CODE_MODE.md#final-result-shaping).
-Code Mode result-ack reserve activation logs once per execution at DEBUG as
+Code Mode result-ack reserve activation logs once per run at DEBUG as
 `action = "codemode.result_ack.reserve"`, `event = "armed"`, with `reserve_ms`
 and monotonic `result_ack_reserve_use_count`. Only a genuine full settlement
 grace expiry logs at WARN as `action = "codemode.settlement"`,
 `event = "watchdog_expired"`, with `settlement_watchdog_expiry_count`; an outer
 execution timeout must not increment or masquerade as that watchdog signal.
 
-- `LABBY_MCP_CATALOG_COALESCE_MS` — settle window (default `250`, clamped 1–10000)
-- `LABBY_MCP_CATALOG_MAX_HOLD_MS` — total deferral bound (default `5000`, clamped 100–120000)
+- `LABBY_MCP_CATALOG_COALESCE_MS`: settle window (default `250`, clamped 1–10000)
+- `LABBY_MCP_CATALOG_MAX_HOLD_MS`: total deferral bound (default `5000`, clamped 100–120000)
 
 **Churn is a `WARN`, not an inference.** When the window count reaches the
 threshold, the fanout also emits `action = "catalog.notify.churn"` at `WARN`
-with the same fields plus `threshold`. Operators should not have to count
+with the same fields plus `threshold`. Admins should not have to count
 `INFO` lines to notice a burst. Both knobs are env-tunable, read once per
 process:
 
-- `LABBY_MCP_CATALOG_CHURN_WINDOW_SECS` — window length (default `60`, clamped to 5–3600)
-- `LABBY_MCP_CATALOG_CHURN_THRESHOLD` — notifications per window that count as churn (default `4`, minimum 2)
+- `LABBY_MCP_CATALOG_CHURN_WINDOW_SECS`: window length (default `60`, clamped to 5–3600)
+- `LABBY_MCP_CATALOG_CHURN_THRESHOLD`: notifications per window that count as churn (default `4`, minimum 2)
 
 **Gateway reconcile must report what moved and what it withheld.** The
 `event = "catalog.refresh.finish"` log on both reconcile paths carries, beyond
@@ -533,11 +533,11 @@ the existing counts:
 
 | Field | Meaning |
 |---|---|
-| `projection` | `code_mode_visible` or `raw` — which contract the diff measured |
+| `projection` | `code_mode_visible` or `raw`: which contract the diff measured |
 | `tools_added` / `tools_removed` | changed tool names, capped at 20 per list |
 | `delta_truncated_count` | names dropped by the cap |
 | `raw_tools_changed` | whether the raw upstream tool set moved |
-| `suppressed_raw_churn` | raw set moved but the visible contract did not — a notification correctly withheld |
+| `suppressed_raw_churn` | raw set moved but the visible contract did not: a notification correctly withheld |
 | `suppressed_raw_churn_total` | process-lifetime count of the above |
 
 `suppressed_raw_churn` exists because a working filter is otherwise invisible: a
@@ -547,7 +547,7 @@ upstreams are flapping and clients are being shielded from it.
 
 **Diagnosing reported flapping:**
 
-1. Filter for `action = "catalog.notify"` and group by `source` — that names the
+1. Filter for `action = "catalog.notify"` and group by `source`: that names the
    emitting site. `peers_notified` vs `peers_skipped` shows how many connected
    MCP peers actually received the notification.
 2. Check `during_tool_call` on those events. `true` means bindings were
@@ -606,7 +606,7 @@ signals for diagnosing a host that retained old widget metadata.
 
 ## Operator notifications
 
-`crates/labby/src/notifications.rs` serves the read-only operator inbox.
+`crates/labby/src/notifications.rs` serves the read-only admin inbox.
 `GET /v1/notifications` returns `{ "notifications": [...] }` and requires
 `lab:admin`. Records come from `notifications.json` under the selected
 installation root; nothing writes to it. Failure to read it logs a warning, and
@@ -670,10 +670,10 @@ Rules:
 
 The practical result must be:
 
-- outbound request logs can be tied back to the invoking surface
+- outbound request logs can be tied back to the calling surface
 - HTTP-originated requests can be tied back to a `request_id`
 - multi-instance requests can be tied back to an `instance`
-- outbound RMCP proxy activity can be tied back to the invoking surface and
+- outbound RMCP proxy activity can be tied back to the calling surface and
   request when one exists
 
 ## Error Classification
@@ -729,7 +729,7 @@ Additional rules:
 - do not persist bearer tokens, cookies, authorization headers, or raw secret material in the local log store
 - do not fan out unredacted structured fields to live SSE subscribers
 - upstream-controlled field values (tool names, prompt names, resource URIs from external MCP servers)
-  must be sanitized before rendering in human log output — strip Unicode control characters except
+  must be sanitized before rendering in human log output: strip Unicode control characters except
   tab and newline to prevent ANSI escape injection. `sanitize_field_value()` in
   `log_fmt/formatter.rs` is the canonical implementation; apply it before any terminal styling.
 - `resource_uri` field values must have query strings and fragments stripped before logging
@@ -740,7 +740,7 @@ Additional rules:
   `crates/labby-runtime/src/redact.rs`). Pattern redaction is best effort: an
   upstream must still not print its credentials.
 - daily log files are created owner-only (`0600`). An existing file keeps the
-  mode its operator gave it.
+  mode its admin gave it.
 - upstream URL values must have userinfo (username:password) stripped before logging
   (`upstream_target_redacted()` in the same gateway helper module).
 
@@ -817,7 +817,7 @@ Minimum verification:
 1. one successful action shows a dispatch event and downstream request events
 2. one failing action shows a dispatch failure with a stable `kind`
 3. the failing path preserves enough transport or response detail to diagnose the class of failure
-4. logs do not expose secrets
+4. logs do not reveal secrets
 
 Verification may use:
 
@@ -833,7 +833,7 @@ When bringing a new service online, observability is required before the service
 
 That means the service must have:
 
-- dispatch logging at every public surface it exposes
+- dispatch logging at every public surface it offers
 - shared `HttpClient` request logging for its outbound calls
 - correct error kind mapping
 - redaction compliance
@@ -883,12 +883,12 @@ this surface:
 - **URIs are redacted before they reach a log line.** A skill URI is
   path-shaped, exactly like a resource URI, and goes through
   `redact_resource_uri_for_logging` at every site. Skill *content* is never
-  logged at any level — only bounded identifiers (URI, name, digest, counts).
+  logged at any level: only bounded identifiers (URI, name, digest, counts).
 - **Ingest exclusions are `WARN` with a stable reason code**
   (`invalid_frontmatter`, `manifest_uri_out_of_namespace`, `missing_manifest`,
   …) plus the upstream and the redacted skill URI. One malformed skill never
   fails an upstream, so the log line is the only place the *cause* is visible;
-  the count reaches operators through `gateway.skills.list` and agents through
+  the count reaches admins through `gateway.skills.list` and agents through
   the listing's `_meta.excludedSkills`.
 
 | Event | Level | Notes |
@@ -945,7 +945,7 @@ that grouping. `include_client_edges: true` likewise adds `client_edges`: calls,
 failures and mean latency grouped by redacted inbound actor, client
 name/version, OAuth client, network origin, Agent and upstream, busiest first
 and capped at 500 rows (`client_edges_truncated` reports the cut). The web
-console's fleet map joins these rows to `gateway.clients.list` by the same
+console's map of machines joins these rows to `gateway.clients.list` by the same
 redacted actor tag. The chart uses those transactional totals, never an older main
 counter sample, and reports unsupported older gateways rather than combining
 inconsistent snapshots. Its authority-scoped sampler coalesces in-flight work
@@ -963,7 +963,7 @@ degradation warning. Unavailable token telemetry displays an unavailable value,
 not a fabricated zero.
 
 `gateway.clients.list` is a bounded recent-observation registry, not a count of
-active sessions. Legacy initialization and subsequent MCP requests refresh
+active sessions. Legacy initialization and later MCP requests refresh
 observations; `last_seen_at` and `observation_count` are additive fields.
 Repeated observations use private actor/connection identity for deduplication,
 never a short redacted display tag. At most 500 entries are retained. The UI

@@ -1,19 +1,21 @@
 ---
-title: "Interceptors"
+title: "Check calls on the way (interceptors)"
 created: "2027-01-01"
-updated: "2027-01-01"
+updated: "2027-01-02"
 ---
 
-# Interceptors
+# Check calls on the way (interceptors)
 
-Interceptors check, change or record calls that pass through Labby. They follow
-the draft
+An interceptor looks at a call before it goes out, or at the answer before it comes back. It can
+check it, change it or record it. For example, one can take email addresses out of what your agents
+send, or stop a call that you don't allow.
+
+**This is experimental and off by default.** It follows the draft
 [SEP-2624](https://github.com/modelcontextprotocol/experimental-ext-interceptors)
-at commit `5ce90487d0b4`. The draft can still change, so this is experimental
-and off by default.
+at commit `5ce90487d0b4`, which can still change.
 
-Labby runs interceptors that a connected server hosts. It hosts none itself and
-announces nothing to apps. There is no Rust SDK for the draft yet; servers can be
+The interceptor itself lives on one of your MCP servers. Labby calls it there, has none of its own, and
+tells apps nothing about them. There is no Rust SDK for the draft yet; servers can be
 written with its TypeScript, Python, C# or Go SDK.
 
 ## Turn it on
@@ -35,13 +37,12 @@ name = "pii-redactor"          # its name on that server
 # config = { patterns = ["email"] }    # sent with every call; no secrets
 ```
 
-Only listed interceptors run. Connecting a server that offers some does not let
-it see anything. A value set here wins over what the interceptor declares;
-`hooks` can only narrow it. Saving the file applies the change.
+**Only the interceptors you list here run.** A server that offers others sees nothing. What you set here counts
+before what the interceptor says about itself, except that `hooks` can only make it smaller. Saving the file applies the change.
 
 `labby` in `only_servers` stands for Labby's own tools, prompts and resources.
 
-## What is covered
+## Which calls it sees
 
 | | Direct calls | Code Mode |
 | --- | --- | --- |
@@ -58,7 +59,7 @@ counts as a read of each file it shows an excerpt of: for the Stash the intercep
 sees the excerpt, for a connected server the whole file. A file that it refuses is
 not in the result. A skill in a prompt counts as a read of its file, too.
 
-Not covered:
+It doesn't see:
 
 - lists (`tools/list` and the like), subscriptions, and `sampling`,
   `elicitation`, `roots` and `llm/completion` events. An interceptor that asks
@@ -106,7 +107,7 @@ intercepted call is in `_meta["ai.dinglebear.labby/interceptedServer"]`. Request
 A change must leave the tool name, prompt name or URI alone, and the result
 valid. Data labels that a server put on its result stay.
 
-## When one says no or breaks
+## When one refuses a call, or breaks
 
 A refusal reaches the app as JSON-RPC error `-32602` with the reasons in
 `validationErrors` and kind `interceptor_refused`. Only severity `error`
@@ -135,7 +136,7 @@ task is still covered. After a restart nothing can check the kept answers of
 single calls, so while interceptors are on, the report of a run that was cut off says
 how its calls ended and leaves their answers out.
 
-## What is kept
+## Recorders and your secrets
 
 Recorders receive full arguments and results, which can hold secrets. Choose
 what they cover with `only_servers` and `hooks`, and see to it that their server
@@ -155,5 +156,5 @@ Labby itself stores none of it: it logs which
 interceptor ran and what it decided, and keeps counters until it restarts.
 
 `gateway.interceptors.status` shows each listed interceptor, whether it
-works, its resolved policy and its counters. It also names events it asked for that
+works, the settings that count for it, and its counters. It also names events it asked for that
 Labby does not cover, and names in `only_servers` that fit no server.

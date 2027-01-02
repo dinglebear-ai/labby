@@ -1,12 +1,14 @@
 ---
 title: "Unraid Core integration contract"
 created: "2026-09-04"
-updated: "2026-09-04"
+updated: "2027-01-02"
 status: implemented-unbundled
 version: 1
 ---
 
 # Unraid Core integration contract, version 1
+
+This page describes how Unraid itself (Core) would work with a Labby that is installed beside it.
 
 This contract defines Core's integration with an independently installed,
 already-running Labby. It does not alter the existing standalone Labby Unraid

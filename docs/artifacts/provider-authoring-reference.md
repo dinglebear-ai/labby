@@ -1,10 +1,12 @@
 ---
 title: Claude and Codex Artifact Authoring Reference
 created: "2026-09-16"
-updated: 2026-12-23
+updated: 2027-01-02
 ---
 
 # Claude and Codex Artifact Authoring Reference
+
+This page shows which files and fields Claude Code and Codex expect for skills, agents, commands and the like.
 
 This is the target provider-format mapping for Labby's Creator UI. It intentionally separates **portable Artifact metadata** from **provider-specific authoring formats**. Labby must not invent a universal frontmatter schema where Claude Code or Codex uses a different file type or sidecar.
 
@@ -40,7 +42,7 @@ Official sources checked on 2026-09-16:
 ## Creator contract
 
 1. Catalog tags are catalog metadata. They are not automatically emitted into Claude or Codex files.
-2. Creator exposes only fields documented by the selected provider/artifact format.
+2. Creator offers only fields documented by the selected provider/artifact format.
 3. Fields that are not frontmatter must stay in their native file. Examples: Codex subagents are TOML; Codex Skill presentation metadata belongs in `agents/openai.yaml`; plugin metadata belongs in `plugin.json`.
 4. Portable Agent Skills fields remain available when they are part of the Agent Skills specification. Claude-only extensions are labeled **Claude** and Codex-only fields are labeled **Codex**.
 5. A generated artifact must remain valid if Labby-specific catalog metadata is removed.

@@ -1,10 +1,12 @@
 ---
 title: Snippet development and testing
 created: 2026-09-27
-updated: 2026-10-02
+updated: 2027-01-02
 ---
 
 # Snippet development and testing
+
+This page shows how to check a snippet before you use it: first its syntax, then with made-up answers, and last against your real servers.
 
 Saved snippets have three separate checks: source validation, deterministic
 fixture execution, and explicitly requested live execution. CLI, MCP and HTTP
@@ -47,17 +49,17 @@ shared `snippets.test` action accepts `name` or `all`, `params`, `live`, and an
 inline `fixture` object. File paths are resolved only by the local CLI; remote
 callers send fixture contents rather than arbitrary local paths.
 
-Live tests execute the snippet's real operations, which may include writes for
+Live tests run the snippet's real operations, which may include writes for
 other snippets. They preserve the caller and declared tool scope. Review a
 snippet before opting into live execution. The Unraid triage example is read-only.
 
 ## Generating schema-backed fixtures
 
-`snippet fixture` creates a deterministic, editable draft without executing the
-snippet or invoking its tools. By default it reads caller-visible tool schemas
+`snippet fixture` creates a deterministic, editable draft without running the
+snippet or calling its tools. By default it reads caller-visible tool schemas
 over the selected gateway's authenticated MCP connection for the snippet's exact tool declarations. With a configured Labby server the snippet comes from that server's store, and the server generates the fixture; otherwise the snippet body and fixture generation remain local. Supply
 `--schemas` to use saved contracts entirely offline. Legacy snippets without
-tool declarations require `--tool upstream::tool` (repeat as needed) or an explicit saved schema map; dynamic JavaScript calls are not inferred. MCP operator schema resources require unscoped admin access. Remote discovery failures never fall back to local schemas.
+tool declarations require `--tool upstream::tool` (repeat as needed) or an explicit saved schema map; dynamic JavaScript calls are not inferred. MCP admin schema resources require unscoped admin access. Remote discovery failures never fall back to local schemas.
 
 ~~~sh
 # Discover schemas on the selected gateway and save a new fixture.
@@ -115,11 +117,11 @@ satisfy, including `allOf` generation and some patterns/unions, require explicit
 response overrides. Unsupported validation keywords such as `format` and
 `multipleOf`, remote references and excessive depth/work fail explicitly.
 
-Generated contracts include a SHA-256 `fingerprint` over canonical input and output schemas. Offline tests reject a fingerprint that no longer matches its saved contract. `--check` compares saved and current contracts, lists changed or missing tool IDs in `changed_tools`, exits nonzero on drift, and leaves the saved fixture unchanged. A check never executes upstream tools and requires no execution inputs, including required snippet parameters. Saved fixtures are validated before discovery; current contracts must also pass structural validation. Older fixtures without fingerprints can still be checked using their saved schemas.
+Generated contracts include a SHA-256 `fingerprint` over canonical input and output schemas. Offline tests reject a fingerprint that no longer matches its saved contract. `--check` compares saved and current contracts, lists changed or missing tool IDs in `changed_tools`, exits nonzero on drift, and leaves the saved fixture unchanged. A check never runs upstream tools and requires no execution inputs, including required snippet parameters. Saved fixtures are validated before discovery; current contracts must also pass structural validation. Older fixtures without fingerprints can still be checked using their saved schemas.
 
 When Code Mode truncates a schema response, discovery reads the same authenticated gateway metadata resource directly. Permission failures remain errors, and selected contracts retain the 128 KiB limit.
 
-Older gateways may omit output schemas from their schema resources even when native MCP tools expose them. The CLI can recover a native output contract when the namespaced identity matches exactly, or when a read-only bare name resolves uniquely to the requested tool and its input contract matches. Ambiguous names and Labby service identities are never used as upstream aliases. Otherwise an explicit synthetic result is required. On older gateways, ordinary tools hidden by the Code Mode projection have no native JSON output contract to recover; supply `--results` or a saved `--schemas` map for those tools. Visible MCP App tools can still provide native output contracts. JSON schemas are never inferred from TypeScript descriptions.
+Older gateways may omit output schemas from their schema resources even when native MCP tools offer them. The CLI can recover a native output contract when the namespaced identity matches exactly, or when a read-only bare name resolves uniquely to the requested tool and its input contract matches. Ambiguous names and Labby service identities are never used as upstream aliases. Otherwise an explicit synthetic result is required. On older gateways, ordinary tools hidden by the Code Mode projection have no native JSON output contract to recover; supply `--results` or a saved `--schemas` map for those tools. Visible MCP App tools can still provide native output contracts. JSON schemas are never inferred from TypeScript descriptions.
 
 The draft contains one response rule per selected tool and no invented assertions.
 Edit matching, repeated calls, conditional paths, pagination and expected output
@@ -208,7 +210,7 @@ override matching keys before production input validation and default merging.
 This lets required-input examples remain runnable with an adjacent fixture.
 
 `snippets` uses rules with `name`, optional `match`, `result` or `error`, and
-`times` for synthetic child invocations. `artifacts` uses rules with exact
+`times` for synthetic child calls. `artifacts` uses rules with exact
 relative `path`, optional `content_type`, required literal content fragments in
 `contains`, and `times`. For example:
 
@@ -220,7 +222,7 @@ relative `path`, optional `content_type`, required literal content fragments in
 }
 ~~~
 
-All three rule families share consumption checks and the invocation budget.
+All three rule families share consumption checks and the call budget.
 Nested calls appear in traces as `snippet::<name>` and artifact writes as
 `artifact::write`. Unexpected writes or content mismatches fail even when the
 workflow catches the error. Artifact content is bounded to 512 KiB; a fixture
@@ -242,7 +244,7 @@ Fixture JSON is bounded to 512 KiB. Rules and total expected calls are bounded t
 wall-clock budget is 1 to 30,000 milliseconds, call budget 0 to 512, and output
 budget 1 to 16,000 UTF-8 bytes. The snippet plus serialized input must fit the
 configured production
-source limit (at most 1 MiB). The harness then embeds that admitted invocation
+source limit (at most 1 MiB). The harness then embeds that admitted call
 and bounded fixture data in a separate wrapper with a 10 MiB source ceiling;
 that larger allowance is private to fixture execution.
 
@@ -257,7 +259,7 @@ writes, resources, and nested snippet execution cannot reach live state.
 
 The harness supports `callTool`, native `codemode.batch`, synthetic nested
 `codemode.run` results, and checked synthetic `writeArtifact` writes. Nested
-fixtures supply responses rather than executing the child snippet; test child
+fixtures supply responses rather than running the child snippet; test child
 workflows separately. Artifact content stays in memory and the returned receipt
 contains `mode: "mock"`; no artifact file is created. Synthetic discovery,
 generated helper methods, resources, automatic recording, and live schema
@@ -374,7 +376,7 @@ These artifact checks validate the synthetic harness; real artifact storage and
 filesystem containment are tested by the artifact runtime and service suites.
 
 `cargo test -p labby-codemode --lib runner_drive::cancellation_tests` exercises
-the actual runner protocol and broker: aborting an execution after its host call
+the actual runner protocol and broker: aborting a run after its host call
 starts must drop the pending host future and reap its owned subprocess. This
 establishes local cancellation cleanup, not a remote upstream cancellation
 acknowledgement. Fixture response rules alone cannot establish cancellation or

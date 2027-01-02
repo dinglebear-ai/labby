@@ -1,10 +1,12 @@
 ---
 title: "Contract: Linked Labbys"
 created: "2026-12-29"
-updated: "2026-12-29"
+updated: "2027-01-02"
 ---
 
 # Contract: Linked Labbys
+
+You can connect one Labby to another and use the tools behind it as if they were your own. This page fixes how the 2 Labbys talk to each other.
 
 Status: implemented
 Surfaces: MCP
@@ -66,7 +68,7 @@ The list is what `codemode.search` would show the same caller on the same route,
 read only for a caller that has only `lab:read`. Left out are Labby's own
 services, the entry tools of further Labbys, and the snippets that ship with
 Labby. It is empty when Code Mode is off, since `tools/list` then has every tool,
-and on a route that does not expose tools. A Labby that links to one of those lists
+and on a route that does not offer tools. A Labby that links to one of those lists
 its tools to others as those of an ordinary upstream.
 
 A list of more than 5,000 entries, or more bytes than one response may have, is not

@@ -1,5 +1,7 @@
 # Code Mode Retained Results
 
+This is a proposal. It would let a Code Mode script keep a large result and read it in parts later.
+
 **Status:** Proposal; the retained-result fetch/slice API is absent from the
 audited implementation at `9ab31dea8`.
 **Tracking issue:** [#274](https://github.com/dinglebear-ai/labby/issues/274),
@@ -30,7 +32,7 @@ Any implementation must preserve the acceptance criteria in issue #274:
 
 ## Implementation boundary
 
-The audited implementation has Code Mode result shaping/truncation, artifact retention, source retention, and step journaling, but it does **not** expose the proposed retained-result handle API such as codemode.fetch(handle) or codemode.slice(handle, ...). Those adjacent retention mechanisms are separate features and must not be treated as implementation of #274.
+The audited implementation has Code Mode result shaping/truncation, artifact retention, source retention, and step journaling, but it does **not** offer the proposed retained-result handle API such as codemode.fetch(handle) or codemode.slice(handle, ...). Those adjacent retention mechanisms are separate features and must not be treated as implementation of #274.
 
 The owning sources are `crates/labby-codemode/src/preamble.rs` (sandbox APIs),
 `truncate.rs` (preview/recovery markers), `artifacts.rs` (explicit artifact

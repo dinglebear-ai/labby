@@ -1,10 +1,12 @@
 ---
 title: ArtifactInterchange v1 Contract
 created: 2026-08-19
-updated: 2026-08-19
+updated: 2027-01-02
 ---
 
 # ArtifactInterchange v1 Contract
+
+This page fixes the exact format in which Labby and Depot exchange artifacts, so that both read the same thing. An artifact is a package of files, such as a skill.
 
 Status: frozen cross-repo contract for W19
 Canonical owner: Depot G0 at commit `25de725`

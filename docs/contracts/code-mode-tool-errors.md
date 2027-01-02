@@ -1,10 +1,12 @@
 ---
 title: Code Mode tool error contract
 created: 2026-08-04
-updated: 2026-08-04
+updated: 2027-01-02
 ---
 
 # Code Mode Tool Error Contract
+
+This page says what a Code Mode script gets when a tool it calls fails.
 
 Status: implemented
 Contract version: 1
@@ -24,7 +26,7 @@ This contract does not change MCP semantics. A completed `isError: true` result 
 3. Labby MUST distinguish `tool_execution` from `upstream_transport`.
 4. Completed MCP tool errors MUST NOT open or increment the upstream circuit breaker.
 5. The JavaScript `Error.message` MUST be valid JSON conforming to the versioned schema.
-6. Caught and uncaught Code Mode failures MUST expose the same contract object.
+6. Caught and uncaught Code Mode failures MUST show the same contract object.
 7. Labby MUST preserve sanitized evidence from every MCP content block, not only `content[0]`.
 8. Labby SHOULD preserve sanitized `structuredContent` and a parsed structured error object when available.
 9. Binary payloads MUST be omitted and replaced with safe descriptors.

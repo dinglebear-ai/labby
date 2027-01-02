@@ -1,12 +1,14 @@
 ---
 title: "Verification and Compliance"
 created: "2026-09-13"
-updated: "2026-09-13"
+updated: "2027-01-02"
 ---
 
 # Verification and Compliance
 
-This is the canonical contributor and operator guide to Labby's verification
+Besides ordinary tests, Labby has tools that compare its behavior with a model and with the MCP specification. This page explains them and how to run them.
+
+This is the canonical contributor and admin guide to Labby's verification
 toolkit and specification-compliance system. It explains what each artifact
 proves, how evidence receives credit, how to run and interpret the gates, and
 how to extend the system without overstating coverage.
@@ -124,7 +126,7 @@ the disposition stale instead of silently transferring the old decision.
 Evidence cells use exact values rather than a strength hierarchy. A
 `product_wire` server/HTTP oracle does not satisfy client/stdio, proxy/HTTP,
 component, model, browser, pinned-provider, or actual-host evidence. One oracle
-may map to multiple requirements only when the same execution genuinely tests
+may map to multiple requirements only when the same run genuinely tests
 each obligation. One requirement may need multiple oracles to fill all cells.
 
 This prevents common false claims: mocked OAuth is not Google or Authelia host
@@ -149,7 +151,7 @@ negative cases, and cleanup. The associated oracle should:
 Oracle registration records the expected outcome in prose so reviewers can
 detect a test whose name exists but whose assertions no longer prove the
 requirement. Python selectors must resolve to one successful, non-skipped test.
-Cargo selectors that execute zero tests fail. Expected failures, unexpected
+Cargo selectors that run zero tests fail. Expected failures, unexpected
 successes, timeouts, and skipped tests never count as passes.
 
 The runner starts each oracle in its own POSIX process group. On timeout it
@@ -159,7 +161,7 @@ is a safety net, not a replacement for fixture-owned shutdown and assertions.
 ## Evidence lifecycle
 
 `run` deletes the declared old receipt and report before validation or
-execution. This ensures a failed attempt cannot leave earlier green artifacts
+execution. This makes sure that a failed attempt cannot leave earlier green artifacts
 available for upload. It writes JSON atomically and does not copy test output
 into retained evidence, reducing the risk of persisting secrets from failures.
 
@@ -211,7 +213,7 @@ just mcp-spec-compliance /path/to/modelcontextprotocol
 The Python coordinator provides `check`, `run`, and `report`; `run --gate
 oracles` requires the complete registered set, while `run` defaults to the
 strict full gate. `report` normally exits 1 while compliance is incomplete;
-invalid source, catalogs, binding, or receipts exit 2. It does not execute
+invalid source, catalogs, binding, or receipts exit 2. It does not run
 oracles. There are no `mcp-spec-source`, `mcp-spec-inventory`, `mcp-spec-verify`,
 `mcp-spec-gate`, `mcp-spec-report`, or `mcp-spec-summary` Just recipes. Intentional
 inventory regeneration uses the extractor scripts, not ordinary checks.
@@ -222,7 +224,7 @@ The supported workflow has three stages:
    validate all
    catalogs, and run coordinator tests. This prints `Valid intent`; it is not a
    compliance result.
-2. **Run registered oracles.** Execute every registered oracle and write bound
+2. **Run registered oracles.** Run every registered oracle and write bound
    evidence. The oracle gate succeeds when every mapped oracle passes, while
    uncovered requirements remain visible as gaps.
 3. **Run the strict compliance gate.** Require every denominator row to be
@@ -251,7 +253,7 @@ The report's `compliant` field is true only when every requirement outcome is
 | `applicability_unresolved` | Disposition is absent, unreviewed, or conditional. | Review source and product behavior; add a disposition. |
 | `missing_oracle` | Applicable requirement has no mapped executable oracle. | Add or identify the correct boundary test, then register it. |
 | `insufficient_evidence_scope` | Oracles exist but do not fill every exact evidence cell. | Add the missing role/transport/level lane. |
-| `not_run` | Suitable mappings exist, but the current valid receipt lacks passing results for all of them. | Execute the complete registered suite. |
+| `not_run` | Suitable mappings exist, but the current valid receipt lacks passing results for all of them. | Run the complete registered suite. |
 | `failed` | At least one linked oracle failed or timed out. | Triage the product, fixture, or contract; never rewrite the disposition to hide it. |
 
 The coordinator's printed summary field `registered_oracles_passed: true`
@@ -273,14 +275,14 @@ The reusable verification workspace supplies complementary model evidence:
 | T3 | nightly or weekly | Pinned Alloy and TLC/Apalache, deeper Stateright, fuzz-to-scenario | Formal-tool/model evidence at declared versions and bounds. |
 
 The top-level verification recipes check, test, lint, audit, generate schemas,
-and invoke the available tiers. CI stores source revision, dirty state, binary
+and call the available tiers. CI stores source revision, dirty state, binary
 hash, exact backend releases, bounds/deadlines, results, and rendered reports.
 Missing evidence remains explicit. A backend registered in a catalog but not
-executed does not receive credit.
+run does not receive credit.
 
 The local recipe and workflow mapping is:
 
-| Recipe | Executes | Claim and prerequisites |
+| Recipe | Runs | Claim and prerequisites |
 | --- | --- | --- |
 | `just verify-t0` | `labby-verify t0 tools/verification/formal` | Model catalog and deterministic replay only. |
 | `just verify-t1` | `labby-verify t1 tools/verification/formal` | Bounded Stateright exploration only. |
@@ -400,21 +402,21 @@ semantics:
 
 | Command | Identifier namespace | Meaning |
 | --- | --- | --- |
-| `python3 scripts/ci/mcp_auth_normative_conformance.py --list` | `MCP-2026-AUTH-INDEX-*` and section-specific `MCP-2026-AUTH-*` matrix row IDs | List all 132 normative denominator rows; does not execute tests. |
-| `python3 scripts/ci/mcp_auth_normative_conformance.py --validate-only` | entire MCP authorization matrix | Validate provenance, actors, dispositions, aggregate links, coverage projection, evidence paths, and exact test resolution; does not execute tests. |
-| `python3 scripts/ci/mcp_auth_normative_conformance.py --resolve MCP-2026-AUTH-INDEX-001` | one exact matrix row ID | Print the deduplicated exact tests behind a direct or aggregate row; does not execute them. |
-| `python3 scripts/ci/mcp_auth_normative_conformance.py` | complete MCP authorization matrix | Validate and execute every mapped repository and pinned-rmcp test. |
-| `python3 scripts/ci/mcp_auth_normative_conformance.py MCP-2026-AUTH-INDEX-001` | one exact matrix row ID | Validate the complete matrix, resolve the selected row, and execute its exact tests. |
+| `python3 scripts/ci/mcp_auth_normative_conformance.py --list` | `MCP-2026-AUTH-INDEX-*` and section-specific `MCP-2026-AUTH-*` matrix row IDs | List all 132 normative denominator rows; does not run tests. |
+| `python3 scripts/ci/mcp_auth_normative_conformance.py --validate-only` | entire MCP authorization matrix | Validate provenance, actors, dispositions, aggregate links, coverage projection, evidence paths, and exact test resolution; does not run tests. |
+| `python3 scripts/ci/mcp_auth_normative_conformance.py --resolve MCP-2026-AUTH-INDEX-001` | one exact matrix row ID | Print the deduplicated exact tests behind a direct or aggregate row; does not run them. |
+| `python3 scripts/ci/mcp_auth_normative_conformance.py` | complete MCP authorization matrix | Validate and run every mapped repository and pinned-rmcp test. |
+| `python3 scripts/ci/mcp_auth_normative_conformance.py MCP-2026-AUTH-INDEX-001` | one exact matrix row ID | Validate the complete matrix, resolve the selected row, and run its exact tests. |
 | `bash scripts/ci/openai-auth-conformance.sh --list` | `OAI-AUTH-001` through `OAI-AUTH-011` | List executable OpenAI authorization verification groups; these are not the `OAI-CLAUSE-*` source rows. |
-| `bash scripts/ci/openai-auth-conformance.sh` | all `OAI-AUTH-*` groups | Execute the optimized exact-test aggregate plus the backup/restore drill. |
-| `bash scripts/ci/openai-auth-conformance.sh OAI-AUTH-NNN` | one exact verification group | Execute that group's exact tests; unknown IDs fail. |
+| `bash scripts/ci/openai-auth-conformance.sh` | all `OAI-AUTH-*` groups | Run the optimized exact-test aggregate plus the backup/restore drill. |
+| `bash scripts/ci/openai-auth-conformance.sh OAI-AUTH-NNN` | one exact verification group | Run that group's exact tests; unknown IDs fail. |
 
 The 36 `OAI-CLAUSE-*` entries in
 `tools/verification/conformance/openai-auth-normative.json` record reviewed source clauses and applicability. Applicable clauses map to
 the 11 executable `OAI-AUTH-*` groups, so a clause ID is not accepted by the
 OpenAI execution script. These auth runners have no Just wrappers. The OpenAI shell runner supports listing and exact or
 complete execution, but has no separate validation-only mode; its matrix
-relationships are checked by repository tests and the execution selectors fail
+relationships are checked by repository tests and the run selectors fail
 closed on zero matches.
 
 An external provider's availability or branding never proves Labby's token
@@ -432,7 +434,7 @@ folding them into the auth clauses. The optional profile-tool integration has ex
 non-applicable dispositions; these do not claim profile-tool conformance. OpenAI host journeys must add a separate
 actual-host evidence lane recording host/version, detected capabilities,
 authorization lifecycle, tool/resource behavior, approval and error behavior,
-MCP Apps render and callback outcomes where applicable, and teardown—without
+MCP Apps render and callback outcomes where applicable, and teardown, without
 retaining tokens or customer data.
 
 Do not use OpenAI success to claim Anthropic compatibility. Give Anthropic and
@@ -448,13 +450,13 @@ Before accepting a new disposition or oracle, confirm:
 - applicability rationale describes Labby, not merely the spec text;
 - every claimed role, transport, and evidence level is explicit;
 - expected behavior includes negative outcomes and side effects where relevant;
-- the selector executes exactly one non-skipped test;
+- the selector runs exactly one non-skipped test;
 - fixture readiness and cleanup are asserted;
 - no secret-bearing output is retained;
 - a fresh bound receipt exists for execution claims;
 - report wording distinguishes registered-oracle success from full compliance;
   and
-- public behavior and operator commands are documented at their canonical
+- public behavior and admin commands are documented at their canonical
   owner.
 
 ## Related documentation

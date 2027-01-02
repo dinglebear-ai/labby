@@ -1,6 +1,8 @@
 # labby-winjob
 
-`labby-winjob` is Labby's sanctioned unsafe Windows FFI boundary. It exposes
+This crate does 2 things on Windows that Rust can't do safely by itself: it makes sure that programs Labby starts also end with it, and it opens files in a way nobody can swap them meanwhile.
+
+`labby-winjob` is Labby's sanctioned unsafe Windows FFI boundary. It offers
 safe process-containment and verified-filesystem APIs while encapsulating raw
 `windows-sys` calls. Product, auth, gateway, and Code Mode consumers retain their
 own policy and lifecycle coordination. The [manifest](Cargo.toml) records the
@@ -57,7 +59,7 @@ name and Win32 error code for host diagnostics.
 
 ## Verified filesystem handles
 
-[`fs`](src/fs.rs) exposes owned `std::fs::File` guards and operations borrowing
+[`fs`](src/fs.rs) offers owned `std::fs::File` guards and operations borrowing
 `&File`. Keep those values alive throughout verification and the action they
 protect. The helpers do not interpret credential contents, bootstrap journals,
 or a product's authority to mutate an existing object.
@@ -69,7 +71,7 @@ or a product's authority to mutate an existing object.
 | `open_directory` | Open a directory without following or permitting replacement of its entry |
 | `identity` | Read the exact handle's volume, full 128-bit file ID, and link count; preserve the full ID for ReFS |
 | `delete_on_close` | Mark the verified regular-file handle for deletion; require delete access and release the handle afterward |
-| `open_sqlite_verification` | Pin the SQLite file and ancestors while permitting SQLite writes; expose the pinned file through `file()` |
+| `open_sqlite_verification` | Pin the SQLite file and ancestors while permitting SQLite writes; give access to the pinned file through `file()` |
 | `publish_file_no_replace` | Move a verified regular temporary to an absolute same-directory destination without replacing an existing winner |
 
 `open_read` protects the final entry; callers separately retain an
@@ -136,5 +138,5 @@ cargo nextest run -p labby --all-features --test windows_job_object_reaping --ru
 ```
 
 Cross-compilation can check target compilation; it cannot prove native cleanup,
-sharing, ACL, or filesystem behavior. Report the native target and executed
+sharing, ACL, or filesystem behavior. Report the native target and run
 tests separately from non-Windows or compile-only results.

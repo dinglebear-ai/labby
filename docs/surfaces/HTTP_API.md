@@ -1,10 +1,12 @@
 ---
 title: "HTTP API Surface"
 created: "2026-08-27"
-updated: "2026-12-25"
+updated: "2027-01-02"
 ---
 
 # HTTP API
+
+Programs and the web console talk to Labby over HTTP. This page explains what the list of addresses alone doesn't tell you.
 
 The generated route inventory is in [`../generated/api-routes.md`](../generated/api-routes.md). This document records hand-authored transport contracts that are not evident from the route list.
 
@@ -88,13 +90,13 @@ a fuzzy match. Other queries retain case-insensitive fuzzy search behavior.
 
 `POST /v1/palette/execute` requires `expectedContractHash`. Labby re-resolves and checks the exact subject-bound peer before validation and dispatch. Contract drift returns HTTP 409 with `contract_changed` and no expected side effects. Successful responses include a redacted receipt containing only request ID, tool ID, authoritative hash, catalog revision, and truncation state.
 
-OAuth callers require `mcp:read` to browse. Execution requires `mcp:write` and an exact `gateway:<upstream>` grant. `gateway:*` is not accepted. `lab:admin` remains an operator shortcut. Non-admin callers cannot execute destructive tools or Labby administrative actions.
+OAuth callers require `mcp:read` to browse. Execution requires `mcp:write` and an exact `gateway:<upstream>` grant. `gateway:*` is not accepted. `lab:admin` remains a shortcut for the person who runs Labby. Non-admin callers cannot run destructive tools or Labby administrative actions.
 
 `labby:` entries for the `gateway`, `snippets` and `artifacts` services run through the same handler as `/v1/<service>`, so the palette applies that service's caller policy, including the `x-labby-team-id` selection for gateway Loadouts and protected routes.
 
 ## Agent notice publication
 
-Gateway builds expose `POST /v1/notifications/agent` for an authenticated operator
+Gateway builds offer `POST /v1/notifications/agent` for an authenticated admin
 or trusted integration with `lab:admin`. The existing V1 middleware enforces
 caller authorization, master-route restriction, and CSRF for
 browser sessions. The JSON body supplies the consumer's opaque `inbox_id`,
@@ -104,9 +106,9 @@ supply producer authority. An inbox address alone grants no publication access.
 The endpoint returns the notice `id` and `duplicate` flag. Publication is
 idempotent for the same producer, inbox, key, and payload until expiry; changing
 the payload with that key produces a conflict. Notices are delivered through
-subsequent eligible Code Mode results and remain retryable until acknowledged or
+later eligible Code Mode results and remain retryable until acknowledged or
 expired. This endpoint does not send a push notification or wake an assistant.
-The existing `GET /v1/notifications` operator feed remains separate.
+The existing `GET /v1/notifications` admin feed remains separate.
 
 See [Agent Notifications](../dev/AGENT_NOTIFICATIONS.md) for quotas, typed failure
 handling, storage recovery, and consumer isolation. The

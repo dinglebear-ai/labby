@@ -1,11 +1,13 @@
 ---
 title: "Access Control Data Model"
 created: "2026-08-22"
-updated: "2026-12-23"
+updated: "2027-01-02"
 status: "mixed-current-and-design"
 ---
 
 # Access Control Data Model
+
+This page lists what Labby stores about people, Teams, Projects and their rights, and how the tables fit together.
 
 > The [Schema v9 (current)](#schema-v9-current) section describes the
 > implemented store. Most other entity sections are the broader design.
@@ -572,7 +574,7 @@ The implemented store-only bootstrap transaction:
 
 The transaction does not create Loadout mappings, Artifact assignments, organization-visible/public grants, or a compatibility projection. Those remain later integration work, and existing private Artifacts must remain private.
 
-Owner bootstrap has two entry points that commit the same reserved rows: the OAuth browser adapter (`POST /v1/access/bootstrap-owner`, `crates/labby-access/src/bootstrap.rs`) and the offline-proof flow (`labby auth bootstrap`, `POST /auth/bootstrap/consume`, `crates/labby-access/src/credential_store.rs` `consume_bootstrap_proof`). Neither is invoked by startup, AppState, setup checks, or doctor. It is one-time, compare-and-set, idempotent across restarts, and stores bootstrap generation one plus a safe identity fingerprint. It accepts only a pristine generation-zero business state. Ambiguous or absent canonical identity requires the explicit browser workflow; changed identity or bootstrap naming is never auto-promoted. Concurrent attempts produce exactly one owner or fail closed.
+Owner bootstrap has two entry points that commit the same reserved rows: the OAuth browser adapter (`POST /v1/access/bootstrap-owner`, `crates/labby-access/src/bootstrap.rs`) and the offline-proof flow (`labby auth bootstrap`, `POST /auth/bootstrap/consume`, `crates/labby-access/src/credential_store.rs` `consume_bootstrap_proof`). Neither is called by startup, AppState, setup checks, or doctor. It is one-time, compare-and-set, idempotent across restarts, and stores bootstrap generation one plus a safe identity fingerprint. It accepts only a pristine generation-zero business state. Ambiguous or absent canonical identity requires the explicit browser workflow; changed identity or bootstrap naming is never auto-promoted. Concurrent attempts produce exactly one owner or fail closed.
 
 Integrity validation protects the reserved bootstrap Organization, Principal, canonical identity link, default Project, owner membership, and audit record. It intentionally does not require global table counts to remain one: later legitimate principals, projects, memberships, Loadout mappings, and audit events may coexist without invalidating bootstrap state. At generation zero, unrelated valid migrated data may be opened, but partial use of reserved bootstrap identifiers fails integrity validation and explicit bootstrap refuses any non-pristine business state.
 
@@ -607,7 +609,7 @@ Milestone 1 resolution has a fixed query-count budget independent of result coun
 
 The first coherent read projections accept a canonical `VerifiedIdentity`. Listing resolves the unique active identity link and Principal, then returns active same-Organization direct Project memberships at one singleton AccessStore revision; the persisted Loadout name is optional in this discovery result. Explicit selection additionally accepts a Project ID and, within one SQLite read transaction, requires the active Project, direct membership and fixed role, and Project Loadout row. The selected result is one immutable Principal/Project/role/Loadout snapshot at that revision.
 
-Identity resolution and explicit selection fail closed for missing, inactive, revoked, disabled, cross-Organization, or ambiguous required rows; no partial selected snapshot is returned. Listing a valid active Principal may return no Projects, and a listed Project may have no persisted Loadout mapping. This projection does not read gateway catalog state and does not prove that the named Loadout currently exists. Gateway fact capture, runtime ownership of the snapshot, capability intersection, and direct-invocation enforcement are separate next steps and are not implemented by the database read itself.
+Identity resolution and explicit selection fail closed for missing, inactive, revoked, disabled, cross-Organization, or ambiguous required rows; no partial selected snapshot is returned. Listing a valid active Principal may return no Projects, and a listed Project may have no persisted Loadout mapping. This projection does not read gateway catalog state and does not prove that the named Loadout currently exists. Gateway fact capture, runtime ownership of the snapshot, capability intersection, and direct-call enforcement are separate next steps and are not implemented by the database read itself.
 
 ### Process runtime lifecycle
 
