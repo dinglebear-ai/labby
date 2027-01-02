@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-pub(crate) fn restrict_secret_file_permissions(path: &Path) -> std::io::Result<()> {
+pub fn restrict_secret_file_permissions(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -16,7 +16,7 @@ pub(crate) fn restrict_secret_file_permissions(path: &Path) -> std::io::Result<(
 
 /// Say so when group or other users can access the secret file at `path`.
 /// `None` for a private or missing file, and on platforms without Unix modes.
-pub(crate) fn shared_secret_file_warning(path: &Path) -> Option<String> {
+pub fn shared_secret_file_warning(path: &Path) -> Option<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

@@ -791,6 +791,25 @@ mod tests {
         }
     }
 
+    /// Settings are checked against the list, and calls go by the registry.
+    #[test]
+    fn labby_core_lists_exactly_the_registered_services() {
+        let registry = super::build_docs_registry();
+        let registered: Vec<_> = registry
+            .services()
+            .iter()
+            .map(|service| {
+                let open = registry.supports_context_free_dispatch(service.name);
+                (service.name, !open)
+            })
+            .collect();
+        let listed: Vec<_> = labby_core::built_in_services::ALL
+            .iter()
+            .map(|service| (service.name, service.caller_bound))
+            .collect();
+        assert_eq!(listed, registered);
+    }
+
     #[test]
     fn bootstrap_services_are_not_built_in_upstream_apis() {
         for service in [

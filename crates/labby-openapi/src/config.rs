@@ -1,7 +1,7 @@
 //! Pure config data types for the Code Mode `openapi` provider.
 //!
 //! These types carry NO env/file-reading logic — the only reads live in
-//! `crates/labby/src/config.rs`. Secret-bearing types hand-write `Debug` so a
+//! `crates/labby-core/src/config.rs`. Secret-bearing types hand-write `Debug` so a
 //! credential value never reaches a log line, an error message, or a panic
 //! payload.
 
