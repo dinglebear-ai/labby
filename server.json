@@ -3,7 +3,7 @@
   "name": "ai.dinglebear/labby",
   "title": "Labby",
   "description": "Discover and run MCP tools, use skills and share files from one gateway with Claude and Codex chats.",
-  "version": "2.11.0",
+  "version": "3.0.0",
   "websiteUrl": "https://github.com/dinglebear-ai/labby",
   "repository": {
     "url": "https://github.com/dinglebear-ai/labby",
@@ -31,7 +31,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@dinglebear/labby",
-      "version": "2.11.0",
+      "version": "3.0.0",
       "runtimeHint": "npx",
       "packageArguments": [
         {
@@ -82,10 +82,10 @@
       "namespace": "ai.dinglebear",
       "dnsDomain": "dinglebear.ai",
       "distribution": {
-        "npm": "@dinglebear/labby@2.11.0"
+        "npm": "@dinglebear/labby@3.0.0"
       },
       "buildInfo": {
-        "version": "2.11.0",
+        "version": "3.0.0",
         "repository": "https://github.com/dinglebear-ai/labby"
       }
     }
