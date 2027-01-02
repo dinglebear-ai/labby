@@ -1,0 +1,53 @@
+[package]
+name = "labby-sign-in"
+description = "Signing in to Labby and to MCP servers from the command line."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["oauth", "mcp", "cli"]
+categories = ["authentication"]
+publish = false
+
+[features]
+# A saved session for the tests of crates that use this one. Off by default;
+# enabled only from their dev-dependencies.
+testkit = ["dep:oauth2"]
+
+[dependencies]
+labby-auth = { path = "../labby-auth", features = ["http-axum", "upstream-oauth-rmcp"] }
+labby-core = { path = "../labby-core" }
+labby-output = { path = "../labby-output" }
+labby-runtime = { path = "../labby-runtime" }
+anyhow.workspace = true
+axum.workspace = true
+base64.workspace = true
+dashmap = "6"
+getrandom = "0.4"
+oauth2 = { version = "5.0", default-features = false, optional = true }
+reqwest.workspace = true
+rmcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+tempfile.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["process"] }
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+labby-auth = { path = "../labby-auth", features = ["test-helpers"] }
+labby-core = { path = "../labby-core", features = ["testkit"] }
+oauth2 = { version = "5.0", default-features = false }
+rustls.workspace = true
+strip-ansi-escapes = "0.2"
+tokio = { workspace = true, features = ["test-util"] }
+wiremock.workspace = true
+
+[lints]
+workspace = true

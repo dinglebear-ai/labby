@@ -2422,6 +2422,7 @@ dependencies = [
  "labby-output",
  "labby-primitives",
  "labby-runtime",
+ "labby-sign-in",
  "labby-web",
  "labby-winjob",
  "landlock",
@@ -2449,7 +2450,6 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "sha2 0.11.0",
- "strip-ansi-escapes",
  "subtle",
  "tempfile",
  "thiserror 2.0.18",
@@ -2812,6 +2812,35 @@ dependencies = [
  "toml",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "labby-sign-in"
+version = "2.11.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.23.0",
+ "dashmap",
+ "getrandom 0.4.2",
+ "labby-auth",
+ "labby-core",
+ "labby-output",
+ "labby-runtime",
+ "oauth2",
+ "reqwest",
+ "rmcp",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "strip-ansi-escapes",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "url",
+ "wiremock",
 ]
 
 [[package]]

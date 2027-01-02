@@ -999,6 +999,8 @@ jobs:
         run: |
           cargo check -p labby-core --all-targets --locked
           cargo check -p labby-core --features gateway,lab-admin --all-targets --locked
+      - name: labby-sign-in
+        run: cargo check -p labby-sign-in --all-targets --locked
       - name: labby-output
         run: cargo check -p labby-output --all-targets --locked
       - name: labby-runtime
