@@ -152,7 +152,7 @@ pub async fn verified_register(
 
 /// Plan a client's connection over the saved command-line credentials. VERIFY
 /// makes one round trip over the bridge the client will launch
-/// (`crate::mcp::client_bridge::verify`).
+/// (`crate::composition::client_bridge::verify`).
 pub async fn saved_plan<F, V>(
     home: PathBuf,
     root: PathBuf,

@@ -27,7 +27,7 @@ async fn tools(resource: &str, scope: &str) -> Vec<String> {
         protected_mcp_routes: vec![route],
         ..LabConfig::default()
     };
-    let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+    let manager = Arc::new(crate::composition::test_gateway_manager(
         dir.path().join("config.toml"),
         GatewayRuntimeHandle::default(),
     ));
