@@ -667,7 +667,7 @@ admission kind:
 Durable authority is separate: an allowlisted identity is also provisioned
 into the access store on its first session read with the role chosen when it
 was allowed (see [Access
-service](../services/ACCESS.md#onboard-a-teammate-no-access-yet)).
+service](../services/ACCESS.md#let-someone-in)).
 
 An allowlist entry is therefore never an administrative grant. On `/v1`
 routes, a browser session whose durable Principal holds `platform.manage`
@@ -761,8 +761,8 @@ example a personal Google account next to a work account) is a different
 Principal even when a person owns both, and it signs in as `unprovisioned`
 until it is onboarded. Merging Principals is not supported. Identities are linked
 only by the bootstrap owner's
-[owner-link](../services/ACCESS.md#owner-identity-link) and by an
-[identity move](../services/ACCESS.md#identity-move) to another login.
+[owner-link](../services/ACCESS.md#add-another-sign-in-for-the-owner) and by an
+[identity move](../services/ACCESS.md#move-everyone-to-another-login) to another login.
 
 ## Owner bootstrap and project-bound credentials
 
@@ -1438,7 +1438,7 @@ and upstream credentials and for the durable access the entry granted.
 the Initial Team membership, default-Project membership, and platform
 administrator grant that allowlist admission created for every
 provider-verified identity of the email (audited as
-`access.allowlist.revoke`; see [Access](../services/ACCESS.md#onboard-a-teammate-no-access-yet)).
+`access.allowlist.revoke`; see [Access](../services/ACCESS.md#let-someone-in)).
 For the optional MCP Team onboarding policy, its original automatic Member grant
 is revoked too (audited as `access.mcp_team_onboarding.revoke`); other Teams and
 manually changed Team roles remain. Labby then resolves every subject associated with the email and atomically removes
@@ -1491,7 +1491,7 @@ The server `remediation` string is canonical; the web UI shows it and falls
 back to a built-in one only when the field is absent. The exception
 is a `transport` session that is not offered owner setup: it gets the UI's own
 text, because the server's describes a step that person cannot take. Onboarding
-steps are in [Onboard a teammate](../services/ACCESS.md#onboard-a-teammate-no-access-yet).
+steps are in [Onboard a teammate](../services/ACCESS.md#let-someone-in).
 
 Other fields present in all three states: `authenticated`, `login_available`,
 `is_admin`, `is_configured_admin`, `user` (`sub`, `email`), `project_id`,
