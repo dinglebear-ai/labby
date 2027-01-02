@@ -27,12 +27,10 @@ async fn tools(resource: &str, scope: &str) -> Vec<String> {
         protected_mcp_routes: vec![route],
         ..LabConfig::default()
     };
-    let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
-            dir.path().join("config.toml"),
-            GatewayRuntimeHandle::default(),
-        ),
-    );
+    let manager = Arc::new(crate::composition::test_gateway_manager(
+        dir.path().join("config.toml"),
+        GatewayRuntimeHandle::default(),
+    ));
     manager
         .seed_config_unchecked_for_tests(config.to_gateway_config())
         .await;

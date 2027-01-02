@@ -15,7 +15,7 @@ const JSON: Option<&str> = Some("application/json");
 
 fn app(tempdir: &tempfile::TempDir) -> Router {
     let state = AppState::new().with_gateway_manager(Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
+        crate::mcp::codemode_native::test_gateway_manager(
             tempdir.path().join("gateway.toml"),
             crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
         ),

@@ -59,7 +59,7 @@ use crate::mcp::handlers_resources::{
 };
 use crate::mcp::logging::{DispatchLogOutcome, LoggingLevel};
 use crate::mcp::pagination::{PageCollector, error_kind as pagination_error_kind};
-use crate::mcp::permanent_tools::SkillLibraryDescriptorMode;
+use crate::mcp::permanent_tools::{PermanentToolRegistry, SkillLibraryDescriptorMode};
 use crate::mcp::server::LabMcpServer;
 
 /// Remove MCP App bindings whose backing resources are not readable on the
@@ -293,7 +293,7 @@ impl LabMcpServer {
 
         #[cfg(feature = "gateway")]
         if peer_contract.audience.session_messages_visible {
-            descriptors.push(self.registry.permanent_tools().session_messages_tool());
+            descriptors.push(PermanentToolRegistry::new().session_messages_tool());
             advertised_names.insert(super::session_messages::TOOL_NAME.to_owned());
         }
         let visibility = peer_contract.code_mode_visibility().await;
@@ -388,7 +388,7 @@ impl LabMcpServer {
                         suppressed_builtin_tool_count += 1;
                     } else {
                         advertised_names.insert(svc.name.to_string());
-                        descriptors.push(self.registry.permanent_tools().builtin_service_tool(
+                        descriptors.push(PermanentToolRegistry::new().builtin_service_tool(
                             svc,
                             server_logs_app_visible,
                             skill_library_mode,
@@ -398,10 +398,8 @@ impl LabMcpServer {
                 }
                 if tool_projection_mode.includes_atomic() {
                     for action in svc.actions {
-                        let Some(tool) = self
-                            .registry
-                            .permanent_tools()
-                            .atomic_action_tool(svc, action)
+                        let Some(tool) =
+                            PermanentToolRegistry::new().atomic_action_tool(svc, action)
                         else {
                             continue;
                         };
@@ -436,19 +434,15 @@ impl LabMcpServer {
                 );
             if code_mode_read_scope_allowed(auth) && code_mode_read_tool_enabled {
                 descriptors.push(
-                    self.registry
-                        .permanent_tools()
-                        .code_mode_read_descriptor(&code_mode_upstreams),
+                    PermanentToolRegistry::new().code_mode_read_descriptor(&code_mode_upstreams),
                 );
                 advertised_names.insert(CODE_MODE_READ_TOOL_NAME.to_string());
                 gateway_tool_count += 1;
             }
 
             if tool_execute_scope_allowed(auth) {
-                let descriptor = self
-                    .registry
-                    .permanent_tools()
-                    .code_mode_descriptor(&code_mode_upstreams);
+                let descriptor =
+                    PermanentToolRegistry::new().code_mode_descriptor(&code_mode_upstreams);
                 tracing::info!(
                     surface = "mcp",
                     service = labby_codemode::SERVICE,
@@ -477,11 +471,8 @@ impl LabMcpServer {
                         skybridge_uri = %codemode_skybridge_uri,
                         "advertised explicit Code Mode MCP app tool"
                     );
-                    descriptors.push(
-                        self.registry
-                            .permanent_tools()
-                            .code_mode_ui_tool(&code_mode_upstreams),
-                    );
+                    descriptors
+                        .push(PermanentToolRegistry::new().code_mode_ui_tool(&code_mode_upstreams));
                     advertised_names.insert(CODE_MODE_UI_TOOL_NAME.to_string());
                     gateway_tool_count += 1;
                 }
@@ -497,7 +488,7 @@ impl LabMcpServer {
             && !matches!(project_shadow, ProjectDiscoveryShadow::Bound(_))
             && (mcp_app_model_visible || mcp_app_callback_visible)
         {
-            descriptors.push(self.registry.permanent_tools().mcp_app_tool(
+            descriptors.push(PermanentToolRegistry::new().mcp_app_tool(
                 mcp_apps_config.manager && mcp_app_model_visible,
                 mcp_app_model_visible,
             ));
@@ -511,7 +502,7 @@ impl LabMcpServer {
                 || project_shadow.allows_builtin_service("gateway", SystemTime::now())
                     == Some(true))
         {
-            descriptors.push(self.registry.permanent_tools().add_server_tool());
+            descriptors.push(PermanentToolRegistry::new().add_server_tool());
             advertised_names.insert(ADD_SERVER_TOOL_NAME.to_string());
             gateway_tool_count += 1;
         }
@@ -522,7 +513,7 @@ impl LabMcpServer {
                 || project_shadow.allows_builtin_service("gateway", SystemTime::now())
                     == Some(true))
         {
-            descriptors.push(self.registry.permanent_tools().gateway_status_tool());
+            descriptors.push(PermanentToolRegistry::new().gateway_status_tool());
             advertised_names.insert(GATEWAY_STATUS_TOOL_NAME.to_string());
             gateway_tool_count += 1;
         }
@@ -533,14 +524,14 @@ impl LabMcpServer {
             && (!matches!(&project_shadow, ProjectDiscoveryShadow::Bound(_))
                 || project_shadow.allows_builtin_service("setup", SystemTime::now()) == Some(true))
         {
-            descriptors.push(self.registry.permanent_tools().settings_tool());
+            descriptors.push(PermanentToolRegistry::new().settings_tool());
             advertised_names.insert(SETTINGS_TOOL_NAME.to_string());
             gateway_tool_count += 1;
         }
 
         #[cfg(feature = "gateway")]
         if peer_contract.openai_tools_visible() {
-            for tool in self.registry.permanent_tools().openai_tools() {
+            for tool in PermanentToolRegistry::new().openai_tools() {
                 advertised_names.insert(tool.name.to_string());
                 descriptors.push(tool);
                 gateway_tool_count += 1;
@@ -637,7 +628,7 @@ impl LabMcpServer {
                         continue;
                     }
                 }
-                if crate::mcp::permanent_tools::is_reserved_non_upstream_tool_name(tool_name)
+                if crate::tool_names::is_reserved_non_upstream_tool_name(tool_name)
                     || builtin_names.contains(tool_name)
                     || !advertised_names.insert(tool_name.to_string())
                 {
@@ -676,9 +667,7 @@ impl LabMcpServer {
                         );
                         let tool_name = descriptor.name.as_ref();
                         if !upstream_tool_allowed_for_scope(auth, &descriptor)
-                            || crate::mcp::permanent_tools::is_reserved_non_upstream_tool_name(
-                                tool_name,
-                            )
+                            || crate::tool_names::is_reserved_non_upstream_tool_name(tool_name)
                             || builtin_names.contains(tool_name)
                             || !advertised_names.insert(tool_name.to_string())
                         {

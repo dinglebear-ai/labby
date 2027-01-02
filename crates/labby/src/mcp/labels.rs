@@ -140,14 +140,6 @@ pub(crate) fn label_run(result: &mut CallToolResult, labels: Map<String, Value>,
     }
 }
 
-/// The label entries of META, to show beside an answer outside MCP.
-pub(crate) fn label_entries(meta: Option<&MetaObject>) -> Map<String, Value> {
-    [DATA_LABELS_KEY, LABELS_KEY]
-        .into_iter()
-        .filter_map(|key| Some((key.to_owned(), meta?.0.get(key)?.clone())))
-        .collect()
-}
-
 fn meta(meta: &mut Option<MetaObject>) -> &mut Map<String, Value> {
     &mut meta.get_or_insert_with(|| MetaObject(Map::new())).0
 }

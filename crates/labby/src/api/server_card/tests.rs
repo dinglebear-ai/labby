@@ -277,12 +277,10 @@ mod protected_routes {
 
     async fn app_with_routes(routes: Vec<crate::config::ProtectedMcpRouteConfig>) -> Router {
         let tempdir = Box::leak(Box::new(tempfile::tempdir().unwrap()));
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                tempdir.path().join("gateway.toml"),
-                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            tempdir.path().join("gateway.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ));
         let config = crate::config::LabConfig {
             protected_mcp_routes: routes,
             ..crate::config::LabConfig::default()

@@ -219,7 +219,7 @@ async fn supplement_native_outputs(
             // Labby service identities are reserved on the native wire and may
             // shadow upstream names. Do not treat them as upstream aliases.
             if reserved_services.service(name).is_some()
-                || crate::mcp::permanent_tools::is_reserved_non_upstream_tool_name(name)
+                || crate::tool_names::is_reserved_non_upstream_tool_name(name)
                 || tool.annotations.as_ref().and_then(|a| a.read_only_hint) != Some(true)
             {
                 continue;

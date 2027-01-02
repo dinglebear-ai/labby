@@ -48,7 +48,7 @@ use crate::mcp::files_extension::{FilesSettings, state_key};
 use crate::mcp::route_scope::McpRouteScope;
 
 /// The path segment, under each MCP address, that serves relay transfers.
-pub(crate) const RELAY_SEGMENT: &str = crate::api::route_observability::FILES_RELAY_SEGMENT;
+pub(crate) const RELAY_SEGMENT: &str = super::FILES_RELAY_SEGMENT;
 
 /// Longest relay ticket Labby hands out. Keeps the target's URL well under
 /// what proxies accept; a target too large to fit fails the call instead.

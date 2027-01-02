@@ -47,7 +47,7 @@ pub(crate) fn network_origin_from_extensions(
     else {
         return Some("local".to_owned());
     };
-    let ip = crate::api::client_ip::forwarded_client_ip(
+    let ip = crate::net::client_ip::forwarded_client_ip(
         &parts.headers,
         trust_forwarded_headers,
         Some(peer),

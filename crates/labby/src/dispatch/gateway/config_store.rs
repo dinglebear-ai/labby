@@ -376,6 +376,8 @@ pub(crate) fn test_labby_runner_spawn() -> labby_gateway::gateway::code_mode::Ru
     }
 }
 
+/// A manager without the Code Mode `labby` namespace, which the MCP surface
+/// adds (`crate::mcp::codemode_native::test_gateway_manager`).
 #[cfg(test)]
 pub(crate) fn test_gateway_manager(
     path: PathBuf,
@@ -387,11 +389,7 @@ pub(crate) fn test_gateway_manager(
         config,
         path.clone(),
     )));
-    // Mirror production wiring so the Code Mode `labby` namespace is served.
     labby_gateway::gateway::manager::GatewayManager::with_store(path, runtime, store)
-        .with_code_mode_native_provider(Arc::new(
-            crate::mcp::codemode_native::CanonicalNativeProvider,
-        ))
 }
 
 /// Host-owned `config.toml` render path: edit only the gateway settings that

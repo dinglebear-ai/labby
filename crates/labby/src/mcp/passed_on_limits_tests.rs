@@ -211,12 +211,10 @@ async fn fixture() -> Fixture {
     pool.seed_lazy_upstreams(&upstreams).await;
     let runtime = crate::dispatch::gateway::manager::GatewayRuntimeHandle::default();
     runtime.swap(Some(pool)).await;
-    let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
-            std::path::PathBuf::from("config.toml"),
-            runtime,
-        ),
-    );
+    let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+        std::path::PathBuf::from("config.toml"),
+        runtime,
+    ));
     let mut config = crate::config::LabConfig::default();
     config.gateway.mcp_list_warm_timeout_ms = Some(5000);
     config.upstream = upstreams;

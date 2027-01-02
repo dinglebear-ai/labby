@@ -1005,10 +1005,8 @@ mod tests {
     use crate::{
         api::oauth::AuthContext,
         api::state::AppState,
-        dispatch::gateway::{
-            SHARED_GATEWAY_OAUTH_SUBJECT, config_store::test_gateway_manager,
-            manager::GatewayRuntimeHandle,
-        },
+        dispatch::gateway::{SHARED_GATEWAY_OAUTH_SUBJECT, manager::GatewayRuntimeHandle},
+        mcp::codemode_native::test_gateway_manager,
         oauth::upstream::encryption::load_key,
         test_support::{SharedBuf, captured_logs},
     };
