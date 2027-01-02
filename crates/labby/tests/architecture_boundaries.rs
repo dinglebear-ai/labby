@@ -156,6 +156,18 @@ fn extracted_crates_do_not_depend_on_product_surfaces() {
                 "labby-codemode",
             ],
         ),
+        // Everything that serves or calls Labby builds on it.
+        (
+            "labby-core",
+            &[
+                "axum",
+                "rmcp",
+                "utoipa",
+                "labby",
+                "labby-codemode",
+                "labby-web",
+            ],
+        ),
         (
             "labby-output",
             &[
@@ -198,38 +210,58 @@ fn extracted_crates_do_not_depend_on_product_surfaces() {
     }
 }
 
-/// `labby-access/testkit` can run SQL in the store and skip the evidence that a
-/// migration needs, so only test builds may turn it on.
-#[test]
-fn only_dev_dependencies_enable_the_access_testkit() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut dev_uses = 0;
-    for entry in fs::read_dir(crates).expect("read crates") {
-        let path = entry.expect("dir entry").path().join("Cargo.toml");
-        let Ok(manifest) = fs::read_to_string(&path) else {
-            continue;
-        };
-        let manifest: toml::Table = toml::from_str(&manifest).expect("parse manifest");
-        for (section, value) in &manifest {
-            let value = value.to_string();
-            let enables = value.contains("labby-access/testkit")
-                || value.contains("labby-access?/testkit")
-                || value
-                    .lines()
-                    .any(|line| line.contains("labby-access") && line.contains("testkit"));
-            if !enables {
-                continue;
-            }
-            assert_eq!(
-                section,
-                "dev-dependencies",
-                "{} enables labby-access/testkit outside tests",
-                path.display()
-            );
-            dev_uses += 1;
+/// Whether a manifest section turns on `name`'s `testkit`: as `name/testkit` in
+/// a feature list, or in the `features` of a dependency on `name`.
+fn enables_testkit(section: &toml::Value, name: &str) -> bool {
+    match section {
+        toml::Value::String(feature) => {
+            *feature == format!("{name}/testkit") || *feature == format!("{name}?/testkit")
         }
+        toml::Value::Array(items) => items.iter().any(|item| enables_testkit(item, name)),
+        toml::Value::Table(table) => table.iter().any(|(key, value)| {
+            let lists_testkit = value
+                .get("features")
+                .and_then(toml::Value::as_array)
+                .is_some_and(|features| features.iter().any(|f| f.as_str() == Some("testkit")));
+            (key == name && lists_testkit) || enables_testkit(value, name)
+        }),
+        _ => false,
     }
-    assert!(dev_uses > 0, "the scan no longer finds labby's own use");
+}
+
+/// `labby-access/testkit` can run SQL in the store and skip the evidence that a
+/// migration needs, and `labby-core/testkit` can replace the home folder, so
+/// only test builds may turn them on.
+#[test]
+fn only_dev_dependencies_enable_testkits() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    for name in ["labby-access", "labby-core"] {
+        let mut dev_uses = 0;
+        for entry in fs::read_dir(&crates).expect("read crates") {
+            let path = entry.expect("dir entry").path().join("Cargo.toml");
+            let Ok(manifest) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let manifest: toml::Table = toml::from_str(&manifest).expect("parse manifest");
+            for (section, value) in &manifest {
+                let enables = enables_testkit(value, name);
+                if !enables {
+                    continue;
+                }
+                assert_eq!(
+                    section,
+                    "dev-dependencies",
+                    "{} enables {name}/testkit outside tests",
+                    path.display()
+                );
+                dev_uses += 1;
+            }
+        }
+        assert!(
+            dev_uses > 0,
+            "the scan no longer finds a use of {name}/testkit"
+        );
+    }
 }
 
 /// `labby-gateway` receives its registry/service composition by injection through

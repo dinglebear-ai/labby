@@ -208,7 +208,7 @@ fn hand_to_directory_owner(_file: &File, _parent: &Path) -> Result<(), HostWrite
 /// root-owned file here means the process runs as root, so hand it to the
 /// directory owner unless root owns the directory too.
 #[cfg(any(unix, test))]
-pub(crate) fn ownership_handoff(directory: (u32, u32), file: (u32, u32)) -> Option<(u32, u32)> {
+pub fn ownership_handoff(directory: (u32, u32), file: (u32, u32)) -> Option<(u32, u32)> {
     (file.0 == 0 && directory.0 != 0 && file != directory).then_some(directory)
 }
 
@@ -243,14 +243,14 @@ fn no_follow(options: &mut OpenOptions) {
 }
 
 #[cfg(unix)]
-pub(super) fn sync_parent(parent: &Path) -> Result<(), HostWriteError> {
+pub fn sync_parent(parent: &Path) -> Result<(), HostWriteError> {
     File::open(parent)
         .and_then(|directory| directory.sync_all())
         .map_err(|_| HostWriteError::Durability)
 }
 
 #[cfg(not(unix))]
-pub(super) fn sync_parent(_parent: &Path) -> Result<(), HostWriteError> {
+pub fn sync_parent(_parent: &Path) -> Result<(), HostWriteError> {
     // Windows does not expose a reliable directory fsync equivalent. The
     // temporary file itself is flushed before the atomic replacement above.
     Ok(())

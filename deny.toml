@@ -61,8 +61,8 @@ reason = "Untrusted YAML must be parsed by the workspace pure-Rust parser."
 
 [[bans.deny]]
 name = "clap"
-# labby-output only derives clap's value types for `--color`.
-wrappers = ["labby", "labby-output", "clap_complete"]
+# labby-output and labby-core only derive clap's value types.
+wrappers = ["labby", "labby-core", "labby-output", "clap_complete"]
 reason = "CLI parsing lives in `labby`."
 
 [[bans.deny]]
@@ -75,6 +75,7 @@ name = "anyhow"
 wrappers = [
     "labby",
     "labby-auth",
+    "labby-core",
     "labby-gateway",
     "labby-output",
     # The ACP SDK and its schema crate wrap anyhow in their own error types;

@@ -3,7 +3,7 @@ use super::host_write::{HostConfigLock, HostWriteError};
 #[cfg(windows)]
 #[test]
 fn host_lock_replacements_support_protected_current_user_reads() {
-    let directory = crate::access::test_support::secure_tempdir();
+    let directory = labby_access::test_support::secure_tempdir();
     let path = directory.path().join("config.toml");
     let lock = HostConfigLock::acquire(&path).unwrap();
     for raw in ["[mcp]\nport=8765\n", "[mcp]\nport=8766\n"] {
@@ -131,23 +131,6 @@ fn scalar_writer_uses_shared_lock_before_reading() {
     drop(lock);
     worker.join().unwrap().unwrap();
     assert!(std::fs::read_to_string(&path).unwrap().contains("value=42"));
-}
-
-#[cfg(feature = "gateway")]
-#[test]
-fn gateway_write_preserves_raw_depot_comments_and_unknown_fields() {
-    use labby_gateway::gateway::config_store::GatewayConfigStore as _;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("config.toml");
-    let depot = "[depot]\n# operator note\npublic_enabled=false\n[depot.future]\nvalue=42\n";
-    std::fs::write(&path, depot).unwrap();
-    let config: super::LabConfig = toml::from_str(depot).unwrap();
-    let store = crate::dispatch::gateway::config_store::LabConfigStore::new(
-        std::sync::Arc::new(std::sync::RwLock::new(config.clone())),
-        path.clone(),
-    );
-    store.persist(&config.to_gateway_config()).unwrap();
-    assert!(std::fs::read_to_string(path).unwrap().contains(depot));
 }
 
 #[test]
