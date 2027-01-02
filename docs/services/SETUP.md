@@ -1,88 +1,87 @@
 ---
-title: "Setup Service"
+title: "Set up Labby"
 created: "2026-08-18"
-updated: "2026-12-25"
+updated: "2027-01-02"
 ---
 
-# Setup Service
+# Set up Labby
 
-The `setup` service owns Labby's first-run, configuration, repair, proxy-configuration, and host-provisioning workflows. It is always compiled and is exposed through CLI, MCP, HTTP API, and the web UI.
+`labby setup` gets Labby going: it asks a few questions, makes the keys, saves the settings and connects your apps. Later it also checks and repairs a setup. The same things can be done in the web page and by an agent, through the `setup` service.
 
-The generated [action catalog](../generated/action-catalog.md) is authoritative for exact action names, parameters, destructive flags, scopes, and surface availability.
+New here? Run this and answer the questions:
 
-## Responsibilities
+```bash
+labby setup
+```
 
-- bootstrap a new Labby home and supported host runtime
-- inspect setup state
-- stage, commit, and discard configuration drafts
-- expose schema-driven settings state and mutations
-- configure the direct stdio MCP proxy
-- repair supported setup state
-- project observational access-store health into setup checks without owning access-store repair
+It offers 3 choices:
+
+- connect ChatGPT to sandboxes on this computer
+- connect this computer to a Labby you already have
+- run Labby on this computer as a service
+
+The [action catalog](../generated/action-catalog.md) has the exact list of what the service can do.
 
 ## Connect ChatGPT to local sandboxes
 
-Run `npx -y @dinglebear/labby setup` and choose **Connect ChatGPT to local sandboxes**. The other choices connect an existing gateway or install a managed gateway service. The direct equivalent is `labby setup --chatgpt`.
+A sandbox is a small closed-off machine where an agent can run code without touching your files. This sets one up on your computer and lets ChatGPT use it.
 
-The guided path checks Node.js 22+, npx, Tailscale, and the platform's virtualization prerequisite. On macOS it offers Homebrew installation of missing Node or the Tailscale application when Homebrew is available. On Linux it offers Node installation through an existing mise installation and Tailscale installation through the official HTTPS installer with sudo. Otherwise it prints the official download link. Installation can require approval, sign-in, a PATH update, or another login; rerun setup after completing that step. `--skip-deps` disables installation offers. Starting with `npx` already requires Node/npm to be installed.
+Run `npx -y @dinglebear/labby setup` and choose **Connect ChatGPT to local sandboxes**, or go there directly with `labby setup --chatgpt`.
 
-Setup reads the Tailscale node's DNS name and checks its existing Serve/Funnel mappings without publishing an endpoint. Public HTTPS **443** is the default. This is separate from the proxy's OS-selected loopback port: Labby does not need to bind local port 443 or run as root. A collision preserves the existing mapping and stops setup. Use another Tailscale node/public endpoint, or explicitly try `--port 8443` or `--port 10000`; those ports are supported by Tailscale, but 8443 failed ChatGPT discovery in our qualification and 10000 was not tested.
+**1. Setup checks what you need:** Node.js 22 or newer, npx, Tailscale, and a computer that can run virtual machines. If something is missing, it offers to install it:
 
-The callback is printed before credentials are requested. Setup attempts to open Google Cloud, with a printed URL as fallback; `--no-browser` suppresses opening it. Complete Branding and Audience, add your Google account as a test user if needed, create a **Web application** client, and paste the exact callback into **Authorized redirect URIs**. Paste the resulting credentials into setup's prompts.
+- On a Mac, Node and the Tailscale app through Homebrew, if you have that.
+- On Linux, Node through mise, if you have that, and Tailscale through its official installer with sudo.
+- Otherwise it prints the download link.
 
-OAuth configuration and token encryption keys persist in `LABBY_HOME` (normally `~/.labby`); no gateway daemon is installed. Setup saves Funnel/OAuth proxy preferences and adds `microsandbox-mcp@0.7.6` through npx to `.mcp.json`, preserving other servers and any existing customized Microsandbox entry. Keep npm optional dependencies enabled: the adapter's supported platform package supplies the native runtime. macOS uses the system hypervisor; Linux requires usable `/dev/kvm`. Labby cannot install missing CPU virtualization support.
+You may have to approve something, sign in or open a new terminal. Then run setup again. `--skip-deps` turns the offers off. To start with `npx`, you need Node and npm already.
 
-Finally, accept **Start the proxy now**, or run:
+**2. It looks at your Tailscale address.** ChatGPT will reach your computer there, through Tailscale Funnel, at HTTPS port **443**. Nothing is public yet. That port is at Tailscale: Labby doesn't need port 443 on your computer, and doesn't run as root.
+
+If something else already uses that address, setup leaves it alone and stops. Use another Tailscale machine or address, or try `--port 8443` or `--port 10000`. Tailscale allows both, but ChatGPT couldn't find 8443 when we tried it, and we haven't tried 10000.
+
+**3. You make a sign-in at Google.** Setup prints the callback, the address that Google sends people back to, and tries to open Google Cloud. `--no-browser` keeps it from opening. There:
+
+1. Fill in Branding and Audience. Add your Google account as a test user if Google asks for it.
+2. Make a client of the type **Web application**.
+3. Paste the exact callback into **Authorized redirect URIs**.
+4. Paste the client's ID and secret into setup when it asks.
+
+**4. Start it.** Accept **Start the proxy now**, or run:
 
 ```bash
 npx -y @dinglebear/labby proxy
 ```
 
-Keep the terminal open. In ChatGPT Developer mode, add an OAuth app using the printed MCP URL, sign in with Google, and ask it to run `runtime_check` before creating a sandbox. The Microsandbox server is an upstream of Labby; ChatGPT connects to Labby's protected public endpoint. A dry run does not install dependencies, open a browser, save configuration, or publish Funnel; Tailscale must already be installed and signed in to derive the callback. Run `labby setup --chatgpt --dry-run` before registering a Google client. The preview reports missing credential environment names without requesting or displaying secrets; it does not claim authentication or runtime readiness. Actual setup still requires the provider credentials and admin identity.
+Keep the terminal open. In ChatGPT's Developer mode, add an app with OAuth and the MCP address that setup printed, then sign in with Google. Ask it to run `runtime_check` before it makes a sandbox.
+
+**What is saved.** The sign-in settings and the keys that protect them are in `LABBY_HOME`, normally `~/.labby`. No service is installed. Setup adds `microsandbox-mcp@0.7.6` to `.mcp.json` and keeps your other servers, and your own Microsandbox entry if you changed it. Keep npm's optional dependencies on, because the sandbox program comes that way. A Mac uses its built-in virtual machines. Linux needs a working `/dev/kvm`. If your processor can't run virtual machines, Labby can't change that.
+
+**Look first.** `labby setup --chatgpt --dry-run` installs, opens, saves and publishes nothing. Use it before you make the client at Google, to see the callback. Tailscale has to be installed and signed in for that. It names the keys that are missing but never shows them, and it doesn't tell you whether the sign-in will work.
 
 ## Google OAuth and ChatGPT web
 
-On macOS and Linux, guided client setup connects local MCP applications such as
-Codex through Labby's stdio bridge and reuses the saved CLI sign-in, including
-OAuth sessions. After guided client setup has saved the gateway connection in
-the installation's protected `.env`, use
-`labby setup clients connect --clients codex` to register the bridge separately.
-Registration follows `CODEX_HOME` and `CLAUDE_CONFIG_DIR` when they are set.
-The saved connection and OAuth sign-in must use the same installation root.
-`auth login` alone only creates the OAuth profile; use the explicit `--server`
-MCP entry in the guide below when no saved connection exists.
-Credentials stay in the protected Labby installation; the application does not
-need another OAuth login. The bridge refreshes the saved grant and respects
-replacement and logout. `--connection oauth` explicitly selects a direct HTTP
-entry with a separate application-owned OAuth grant instead. See
-[shared CLI sign-in](../design/REMOTE_GATEWAY_TARGET.md#share-the-cli-sign-in-with-a-local-mcp-client).
+ChatGPT on the web needs 2 things: a Labby with OAuth sign-in, and a public HTTPS address for it. A Labby with only a token works for local apps and the command line, but not for ChatGPT on the web.
 
-Direct `labby setup --role server` prepares authentication in `LABBY_HOME` by
-default, without installing or starting a daemon. Use `--deployment native`
-to install a managed server. Bare interactive `labby setup`
-offers ChatGPT sandbox setup, an existing gateway connection, or a managed
-native gateway. The one-line installer explicitly selects native deployment when
-server installation is requested.
+### Make the sign-in at Google
 
-Labby's supported ChatGPT web connection requires the server to run in OAuth mode and to have a publicly reachable HTTPS origin. A bearer-only Labby server is appropriate for local or explicitly token-configured CLI clients, but it is not the supported ChatGPT web connection path.
-
-For Google OAuth, choose the final public Labby origin before creating provider credentials. If the public origin is `https://labby.example.com`, Labby's Google callback is exactly:
+Decide on Labby's public address first. If that is `https://labby.example.com`, then the callback is exactly:
 
 ```text
 https://labby.example.com/auth/google/callback
 ```
 
-Configure Google in this order:
+1. Open your project in Google Auth Platform. On the Branding page, fill in the app's name and contact details.
+2. Under Audience, choose who may sign in. If the app is External and still in testing, add each Google account as a test user.
+3. Under Clients, make an OAuth 2.0 client of the type **Web application**.
+4. Add the callback above to **Authorized redirect URIs**. It has to match exactly: no wildcard, other path, query or `/` at the end.
+5. Copy the Client ID and Client secret. **Treat the secret as a password.** Don't put it in `config.toml`, in a command or in a document.
+6. Keep the scopes that Labby expects, which are the defaults: `openid`, `email` and `profile`.
+7. Run Labby's setup and choose Google. It prints the callback before it asks for the ID and secret.
 
-1. Open the project in Google Auth Platform and complete the Branding page with the application name and support/contact information.
-2. Choose the Audience appropriate for the deployment. For an External application that is still in testing, add the Google accounts that must be able to sign in as test users.
-3. Under Clients, create an OAuth 2.0 client of type **Web application**.
-4. Add the exact Labby callback URL above to **Authorized redirect URIs**. Do not add a wildcard, path variant, query string, or trailing slash after `callback`.
-5. Copy the generated Client ID and Client secret. Treat the secret as a credential and do not put it in `config.toml`, shell history, or documentation.
-6. Use the Google scopes Labby expects: `openid`, `email`, and `profile` (the defaults).
-7. Start Labby setup and select Google OAuth. Interactive setup now prints the exact redirect URI before asking for the provider credentials.
+### Run setup
 
-Interactive setup:
+With questions:
 
 ```bash
 labby setup
@@ -92,12 +91,12 @@ labby setup
 # public URL: https://labby.example.com
 ```
 
-Unattended setup keeps provider secrets in environment variables rather than command-line arguments:
+Without questions, with the secrets in environment variables so that they aren't in the command:
 
 ```bash
 export LABBY_GOOGLE_CLIENT_ID='...apps.googleusercontent.com'
 export LABBY_GOOGLE_CLIENT_SECRET='...'
-export LABBY_AUTH_ADMIN_EMAIL='operator@example.com'
+export LABBY_AUTH_ADMIN_EMAIL='you@example.com'
 
 labby setup \
   --role server \
@@ -107,9 +106,11 @@ labby setup \
   --yes
 ```
 
-The configured admin email must be the verified Google identity that should receive the initial administrative scope. Labby generates the remaining local OAuth encryption material during setup. Google access and refresh tokens remain server-side.
+The admin email has to be the verified Google account that should be Labby's first admin. Labby makes the other keys itself. Google's tokens stay on your server.
 
-After the service is reachable through HTTPS, verify discovery before adding ChatGPT:
+`--role server` alone only saves the sign-in settings. It installs and starts nothing. Add `--deployment native` to run Labby as a service. The installer does that for you when you choose a server.
+
+### Check it, then add it to ChatGPT
 
 ```bash
 curl -fsS https://labby.example.com/.well-known/oauth-authorization-server
@@ -117,348 +118,252 @@ curl -fsS https://labby.example.com/.well-known/oauth-protected-resource
 curl -i https://labby.example.com/mcp
 ```
 
-An unauthenticated `/mcp` request should challenge the caller and point it at Labby's OAuth resource metadata. The reverse proxy must pass the OAuth discovery endpoints and `POST /register`, `/authorize`, `/token`, and `/mcp` to Labby. A WAF or proxy that blocks dynamic client registration can make ChatGPT discovery appear to work while authorization fails; use the DCR diagnostics in [OAuth](../runtime/OAUTH.md) when that happens.
+The first 2 should answer with JSON. The last one should refuse you and say where to sign in.
 
-In ChatGPT web, create a custom MCP app in the workspace's developer/app settings, use `https://labby.example.com/mcp` as the MCP endpoint, select OAuth, scan tools, and complete the Google authorization flow. Availability and exact ChatGPT UI labels are workspace/plan dependent and may change; Labby's durable requirement is OAuth plus the public HTTPS `/mcp` endpoint.
+If a reverse proxy, a program that passes requests on, stands in front of Labby, it has to let these through: the addresses above, and `POST /register`, `/authorize`, `/token` and `/mcp`. If a firewall blocks `/register`, ChatGPT finds Labby but can't sign in. [OAuth](../runtime/OAUTH.md) says how to find out.
+
+In ChatGPT on the web, make a custom MCP app in the developer or app settings of your workspace. Use `https://labby.example.com/mcp` as its address, choose OAuth, scan the tools and sign in with Google. The names in ChatGPT depend on your plan and may change.
+
+### Connect Codex and other local apps
+
+On a Mac or Linux, setup can connect apps such as Codex through `labby mcp`. They then use the sign-in you already have, and need none of their own. To do that later:
+
+```bash
+labby setup clients connect --clients codex
+```
+
+- This needs a connection that setup has saved in the same `LABBY_HOME` as the sign-in. `auth login` alone isn't enough. Without a saved connection, name the server with `--server`, as [this guide](../design/REMOTE_GATEWAY_TARGET.md#share-the-cli-sign-in-with-a-local-mcp-client) shows.
+- It writes to the folders in `CODEX_HOME` and `CLAUDE_CONFIG_DIR`, if you have set them.
+- Your sign-in stays with Labby. It is renewed by itself, and signing out ends it for the app too.
+- With `--connection oauth`, the app connects by HTTP and has a sign-in of its own.
 
 ## macOS server and automatic updates
 
-On Apple Silicon, the persistent server can own its update schedule. This uses
-one per-user LaunchAgent for both the server and its daily update check.
-
-After installing the Labby binary, run this command from a trusted repository
-checkout. You do not need to install GitHub CLI (`gh`) first:
+On a Mac with an Apple chip, one background service can run Labby and keep it up to date. Automatic updates are off unless you ask for them. Install the `labby` program first, then run this from a copy of the repository that you trust:
 
 ```bash
 LABBY_SERVICE_AUTO_UPDATE=1 bash scripts/install-macos-service.sh install
 bash scripts/install-macos-service.sh status
 ```
 
-The installer enables `labby serve --auto-update`, preserves a stable `LABBY_HOME`
-(default `~/.labby`), and records the executable search path. An update looks for
-GitHub CLI there and follows [Release verification](#release-verification).
-After the server passes its health check, it removes `net.labby.auto-update`, the
-standalone updater job. Existing user configuration and durable state remain in
-`LABBY_HOME`. If startup or the scheduler handoff fails, the installer removes
-the new combined service and restores the prior service state.
+You don't need GitHub's `gh` for it, see [Release verification](#release-verification). Your settings and data stay in `LABBY_HOME` (`~/.labby` by default). If you had the separate update job, `net.labby.auto-update`, it is removed once the server works. If the new service doesn't start, the old one is put back.
 
-`install` and `restart` succeed only when the launchd job itself answers
-`/health`: the process ID in the response must be the job's process or one of its
-children. If another program answers on the port, for example a Labby server
-started by hand, the command fails and names the address. Stop that program or
-set `LABBY_SERVICE_PORT`. `LABBY_SERVICE_HOST` accepts an IPv6 address such as
-`::1` with or without brackets. A wildcard bind (`0.0.0.0` or `::`) is checked
-over loopback.
+**How updates work**
 
-The server checks 60 seconds after startup and then every 24 hours. An unsuccessful
-check leaves the server running until the next check. Installation has a 15-minute
-deadline. Stopping the server cancels an in-flight installer before another update
-can start. The next automatic check recovers any interrupted activation offline
-before reading the installed version or contacting the release service. A dry run
-reports required recovery without changing the installation.
-A verified newer stable release replaces the executable atomically. The server stops accepting connections,
-allows existing requests up to 30 seconds to finish, and exits. launchd restarts
-the updated executable. Long-lived connections must reconnect after the restart.
-The update applies to the local executable only.
+- The server looks for a new version 60 seconds after it starts, and then every 24 hours. If that fails, Labby keeps running and looks again next time.
+- Only a newer, finished version that passes its check is installed. That may take up to 15 minutes.
+- Labby then takes no new connections, gives running requests up to 30 seconds and starts again. Apps with a long connection have to connect again.
+- Only the program on this Mac is updated.
+- If an update was interrupted, the next one first puts things right, offline. A dry run only tells you that this is needed.
+- If you stop the server during an update, the update stops too.
 
-Server and updater messages use `~/.labby/serve.log` and `~/.labby/serve.error.log`
-(or the configured `LABBY_STATE_DIR`). The existing verified installer retains
-its rollback receipt under `<install-dir>/.labby-install/`. Manual, automatic,
-and direct installer entry points share one process-level transaction lock. The
-installer flushes each activation boundary before advancing the journal and
-retains only the current and immediately previous verified executable artifacts.
-If a write fails, for example on a full disk, or the new executable does not run
-on the host, the installer exits with an error and keeps the installed version
-and its rollback copy. If it is stopped by Ctrl-C,
-a hangup or `SIGTERM`, it removes its temporary files and releases the lock first.
-If it is killed or the machine stops, the next installer run reclaims the lock: at
-once when its owner is gone, or after ten minutes when the lock names no owner. If
-an installer still reports another installation and none is running, remove the lock
-directory named in the message.
+**If install or restart fails**
 
-To disable automatic updates while keeping the server:
+- Both succeed only when this very service answers on `/health`. If another program uses the address, for example a Labby that you started by hand, the command says so. Stop that program or set `LABBY_SERVICE_PORT`.
+- `LABBY_SERVICE_HOST` takes an IPv6 address such as `::1`, with or without brackets. With `0.0.0.0` or `::`, the check uses this computer's own address.
+- When a write fails, for example because the disk is full, or the new program doesn't run, you keep the version you had and its backup.
+- When you stop the installer with Ctrl-C, it cleans up first. When it was killed or the power went out, the next run takes over: at once if the old installer is gone, or after 10 minutes if its lock names nobody.
+- If it says that another install is running and none is, remove the lock folder that the message names.
+
+Messages are in `~/.labby/serve.log` and `~/.labby/serve.error.log`, or in `LABBY_STATE_DIR` if you set it. The version before is kept in `<install-dir>/.labby-install/`.
+
+To turn updates off and keep the server:
 
 ```bash
 LABBY_SERVICE_AUTO_UPDATE=0 bash scripts/install-macos-service.sh install
 ```
 
-Automatic updates are opt-in. Without `LABBY_SERVICE_AUTO_UPDATE=1`, installation
-does not enable them. Run `serve --auto-update` only under a supervisor configured
-to restart the process after a successful exit. It is unsupported for stdio MCP.
+If you start `labby serve --auto-update` another way, use something that starts it again after it ends normally. It doesn't work for `labby mcp`.
 
-For CLI-only installations, `labby host update auto enable` installs a separate
-daily LaunchAgent instead. Use `labby host update auto disable` to remove it.
-macOS can retain old labels in Login Items after their LaunchAgent files are removed;
-the remaining service files determine what can start at login.
+If you only use the command line, `labby host update auto enable` makes a separate daily update job, and `labby host update auto disable` removes it. macOS may still list an old job under Login Items. What really starts is what has a service file.
 
-## Safety Model
+## Safety model
 
-Read-only discovery actions such as `check`, `help`, `schema`, and `schema.get` do not require destructive confirmation. Administrative scope and destructive classification are independent; each setup action uses its shared catalog metadata.
+Looking never needs a confirmation: `check`, `help`, `schema` and `schema.get` change nothing. Whether an action needs an admin and whether it can't be undone are 2 separate things, and each action says both.
 
-Local host mutations are additionally constrained by the product's local-action policy. Surface adapters must use the shared setup dispatcher rather than reimplementing setup behavior.
+What may change this computer is also limited by Labby's rules for local actions. Code for the command line, MCP or the web page has to go through the shared setup code and must not copy it.
+
+`labby setup check` looks at the following, and `labby setup repair` looks and makes what is missing. A **blocking** finding means that Labby wouldn't work.
 
 ### Config validation
 
-`setup check` and `setup repair` include a blocking `lab_home` check. It fails when the state root is missing, is not a directory, or lies in a directory that `labby serve` refuses for state, and names the path and the reason. `setup repair` creates a missing root, but never a refused one. See [Files and precedence](../runtime/CONFIG.md#files-and-precedence).
+- **`lab_home`** (blocking): the folder for settings and data is missing, isn't a folder, or is in a place that `labby serve` refuses. Repair makes a missing folder, but not in a refused place. See [Files and precedence](../runtime/CONFIG.md#files-and-precedence).
+- **`config`** (blocking): reads `config.toml` the way `labby serve` does and finds what would stop Labby or turn a part of it off. That covers the gateway's servers, Loadouts and protected routes, the `[openapi]` specs, sign-in settings from `config.toml` and `.env`, `[artifacts.private_hosts]`, `[[artifacts.sources]]` and what the Skill Library imports from.
 
-`setup check` and `setup repair` include a blocking `config` check. It loads `config.toml` through the same loader as `labby serve` and runs the startup validations that can stop serve or start it with a subsystem unavailable: the gateway's own validation of upstreams, Loadouts and protected routes, `[openapi]` specs, the authentication settings from `config.toml` and `.env`, the `[artifacts.private_hosts]` policy, `[[artifacts.sources]]` admission, and Skill Library import adapter construction. It starts no listeners and makes no network calls. Adapter staging uses a temporary directory, never `LABBY_HOME`. On failure, `message` lists each problem as `fatal [<code>]: <error chain>` (serve exits) or `degraded [<code>]: <error chain>` (serve starts with Artifact services unavailable, or with the named `[[artifacts.sources]]` entry disabled, for example because its `pinned_addresses` are not authorized for its host). `doctor system.checks` reports the same validation as `capability:<code>` findings, or `capability:startup_config` when it passes; see [Doctor](./DOCTOR.md#configuration-codes).
+The `config` check opens no connections, and uses a temporary folder and never `LABBY_HOME` for its trials. Each problem is one line:
+
+- `fatal [<code>]: <error chain>`: Labby won't start.
+- `degraded [<code>]: <error chain>`: Labby starts without Artifacts, or without the named `[[artifacts.sources]]` entry, for example because its `pinned_addresses` aren't allowed for its host.
+
+`doctor system.checks` shows the same as `capability:<code>`, or as `capability:startup_config` when all is well. See [Doctor](./DOCTOR.md#configuration-codes).
 
 ### Secrets file permissions
 
-`setup repair` creates a missing `.env` with mode `0600`. On Unix, `setup check` and `setup repair` report the `env_file` check as an advisory failure when group or other users have any access to an existing `.env`; `message` gives its mode, and the exit status does not change. Repair creates only what is missing, so it does not change the mode of an existing file: run `chmod 600` on it. `labby serve` also restores `0600` on `.env` and its backups when it starts. `doctor system.checks` reports the same condition as `config:installation-root/.env:permissions`.
+`.env` holds your passwords and keys, so only you should be able to read it. Repair makes a missing one that way (mode `0600`).
 
-Commands that use the installation read `.env` at startup. When it cannot be read, for example because a container bind mount left a directory in its place, the command exits with status 2 and an error that names the path.
+On Mac and Linux, the **`env_file`** check warns when others can read an existing `.env`, and gives its mode. The exit status doesn't change, and repair doesn't change the file. Fix it with `chmod 600`. `labby serve` also fixes it, and its backups, each time it starts. `doctor system.checks` shows this as `config:installation-root/.env:permissions`.
+
+Commands that need `.env` stop with status 2 when they can't read it, and name its path. One cause is a container that made a folder in its place.
 
 ### Startup files
 
-`setup check` and the check phase of `setup repair` include a `state_files` check: the read-only `state:<file>` findings of `doctor system.checks`. It is blocking when `labby serve` would refuse to start or never become ready, and advisory when one feature would be off.
+**`state_files`** checks the files Labby keeps its state in, with the `state:<file>` findings of `doctor system.checks`. It blocks when `labby serve` wouldn't start or never become ready, and only warns when one feature would be off.
 
 ### Access-store projection
 
-`setup check` and the check phase of `setup repair` include an `access_store` check derived from the same read-only health inspection as `doctor access.check`:
+**`access_store`** checks the database of accounts and roles, `access.db`. It reads the same as `doctor access.check`:
 
-- `ready` passes.
-- `missing` and `uninitialized` are advisory while access enforcement is disabled; the operator must use the explicit owner-bootstrap workflow before enabling enforcement.
-- `migration_required` (a valid store of an older schema) is advisory too. The message names `labby state access migrate` and both schema versions; owner bootstrap does not apply.
-- `insecure`, `corrupt`, `newer_schema`, `locked`, `read_only`, and `unavailable` are blocking failures.
+- `ready`: fine.
+- `missing` or `uninitialized`: a warning while access control is off. Set up the first owner before you turn it on.
+- `migration_required`: a warning. The database is fine but of an older version. The message names `labby state access migrate` and both versions. You don't need to set up an owner again.
+- `insecure`, `corrupt`, `newer_schema`, `locked`, `read_only` or `unavailable`: blocking.
 
-`setup repair` never creates, migrates, bootstraps, chmods, checkpoints, or repairs `access.db` or its SQLite sidecars. Access-store recovery requires an explicit access-control workflow so setup repair cannot silently change authorization state or ownership.
+**Repair never touches this database**: it doesn't make, update, fix or change permissions of `access.db` or the files beside it. Otherwise it could silently change who may do what. Use the [access guide](./ACCESS.md) for that.
 
-Access-bootstrap proof, credential, identity, and journal files are bounded to
-1 MiB each. Reads verify private ownership, file type, and hard-link count before
-loading content. Windows publication applies the owner-only policy before writing
-bytes and publishes the completed file without overwriting an existing artifact.
-Recovery verifies the content digest plus the full file and parent-directory
-identities before deleting through the verified Windows handle. Junctions,
-alternate data streams, replaced files/parents, and inherited or foreign access
-rules on files are refused; no pathname-delete fallback is used. New bootstrap
-directories are made private. Existing parent directories may inherit rules,
-but their owner and all write/delete-child/ACL-change authority must be limited
-to the current user, Windows SYSTEM, or local Administrators. Unsafe existing
-parents are refused without rewriting their permissions. Windows files are flushed
-before atomic publication, but the platform does not provide the Unix parent
-directory synchronization guarantee through the portable filesystem API.
+The files that prove who the first owner is are checked closely:
 
-## Main Action Families
+- Each may be 1 MiB at most. Before reading one, Labby checks who owns it, that it is a normal file, and that no other name links to it.
+- New folders for them are private.
+- On Windows, a file gets its owner-only protection before anything is written, and never replaces an existing one. Labby refuses junctions, alternate data streams, swapped files or folders, and files that inherit access or give it to others. A folder above them may inherit rules, but only you, Windows SYSTEM or local Administrators may own it, write to it, delete in it or change its permissions. Labby refuses an unsafe folder and doesn't change it.
+- On Windows, before Labby deletes such a file it compares its content and the identity of the file and its folder, and deletes exactly that file.
+- On Windows, files are written out fully before they appear. Windows gives no guarantee, as Linux and Mac do, that the folder's own entry has reached the disk.
 
-| Family | Examples |
+## Main action families
+
+| For | Actions |
 | --- | --- |
-| Bootstrap and repair | `bootstrap`, `check`, `repair`, `finalize` |
-| Draft configuration | `draft.get`, `draft.set`, `draft.commit`, `draft.discard` |
+| Setting up and repairing | `bootstrap`, `check`, `repair`, `finalize` |
+| Settings that aren't applied yet | `draft.get`, `draft.set`, `draft.commit`, `draft.discard` |
 | Settings | `settings.state`, `settings.schema`, `settings.env_schema`, `settings.update`, `settings.env.update`, `settings.config.update` |
-| Restart for settings | `settings.restart.state`, `settings.restart`, `settings.restart.confirm` ([how it works](../design/SETTINGS_RESTART.md)) |
-| Proxy | `proxy.configure` |
-| Setup state | `state` |
+| Restarting after a change | `settings.restart.state`, `settings.restart`, `settings.restart.confirm` ([how it works](../design/SETTINGS_RESTART.md)) |
+| Sharing one server | `proxy.configure` |
+| How setup stands | `state` |
 
-`settings.schema` is all an app needs to draw a settings page. Besides how each
-setting is stored and checked, a field has the words to show: `label`,
-`description`, `for_example` and `effect` (what a change does to people and
-apps). It also has its `group`, whether it is `advanced`, its `default`, a
-`unit`, `step` and `presets` for numbers, and the `related` setting. `groups`
-lists the groups in the order to show them. `options` are the only values an
-`enum` takes, and suggestions for a `text` field. A field whose key is the
-`env_override` of another one is the same setting in `.env`, so an app can show
-only the other one, which writes to the file that holds the value. The words
-live in `crates/labby/src/dispatch/setup/settings/explanations.rs`, and a test
-fails when a setting has none.
+`settings.schema` gives an app all it needs to draw a settings page. Each setting has:
 
-Claude Code plugin lifecycle and plugin-hook compatibility actions are retired.
-The checked-in Claude plugin is a client connection package only; it does not
-configure or repair the Labby server host. Capability-affecting configuration
-problems are surfaced through `doctor capabilities.status`, Doctor, and the
-global admin warning surface.
+- the words to show: `label`, `description`, `for_example`, and `effect`, which says what a change does to people and apps
+- its `group`, whether it is `advanced`, its `default` and the `related` setting
+- `unit`, `step` and `presets` for numbers
+- `options`, which are the only values for an `enum` and suggestions for a `text`
+
+`groups` lists the groups in the order to show them. When one field's key is the `env_override` of another, both are the same setting. An app can show only the other one, and Labby writes to the file that has the value. The words are in `crates/labby/src/dispatch/setup/settings/explanations.rs`, and a test fails when a setting has none.
+
+Setup doesn't manage Claude Code plugins anymore. The Claude plugin only connects to Labby and doesn't change the server. Problems with settings show in `doctor capabilities.status`, in Doctor and as a warning to admins in the web page.
 
 ### First-use checks
 
-`readiness.state` reports five required checks for the signed-in owner:
-`gateway_authenticated`, `agent_provider`, `agent_run`, `selected_clients`, and
-`mcp_tool_call`. Each verified result is bound to the configuration it was
-earned under, so a relevant change asks for a new check. `selected_clients` can
-be deferred when no external client is selected.
+`readiness.state` tells the signed-in owner whether Labby really works. There are 5 checks: `gateway_authenticated`, `agent_provider`, `agent_run`, `selected_clients` and `mcp_tool_call`. Each counts for the settings it was done with, so a change that matters asks for a new check. You can leave `selected_clients` for later when you chose no app.
 
-`mcp_tool_call` is earned on a server's **Catalog** tab in Gateway, under **Verify a
-tool call**. The page uses two administrator-only HTTP actions:
+To pass `mcp_tool_call`, open a server in Gateway, go to its **Catalog** tab and use **Verify a tool call**. It uses 2 HTTP actions, for admins only:
 
-1. `mcp.verification.tools` lists the exposed tools of one named upstream that
-   declare read-only, non-destructive behavior and take supported scalar
-   inputs. The caller sends the upstream name and the endpoint it reviewed.
-   Each tool carries a review fingerprint covering its schema, description,
-   annotations, and catalog publication.
-2. `mcp.verification.call` makes one approved call with that same fingerprint.
-   Labby rechecks the endpoint, exposure, schema, caller authorization, and
-   catalog publication before dispatch, and rejects configuration or runtime
-   changes during the call.
+1. `mcp.verification.tools` lists the tools of one server that say they only read and change nothing, and that take simple input. You send the server's name and the address you looked at. Each tool comes with a fingerprint of its description, input, labels and version.
+2. `mcp.verification.call` runs the one tool you approved, with that fingerprint. Labby first checks again that the address, the tool, your rights and the list are the same, and stops if something changes during the call.
 
-A call has a 10-second deadline, an 8 KiB input limit, and a 16 KiB response
-limit. Only a completed, non-error result counts. The response names the
-tool and its response size; tool output is neither returned nor stored. Server annotations
-are hints, not trust decisions, so the caller approves the named tool, its
-inputs, and its destination.
+A call may take 10 seconds, with 8 KiB of input and 16 KiB of output at most. Only a finished call without an error counts. You see the tool's name and the size of its answer, and the answer itself is neither shown nor kept. **What a server says about its own tools is only a hint**, so you approve the tool, its input and where it goes.
 
 ## CLI
 
-`labby setup` is the supported operator entrypoint. Use `labby setup --help` and the generated [CLI help](../generated/cli-help.md) for the exact current command grammar.
+`labby setup --help` and the [list of all commands](../generated/cli-help.md) have every option.
 
-Bare interactive `labby setup` offers three workflows: connect ChatGPT to local
-sandboxes, connect to an existing Labby gateway, or install a managed Labby gateway. The managed choice selects native
-deployment. Explicit `--role server` without `--deployment` saves authentication
-and configuration only; it does not install or start a service. Select
-`--deployment native` for managed native installation. Native loopback setup
-prefers `127.0.0.1:8765`; a fresh configuration automatically selects an
-OS-assigned port if that port is occupied. Setup persists and reports the
-selected port. Existing configuration keeps its recorded port, and explicit
-port choices remain authoritative.
-Server authentication topology is selected independently from the OAuth provider: `--auth bearer` uses only the generated static credential, `--auth oauth` uses OAuth without a static bearer, and `--auth both` uses OAuth plus a generated static bearer break-glass credential. OAuth then selects exactly one inbound provider with `--oauth google|authelia`; Google and Authelia are alternatives, not simultaneous providers. Provider configuration requires credentials, a bootstrap admin email, and a public URL. Existing invocations that pass `--oauth google|authelia` without `--auth` retain the historical OAuth + bearer behavior for compatibility. Switching a server back to bearer-only setup clears the inactive OAuth provider, bootstrap-admin, and provider client credential entries from the protected `.env`.
+### Run a server
 
-Choosing another sign-in clears every setting of the providers it does not use,
-not only their credentials. That covers Google, Authelia, Linear and generic
-OpenID Connect (`oidc`), so setup can also move a server away from a provider it
-does not configure itself. Cleared variables stay in `.env` as blank entries,
-which also override a value in `config.toml`. Setup keeps the settings of the
-chosen provider, `LABBY_PUBLIC_URL` and the variables of other features. It also
-keeps a provider variable that `config.toml` names, for example in an upstream
-with `client_secret_env = "LABBY_GOOGLE_CLIENT_SECRET"`.
+- `labby setup` with no options asks you. If you choose to run Labby here, it is installed as a service.
+- `--role server` without `--deployment` only saves settings. Add `--deployment native` for the service.
+- It uses `127.0.0.1:8765`, which only this computer can reach. In a new setup it picks a free port when that one is taken, saves it and tells you. A port you chose, or one saved before, stays.
+- `--role server --advanced` asks for the address and port too, and suggests the saved ones. With `--deployment native` on Linux it suggests the defaults, because a normal user can't read the service's files. An address that is neither an IP address nor a host name is refused before anything is saved.
+- Run setup as your normal user. On Linux it asks for more rights only for the service.
 
-The previous file, with the old values, stays beside `.env` as an owner-only
-`.env.bak.*` backup; Labby keeps at most the 10 newest. Delete those if the old
-credentials must not stay on the host. `--dry-run` prints the chosen setup and
-clears nothing.
+### Choose how people sign in
 
-Client setup saves the selected gateway URL and uses browser OAuth or a bearer
-token. It saves the connection only after the browser sign-in succeeds, so a
-failed attempt leaves the previous settings unchanged.
+| Option | What opens Labby |
+| --- | --- |
+| `--auth bearer` | A token that Labby makes |
+| `--auth oauth` | An OAuth sign-in |
+| `--auth both` | An OAuth sign-in, and a token for emergencies |
 
-A saved `LABBY_MCP_HTTP_TOKEN` belongs to one server. Client setup takes a bearer
-token from the caller's environment or the prompt, and reuses the one saved in
-`.env` only for the server it was saved for. One `.env` cannot hold both a local
-server's token and a different token for another gateway: client setup refuses to
-replace a local server's token, configuration-only server setup refuses a file
-that connects to another server, and `labby serve` does not save a generated
-token there. Use a separate `LABBY_HOME` for each. A managed native installation
-instead moves the local connection to the installed server.
+For OAuth, pick one: `--oauth google` or `--oauth authelia`. It needs the ID and secret from there, the email of the first admin and a public address. If you give `--oauth` without `--auth`, you get `both`, as in older versions.
 
-`--public-url` must be a full `https://` or `http://` URL. OAuth additionally
-requires HTTPS except for a loopback address. Setup checks it before it writes
-anything, and names the key and file when a saved URL is invalid.
+**Changing the sign-in clears all settings of the ones you no longer use**, not only their passwords. That goes for Google, Authelia, Linear and OpenID Connect (`oidc`), so you can also move away from one that setup can't set up. A cleared setting stays in `.env` without a value, and wins over one in `config.toml`. Setup keeps the settings of the sign-in you chose, `LABBY_PUBLIC_URL`, and those of other features, and a setting that `config.toml` names, for example in a server with `client_secret_env = "LABBY_GOOGLE_CLIENT_SECRET"`.
 
-For a fresh bearer-only server, explicit setup creates the durable first owner
-for its static credential, with or without `--deployment`. A Labby that is already
-running sees its owner after a restart. Setup preserves an existing owner and refuses a blocked
-access store. OAuth deployments retain their authenticated owner-bootstrap flow.
-Bearer-only setup refuses when `LABBY_AUTH_MODE=oauth` is in its own environment.
-It cannot see a value that only the server's service or container sets, so do not
-run it on such a server: the token would become the owner instead of the person
-who signs in.
-Browser token sign-in exchanges the configured bearer for an HttpOnly session
-cookie; the bearer is not retained by the browser, and restarting Labby invalidates
-those derived sessions. Mixed browser identities must be signed out before
-switching authentication methods. Browser token sign-in is offered only over
-HTTPS or a direct loopback connection: a bearer-only server reached over plain
-HTTP from another host, or through a reverse proxy that does not terminate TLS,
-does not show the token form and refuses the exchange with `forbidden`. When a
-TLS-terminating proxy fronts Labby, set `LABBY_PUBLIC_URL=https://labby.example.com`
-so the exchange is accepted behind it. Bearer tokens presented directly in the
-`Authorization` header by CLI and MCP clients are unaffected.
+**The old values stay in a backup** beside `.env`, named `.env.bak.*`. Only you can read it, and Labby keeps the 10 newest. Delete them if the old passwords must not stay on this computer. `--dry-run` shows what you chose and clears nothing.
 
-When local setup opens the browser, its link signs in without the bearer. The
-link lasts 60 seconds and works once. It also works in a tab that already shows
-the sign-in screen. That screen removes the link's secret from the address bar
-before it redeems the link. A refused link shows an error; run setup again for a
-new one. A tab that is already signed in removes the secret as well, does not
-redeem the link, and stays signed in as it was.
+`--public-url` has to be a full `https://` or `http://` address. OAuth needs HTTPS, except for an address on this computer. Setup checks this before it writes anything. If a saved address isn't right, it names the setting and the file.
 
-`labby setup --role server --advanced` asks for the listen address and port. The
-answers it offers are the ones saved in `LABBY_HOME`. With `--deployment native`
-on Linux they are the defaults, because an ordinary user cannot read the
-service's files. An address that is neither an IP address nor a host name is
-refused before anything is saved.
+### The first owner
 
-Run setup as your ordinary user. Native Linux setup requests elevation for the
-service portion.
-OAuth client setup requires a browser; `--no-browser` rejects that combination
-before changing configuration. A bearer client can be configured without a browser.
-`--server-url` takes an https address, or plain http for a Labby on this
-computer, such as `http://127.0.0.1:8765`. Browser sign-in needs https, so setup
-uses the bearer token there.
+In a new setup with only a token, the token becomes the first owner, with or without `--deployment`. A Labby that is already running sees that after a restart. An owner you already have stays, and setup stops when the access database is blocked. With OAuth, the first owner is the person who signs in.
+
+Setup with only a token stops when `LABBY_AUTH_MODE=oauth` is set where you run it. **It can't see a value that only the service or container has. Don't run it on such a server**, or the token becomes the owner in place of the person who signs in.
+
+### Sign in to the web page with a token
+
+Your browser sends the token once and gets a session cookie. It doesn't keep the token, and restarting Labby ends the session. Sign out before you switch to another way of signing in.
+
+This works only over HTTPS or a direct loopback connection, which means from the same computer. Over plain HTTP from another computer, or through a proxy that doesn't handle HTTPS, the page shows no field for the token, and Labby answers `forbidden`. If a proxy handles HTTPS for Labby, set `LABBY_PUBLIC_URL=https://labby.example.com` to allow it. Apps and commands that send the token themselves aren't affected.
+
+When setup opens your browser, the link signs you in without the token. It works once, for 60 seconds, also in a tab that already shows the sign-in page. The page takes the secret out of the address bar before it uses it. If the link is refused, run setup again for a new one. A tab that is already signed in stays as it is.
+
+### Connect this computer to another Labby
+
+- Setup saves the address, and signs in with OAuth in the browser or with a token. It saves only after the sign-in has worked, so a failed try changes nothing.
+- OAuth needs a browser, so `--no-browser` with it is refused. With a token you don't need one.
+- `--server-url` takes an https address. Plain http works only for a Labby on this computer, such as `http://127.0.0.1:8765`, and then uses the token.
+
+**One `.env` holds the token of one server.** Setup takes the token from your environment or asks for it. It uses the saved one only for the server it was saved for. It won't replace a local server's token, and won't set up a server in a file that connects to another Labby. `labby serve` doesn't save a new token there either. Use a separate `LABBY_HOME` for each. Installing the service is different: it moves this computer's connection to the new server.
+
+### Examples
 
 ```bash
-# Inspect a native bearer-only server setup without changing host state.
+# What would a server with only a token look like? Changes nothing.
 labby setup --role server --deployment native --auth bearer --oauth none --yes --dry-run
 
-# Inspect OAuth-only Google setup. Provider credentials remain in protected env vars.
+# The same with Google. Its ID and secret stay in environment variables.
 labby setup --role server --auth oauth --oauth google --public-url https://labby.example.com --yes --dry-run
 
-# Preserve OAuth plus the generated static bearer break-glass credential.
+# Authelia, and a token for emergencies.
 labby setup --role server --auth both --oauth authelia --public-url https://labby.example.com --yes --dry-run
 
-# Connect this machine to an existing OAuth gateway.
+# Connect this computer to a Labby with OAuth.
 labby setup --role client --server-url https://labby.example.com --oauth google --yes
 
 # Connect to a Labby on this computer. LABBY_MCP_HTTP_TOKEN holds its token.
 labby setup --role client --server-url http://127.0.0.1:8765 --oauth none --yes
 
-# Inspect first-run and draft state without running onboarding.
+# Look at how setup stands, without starting it.
 labby setup state --json
 ```
 
-The legacy `labby setup wizard` command, `--mode` and `--smoke` flags, and
-`/setup` web page have been removed. Use `labby setup` for guided onboarding,
-`labby setup state --json` for its read-only snapshot, and the operator UI's
-Settings pages for ongoing configuration. `--no-setup` and `LABBY_SKIP_SETUP=1`
-still skip onboarding; `--no-browser` remains supported for bearer clients.
+### Setup from the installer
 
-Edits on the Core, Surfaces, Features, Authentication and Advanced Settings
-pages that are not saved yet stay in the browser tab when you open another page,
-and are marked **Unsaved changes** when you come back. A setting that changed on
-the server meanwhile names its new value beside your edit. Unsaved edits are
-kept only in the tab's memory, for the signed-in person, and never in browser
-storage, so closing or reloading the tab loses them. The browser asks first
-while the page with the edits is open, not when you are on another page. A typed
-secret is not kept when you leave the page.
+The installer starts the same setup once the program is in place. To run it without questions, set `LABBY_SETUP_ROLE`. These help too: `LABBY_SETUP_DEPLOYMENT`, `LABBY_SETUP_HOST`, `LABBY_SETUP_PORT`, `LABBY_SETUP_SERVER_URL`, `LABBY_SETUP_PUBLIC_URL`, `LABBY_SETUP_AUTH`, `LABBY_SETUP_OAUTH` and `LABBY_SETUP_NO_BROWSER`. Give secrets in their normal environment variables and never in the command.
 
-The desktop app has been removed, along with `--desktop` and the
-`/auth/desktop/*` sign-in routes that only it used. Setup still accepts
-`--no-desktop` and ignores it, so older installers keep working. A copy that is
-already installed can no longer sign in; delete it by hand:
+Set `LABBY_INSTALL_NO_SETUP=1` to install only the program. Updates do that by themselves. Releases up to `v1.13.3` are too old for this page and don't know `labby setup --role ...`.
 
-- Linux: `~/.local/bin/labby-desktop`,
-  `~/.local/share/applications/labby.desktop` and
-  `~/.config/tv.tootie.labby.desktop`
-- macOS: `~/Applications/Labby.app` and
-  `~/Library/Application Support/tv.tootie.labby.desktop`
+### Edits on the Settings pages
 
-The Linux/macOS release installer invokes this same setup flow after verifying
-and installing the binary. This contract requires an installer-bearing release that includes the first-run role interface; public `v1.13.3` predates it and rejects `labby setup --role ...`. Unattended callers must select `LABBY_SETUP_ROLE`;
-other shell options include `LABBY_SETUP_DEPLOYMENT`, `LABBY_SETUP_HOST`,
-`LABBY_SETUP_PORT`, `LABBY_SETUP_SERVER_URL`, `LABBY_SETUP_PUBLIC_URL`,
-`LABBY_SETUP_AUTH`, `LABBY_SETUP_OAUTH`, and
-`LABBY_SETUP_NO_BROWSER`.
-Provider/client secrets use the normal credential environment variables, not
-command-line arguments. Set `LABBY_INSTALL_NO_SETUP=1` to install only the binary.
-Updates set this flag automatically so they cannot restart onboarding.
+When you change something on the Core, Surfaces, Features, Authentication or Advanced page and open another page before saving, your edit stays and is marked **Unsaved changes** when you come back. If the setting changed on the server in the meantime, its new value shows beside your edit.
+
+Edits are kept only in that browser tab. **Closing or reloading it loses them**, and the browser warns you only while the page with the edits is open. A password you typed isn't kept when you leave the page.
+
+### What is gone
+
+- `labby setup wizard`, `--mode`, `--smoke` and the `/setup` page. Use `labby setup`, `labby setup state --json` and the Settings pages. `--no-setup` and `LABBY_SKIP_SETUP=1` still skip setup.
+- The old desktop app, `--desktop` and the `/auth/desktop/*` addresses. `--no-desktop` is still accepted and does nothing. An old copy can't sign in anymore, so delete it:
+  - Linux: `~/.local/bin/labby-desktop`, `~/.local/share/applications/labby.desktop` and `~/.config/tv.tootie.labby.desktop`
+  - Mac: `~/Applications/Labby.app` and `~/Library/Application Support/tv.tootie.labby.desktop`
 
 ### Release verification
 
-The Linux/macOS release installer, `labby host update`, and both macOS automatic
-update jobs verify a release in the same way:
+Before it installs a release, Labby checks where it was built and that the download is whole. The installer, `labby host update` and both kinds of automatic update on a Mac do this the same way:
 
-- GitHub CLI does not have to be installed. The installer uses an installed `gh`
-  2.102.0 or newer. If `gh` is missing or older, such as the `gh 2.46.0` that
-  Ubuntu 26.04 packages, it downloads pinned 2.102.0, checks its SHA-256, and
-  runs it from a private temporary directory. On macOS this also uses `unzip`,
-  which is part of the system.
-- A release that publishes an `<archive>.sigstore.jsonl` bundle needs no GitHub
-  account.
-- An older release without that bundle needs an authenticated GitHub CLI. Without
-  a login the installer stops before it downloads the archive and keeps the
-  installed version. Automatic updates do not receive `GH_TOKEN` from your shell,
-  so sign in with `gh auth login` as the user that runs the job.
+- **You don't have to install `gh`**, GitHub's command line tool. The installer uses yours if it is 2.102.0 or newer. If not, as with the `gh 2.46.0` that comes with Ubuntu 26.04, it downloads 2.102.0, checks its SHA-256 and runs it from a private temporary folder. On a Mac this also uses `unzip`, which is part of the system.
+- **You don't need a GitHub account** for a release with an `<archive>.sigstore.jsonl` file.
+- **An older release without that file needs a GitHub sign-in.** Without one, the installer stops before the download and keeps the version you have. Automatic updates don't see the `GH_TOKEN` of your terminal, so run `gh auth login` as the user that runs them.
 
-## Related Docs
+## Related docs
 
-- [Configuration](../runtime/CONFIG.md)
-- [Environment](../runtime/ENV.md)
-- [Host gateway runtime](../runtime/HOST_GATEWAY.md)
-- [Gateway host runtime](../runtime/HOST_GATEWAY.md)
+- [Settings](../runtime/CONFIG.md)
+- [Environment variables](../runtime/ENV.md)
+- [Labby on its own server](../runtime/HOST_GATEWAY.md)
 - [Plugins](../PLUGINS.md)
-- [Service model](../dev/SERVICES.md)
+- [How services are made](../dev/SERVICES.md)
