@@ -77,8 +77,8 @@ export function ToolParameterForm({
       if (!next)
         throw new Error(
           description.input_schema_omitted === 'size_limit'
-            ? 'The tool schema exceeds the describe budget. Use Advanced JSON and verify the full schema in Tools.'
-            : 'This tool does not expose an object input schema. Use JSON parameters and verify its schema in Tools.',
+            ? 'This tool has too many inputs to show here. Use Advanced JSON, and look up the inputs in Tools.'
+            : 'This tool does not list its inputs in a way Labby can show. Use JSON, and look up the inputs in Tools.',
         )
       setSchema(next)
       callbacks.current.onSchema(next)
@@ -88,7 +88,7 @@ export function ToolParameterForm({
         setError(
           error instanceof Error
             ? error.message
-            : 'Unable to load tool schema.',
+            : "The tool's inputs could not be loaded.",
         )
     } finally {
       if (!signal?.aborted) setLoading(false)
@@ -118,7 +118,7 @@ export function ToolParameterForm({
   return (
     <div className="grid gap-2 rounded-aurora-2 border border-aurora-border-subtle p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Label htmlFor={`tool-mapping-${index}`}>Parameters for {tool}</Label>
+        <Label htmlFor={`tool-mapping-${index}`}>Inputs for {tool}</Label>
         <Button
           type="button"
           size="sm"
@@ -129,7 +129,7 @@ export function ToolParameterForm({
             void load()
           }}
         >
-          {loading ? 'Loading schema…' : 'Load tool schema'}
+          {loading ? 'Loading inputs…' : "Load the tool's inputs"}
         </Button>
       </div>
       {error ? (
@@ -141,7 +141,7 @@ export function ToolParameterForm({
         <>
           <p className="text-xs text-aurora-text-muted">
             {schema.description ||
-              'Parameters from the current tool schema. Required fields are marked *.'}
+              'What the tool needs. Fields marked * are required.'}
           </p>
           <Button
             type="button"
@@ -150,12 +150,11 @@ export function ToolParameterForm({
             disabled={!guidedSchemaSupported(schema)}
             onClick={() => setAdvanced(!advanced)}
           >
-            {advanced ? 'Use parameter form' : 'Advanced JSON'}
+            {advanced ? 'Use the form' : 'Advanced JSON'}
           </Button>
           {!guidedSchemaSupported(schema) ? (
             <p className="text-xs text-aurora-text-muted">
-              This schema uses complex types. Edit JSON; the backend validates
-              the complete schema.
+              Some of these inputs are complex. Edit them as JSON. Labby checks them when you save.
             </p>
           ) : null}
         </>
@@ -187,7 +186,7 @@ export function ToolParameterForm({
                 {name} ← {JSON.stringify(suggested)} ·{' '}
                 {typeof suggested === 'string' && suggested.startsWith('$')
                   ? 'unique name/type match'
-                  : 'schema default'}{' '}
+                  : 'standard value'}{' '}
                 · Apply
               </Button>
             ))}
@@ -259,8 +258,7 @@ export function ToolParameterForm({
                 </Select>
                 {outputReference ? (
                   <p className="text-xs text-aurora-text-muted">
-                    Uses {outputReference}. Resolved after its dependency
-                    succeeds.
+                    Uses {outputReference}. Filled in when the step before it is done.
                   </p>
                 ) : reference ? (
                   <p className="text-xs text-aurora-text-muted">

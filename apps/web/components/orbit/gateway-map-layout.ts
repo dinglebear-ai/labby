@@ -1,3 +1,4 @@
+import type { ServerStateLabel } from '@/lib/gateway-operational-state'
 import type { ConnectedClient } from '@/lib/types/gateway'
 import {
   clientArc,
@@ -12,7 +13,7 @@ import {
   type Point,
 } from './map-geometry'
 
-export type MapServer = { id: string; name: string; connected: boolean; healthy: boolean; calls: number; failed: number; avgMs?: number; p50Ms?: number }
+export type MapServer = { id: string; name: string; connected: boolean; healthy: boolean; state?: ServerStateLabel; calls: number; failed: number; avgMs?: number; p50Ms?: number }
 /** One client identity; `sessions` counts its live connections (default 1). */
 export type MapClient = { key: string; name: string; lastSeenAt?: string; sessions?: number; raw?: ConnectedClient }
 
@@ -25,7 +26,7 @@ export const MAX_MAP_SERVERS = 12
 
 /**
  * Servers the map draws: all of them up to MAX_MAP_SERVERS; beyond that the
- * offline and degraded ones first, then the busiest, so a large install stays
+ * offline ones and those that need attention first, then the busiest, so a large install stays
  * readable. The rest are counted as hidden (idle in the window).
  */
 export function pickMapServers<T extends { name: string; connected: boolean; healthy: boolean; calls: number }>(servers: readonly T[], max = MAX_MAP_SERVERS): { shown: T[]; hidden: number } {

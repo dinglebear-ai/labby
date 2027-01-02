@@ -22,7 +22,7 @@ export function validateBearerTokenEnvName(value: string): string | null {
   }
 
   if (!ENV_VAR_NAME_PATTERN.test(trimmed)) {
-    return 'Bearer token env var must be a valid environment variable name.'
+    return 'The access token variable must be a valid environment variable name.'
   }
 
   return null

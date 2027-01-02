@@ -19,7 +19,7 @@ export function AgentAutomationsCard({ accounts }: { accounts: AgentAccount[] })
   const [open, setOpen] = useState(false)
   return (
     <SettingsCard title="Automations and webhooks">
-      <SettingsRow label="Agent tasks" description="Start a chat on this gateway on a schedule, from a signed webhook or on demand."
+      <SettingsRow label="Agent tasks" description="Start a chat on this Labby on a schedule, from a signed webhook or on demand."
         control={<OrbitButton onClick={() => setOpen(!open)} aria-expanded={open}>{open ? 'Close automations' : 'Manage automations'}</OrbitButton>} />
       {open ? <Catalogue accounts={accounts} /> : null}
     </SettingsCard>
@@ -49,7 +49,7 @@ function Catalogue({ accounts }: { accounts: AgentAccount[] }) {
       if (root && 'agents' in root && Array.isArray(root.agents)) setAdvertised(root.agents.map(agent => agent.provider))
       const { result, subscription } = await client.subscribe(channel)
       const state = result.snapshot?.state
-      if (!state || !('entries' in state) || !Array.isArray(state.entries)) throw new Error('This agent host did not return an automation list.')
+      if (!state || !('entries' in state) || !Array.isArray(state.entries)) throw new Error('The list of automations did not arrive.')
       setCatalogue({ entries: state.entries })
       for await (const event of subscription) {
         if (closed || event.type !== 'action') continue
@@ -64,7 +64,7 @@ function Catalogue({ accounts }: { accounts: AgentAccount[] }) {
           else setEditing(undefined)
         }
       }
-      throw new Error('Agent host disconnected. Close and reopen automations to reload them.')
+      throw new Error('The connection was lost. Close this and open it again to load them.')
     }
     void watch().catch(reason => {
       if (closed) return
@@ -120,7 +120,7 @@ function Catalogue({ accounts }: { accounts: AgentAccount[] }) {
         const { resource, definition } = entry
         return <div key={resource}>
           <SettingsRow label={definition.title}
-            description={[definition.session.provider, definition.enabled ? 'Enabled' : 'Paused', entry.nextRunAt && 'Next run ' + new Date(entry.nextRunAt).toLocaleString(), entry.runs[0] && 'Last run ' + entry.runs[0].lifecycle.status].filter(Boolean).join(' · ')}
+            description={[definition.session.provider, definition.enabled ? 'On' : 'Paused', entry.nextRunAt && 'Next run ' + new Date(entry.nextRunAt).toLocaleString(), entry.runs[0] && 'Last run ' + entry.runs[0].lifecycle.status].filter(Boolean).join(' · ')}
             control={<>
               <OrbitButton disabled={busy} onClick={() => { setError(undefined); setEditing(entry) }}>Edit</OrbitButton>
               <OrbitButton disabled={busy} onClick={() => void request(async () => {
@@ -188,7 +188,7 @@ export function AutomationEditor({ accounts, advertised, original, busy, save, c
     else config.account = account
     const folder = field('folder')
     if (folder && !folder.startsWith('/') && !folder.startsWith('file:///')) {
-      setError('Use an absolute folder path on the gateway.')
+      setError("Use the full path of a folder on Labby's machine.")
       return
     }
     setError(undefined)
@@ -221,11 +221,11 @@ export function AutomationEditor({ accounts, advertised, original, busy, save, c
     <fieldset disabled={busy} className="grid min-w-0 gap-3 py-4">
       <label className="hs-setting-title mx-4 grid gap-1">Name<Input required name="title" pattern=".*\S.*" defaultValue={original?.title} /></label>
       <label className="hs-setting-title mx-4 grid gap-1">Message<Textarea required name="message" defaultValue={original?.message.text} /></label>
-      <label className="hs-setting-title mx-4 grid gap-1">Working folder on the gateway<Input name="folder" placeholder="/home/user/project" defaultValue={original?.session.workingDirectories?.[0]} /></label>
+      <label className="hs-setting-title mx-4 grid gap-1">Working folder on Labby&apos;s machine<Input name="folder" placeholder="/home/user/project" defaultValue={original?.session.workingDirectories?.[0]} /></label>
       <SettingsRow label="Agent" htmlFor="automation-agent" control={
         <Select value={provider} onValueChange={next => { setProvider(next); setAccount('default') }}>
           <SelectTrigger id="automation-agent"><SelectValue /></SelectTrigger>
-          <SelectContent>{[...providers].map(name => <SelectItem key={name} value={name}>{name === 'default' ? advertised[0] ? `Host default (${advertised[0]})` : 'Host default' : name}</SelectItem>)}</SelectContent>
+          <SelectContent>{[...providers].map(name => <SelectItem key={name} value={name}>{name === 'default' ? advertised[0] ? `Standard (${advertised[0]})` : 'Standard' : name}</SelectItem>)}</SelectContent>
         </Select>
       } />
       <SettingsRow label="Account" htmlFor="automation-account" control={
@@ -247,7 +247,7 @@ export function AutomationEditor({ accounts, advertised, original, busy, save, c
         return <fieldset className="grid min-w-0 gap-2 py-2" key={id}>
           <legend className="orbit-card-title mx-4 pb-2">{trigger.kind === 'schedule' ? 'Schedule' : 'Webhook'} {index + 1}</legend>
           {trigger.kind === 'schedule' ? <>
-            <label className="hs-setting-title mx-4 grid gap-1">Cron expression<Input required name={'cron-' + id} defaultValue={trigger.schedule.expression} /></label>
+            <label className="hs-setting-title mx-4 grid gap-1">Schedule<Input required name={'cron-' + id} defaultValue={trigger.schedule.expression} /></label>
             <p className="hs-card-desc px-4">Minute, hour, day of month, month and day of week. Use 0 9 * * 1-5 for weekdays at 9 am.</p>
             <label className="hs-setting-title mx-4 grid gap-1">Time zone<Input required name={'zone-' + id} defaultValue={trigger.schedule.timeZone} /></label>
           </> : <>
@@ -272,7 +272,7 @@ export function AutomationEditor({ accounts, advertised, original, busy, save, c
           id: crypto.randomUUID(), kind: 'event', type: 'webhook', title: 'Webhook', events: [{ id: 'received', title: 'Received' }], config: { only: {} },
         } as AutomationTrigger])}>Add webhook</OrbitButton>
       </>} />
-      <SettingsRow label="Enabled" htmlFor="automation-enabled" description="Enabled triggers can start agent sessions without you present."
+      <SettingsRow label="On" htmlFor="automation-enabled" description="Enabled triggers can start agent sessions without you present."
         control={<Switch id="automation-enabled" checked={enabled} onCheckedChange={setEnabled} />} />
       {error ? <p role="alert" className="hs-result">{error}</p> : null}
       <SettingsRow control={<>

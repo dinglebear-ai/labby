@@ -16,7 +16,7 @@ test('confirmed snapshot ignores new selection and unmount stops remaining reque
   await act(async () => [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'disable')!.click())
   await view.rerender(<GatewaySelectionToolbar {...props} selectedIds={['c']}/>)
   assert.match(document.body.textContent ?? '', /a \(a\), b \(b\)/)
-  await act(async () => [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Confirm batch')!.click())
+  await act(async () => [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Do it for all')!.click())
   assert.deepEqual(sent, ['a'])
   await view.unmount()
   await act(async () => finish({ ok: true }))
@@ -34,7 +34,7 @@ test('batch toolbar confirms named snapshot and locks duplicate submissions', as
     await act(async () => disable.click())
     assert.equal(calls, 0)
     assert.match(document.body.textContent ?? '', /Confirmed server \(a\)/)
-    const confirm = [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Confirm batch')!
+    const confirm = [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Do it for all')!
     await act(async () => { confirm.click(); confirm.click() })
     assert.equal(calls, 1)
     assert.equal(disable.disabled, true)

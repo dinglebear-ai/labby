@@ -43,10 +43,10 @@ test('detail advice for a server whose command is missing does not come from its
         React.createElement(SidebarProvider, null, React.createElement(ServerDetailPage, { gatewayId: name }))))))
   try {
     const text = () => view.container.textContent ?? ''
-    for (let attempt = 0; attempt < 150 && !text().includes('Technical diagnostics'); attempt++) {
+    for (let attempt = 0; attempt < 150 && !text().includes('Technical details'); attempt++) {
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
     }
-    assert.match(text(), /Disconnected · The server needs attention/)
+    assert.match(text(), /Offline/)
     assert.doesNotMatch(text(), /access was denied/)
     assert.ok(text().includes(failure), 'diagnostics keep the full message')
   } finally {

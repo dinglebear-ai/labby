@@ -27,8 +27,8 @@ function withParams(node: React.ReactNode, params = '') {
 
 test('every catalog page opens with the prototype head', () => {
   const pages: Array<[React.ReactNode, string, string, string]> = [
-    [withParams(<CatalogArtifactsPage />), 'Catalog · Library', 'Artifacts', 'Everything in your library, private and shared. Create, import, validate, activate and archive revisions.'],
-    [withParams(<CatalogSkillsPage />), 'Catalog · Library', 'Skills', 'Skills callers load through the gateway. Trust and exposure are set per upstream.'],
+    [withParams(<CatalogArtifactsPage />), 'Catalog · Library', 'Artifacts', 'Everything in your library, private and shared. Make, import, check, turn on and archive versions.'],
+    [withParams(<CatalogSkillsPage />), 'Catalog · Library', 'Skills', 'Skills your apps load through Labby. For each server you choose whether to trust and share its skills.'],
   ]
   for (const [node, eyebrow, title, sub] of pages) {
     const html = renderToStaticMarkup(node)

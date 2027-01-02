@@ -144,7 +144,7 @@ pub struct AccountRef {
 pub struct RemoveArgs {
     #[command(flatten)]
     pub account: AccountRef,
-    /// Skip the confirmation prompt.
+    /// Do not ask first.
     #[arg(short = 'y', long, alias = "no-confirm")]
     pub yes: bool,
 }

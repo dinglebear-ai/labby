@@ -81,8 +81,8 @@ fn accents_emit_aurora_truecolor_triples() {
         (t.service_name("x"), "38;2;249;168;196"), // accent-pink    #f9a8c4
         (t.info("x"), "38;2;114;200;245"),  // info           #72c8f5
         (t.success("x"), "38;2;125;211;199"), // success        #7dd3c7
-        (t.warn("x"), "38;2;198;163;107"),  // warn           #c6a36b
-        (t.error("x"), "38;2;199;132;144"), // error          #c78490
+        (t.warn("x"), "38;2;232;198;107"),  // warn           #e8c66b
+        (t.error("x"), "38;2;255;143;122"), // error          #ff8f7a
     ];
     for (rendered, escape) in cases {
         assert!(

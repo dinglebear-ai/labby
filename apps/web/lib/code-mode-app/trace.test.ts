@@ -164,7 +164,7 @@ test('parses the actionable failed-run error contract', () => {
       recovery: {
         action: 'revise_and_retry',
         same_arguments: 'discouraged',
-        guidance: 'Inspect the output and change the command.',
+        guidance: 'View the output and change the command.',
       },
       side_effects: 'possible',
       cause: 'Exit code 7',
@@ -246,7 +246,7 @@ test('drops an error contract from a future version with a warning', () => {
       recovery: {
         action: 'revise_and_retry',
         same_arguments: 'discouraged',
-        guidance: 'Inspect the output and change the command.',
+        guidance: 'View the output and change the command.',
       },
       side_effects: 'possible',
     },

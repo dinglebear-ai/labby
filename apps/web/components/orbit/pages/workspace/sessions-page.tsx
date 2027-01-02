@@ -65,11 +65,11 @@ export function SessionsPage() {
       <OrbitPageHead
         eyebrow="Workspace"
         title="Sessions"
-        sub="Agents talking to the gateway right now, one row per client and origin, with the servers they call."
+        sub="Agents that use Labby right now, and the servers they call."
         badge={{ tone: 'accent', label: reads.clients === 'ready' ? `${live.length} live` : '— live', pulse: live.length > 0 }}
       />
-      {problem ? <div role="alert" className="orbit-banner ws-alert"><span><b>{sessionsFailed && !model.agents.length ? 'Sessions unavailable' : problem}.</b> <span className="orbit-muted">{(unread ? error : stale)?.message}</span></span><span className="orbit-banner-action"><OrbitButton onClick={retry}>Retry</OrbitButton></span></div> : null}
-      {truncated ? <OrbitBanner title="Usage is truncated.">Call counts cover the busiest clients only.</OrbitBanner> : null}
+      {problem ? <div role="alert" className="orbit-banner ws-alert"><span><b>{sessionsFailed && !model.agents.length ? 'Sessions can’t be shown' : problem}.</b> <span className="orbit-muted">{(unread ? error : stale)?.message}</span></span><span className="orbit-banner-action"><OrbitButton onClick={retry}>Retry</OrbitButton></span></div> : null}
+      {truncated ? <OrbitBanner title="Usage is truncated.">Calls are counted for the busiest apps only.</OrbitBanner> : null}
       <OrbitToolbar
         search={search}
         onSearch={setSearch}
@@ -84,7 +84,7 @@ export function SessionsPage() {
         rowKey={(agent) => agent.id}
         rowLabel={(agent) => `${agent.label}, ${isLiveSession(agent, now) ? 'live' : seenLabel(agent.lastSeenAt, now)}`}
         minWidth={760}
-        empty={sessionsFailed && !model.agents.length ? 'Sessions could not be read.' : loading ? 'Loading sessions…' : model.agents.length ? 'Nothing matches. Clear the filter to see everything.' : 'No agent has called the gateway in the last hour.'}
+        empty={sessionsFailed && !model.agents.length ? 'Sessions could not be read.' : loading ? 'Loading sessions…' : model.agents.length ? 'Nothing matches. Clear the filter to see everything.' : 'No agent has used Labby in the last hour.'}
       />
     </div>
   </>

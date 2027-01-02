@@ -12,7 +12,7 @@ test('connection ages are bounded and render elapsed units', () => {
 test('host panel keeps metrics unavailable while showing supplied health and inbound count', () => {
   const html = renderToStaticMarkup(<GatewayHostPanel health={{ status: 'ok', pid: 4321, uptime_s: 3660 }} clients={[]} />)
   assert.ok(html.includes('up 1h 1m'))
-  assert.ok(html.includes('0 observed MCP identities'))
+  assert.ok(html.includes('0 apps seen'))
   assert.equal((html.match(/Unavailable/g) ?? []).length, 5)
   assert.doesNotMatch(html, /tootie|linux\/amd64|14d 6h/)
 })
@@ -32,23 +32,23 @@ test('client rows preserve observed transport and version without displaying sub
 
 test('generic SDK names remain visible only as self-reported metadata', () => {
   const html = renderToStaticMarkup(<ConnectedClientsPanel clients={[{ subject: null, authorized_client_id: null, client_name: 'rmcp', client_version: '3.3', transport: 'http', connected_at: 'invalid' }]} />)
-  assert.match(html, /Unidentified MCP client/)
-  assert.match(html, /Self-reported client metadata: rmcp/)
+  assert.match(html, /App without a name/)
+  assert.match(html, /What the app says about itself: rmcp/)
   assert.doesNotMatch(html, />rmcp<\/span>/)
-  assert.match(html, /recent observations/)
+  assert.match(html, /seen lately/)
 })
 
-test('verified OAuth client ID is distinct from self-reported SDK metadata', () => {
+test('verified Signed-in app ID is distinct from self-reported SDK metadata', () => {
   const html = renderToStaticMarkup(<ConnectedClientsPanel clients={[{ subject: null, authorized_client_id: 'oauth-app-42', client_name: 'rmcp', client_version: '3.3', transport: 'http', connected_at: 'invalid' }]} />)
-  assert.match(html, /OAuth client oauth-app-42/)
-  assert.match(html, /Unidentified MCP client/)
+  assert.match(html, /Signed in with its own account oauth-app-42/)
+  assert.match(html, /App without a name/)
   assert.match(html, /reported v3.3/)
 })
 
 test('unavailable clients never render as an empty live population', () => {
   const html = renderToStaticMarkup(<ConnectedClientsPanel unavailable />)
-  assert.ok(html.includes('Client observation history is unavailable.'))
-  assert.doesNotMatch(html, /No connected clients observed/)
+  assert.ok(html.includes('The list of apps is not available.'))
+  assert.doesNotMatch(html, /No connected apps observed/)
 })
 
 
@@ -72,8 +72,8 @@ test('host panel renders measured resources and network units', () => {
   assert.ok(html.includes('25.0% · 8 cores'))
   assert.ok(html.includes('1.0 GiB / 2.0 GiB'))
   assert.ok(html.includes('2.0 GiB / 4.0 GiB'))
-  assert.ok(html.includes('5 child processes'))
-  assert.ok(html.includes('512.0 MiB child RSS'))
+  assert.ok(html.includes('5 server processes'))
+  assert.ok(html.includes('512.0 MiB their memory'))
   assert.ok(html.includes('5.0s average'))
   assert.ok(html.includes('gateway-host · linux/x86_64'))
   assert.ok(html.includes('1.0 GiB'))
@@ -90,7 +90,7 @@ test('observed client history is bounded visually, newest-first, and keyboard sc
     observation_count: 1,
   }))
   const html = renderToStaticMarkup(<ConnectedClientsPanel clients={clients} />)
-  assert.match(html, /aria-label="Observed MCP clients" tabindex="0"/)
+  assert.match(html, /aria-label="Apps seen" tabindex="0"/)
   assert.match(html, /max-h-80/)
   assert.match(html, /overflow-y-auto/)
   assert.equal((html.match(/<li /g) ?? []).length, 500)

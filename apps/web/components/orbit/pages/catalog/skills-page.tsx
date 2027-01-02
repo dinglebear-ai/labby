@@ -70,12 +70,12 @@ export function CatalogSkillsPage() {
         <OrbitPageHead
           eyebrow="Catalog · Library"
           title="Skills"
-          sub="Skills callers load through the gateway. Trust and exposure are set per upstream."
+          sub="Skills your apps load through Labby. For each server you choose whether to trust and share its skills."
           actions={<>
             <DropdownMenu>
               <DropdownMenuTrigger asChild><button type="button" className="orbit-icon-btn" aria-label="More skill views" title="More skill views"><MoreHorizontal size={16} aria-hidden="true" /></button></DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem onClick={() => setPanel({ kind: 'upstreams' })}>Upstream skills, trust and exposure</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setPanel({ kind: 'upstreams' })}>Skills from servers: trusted and shared</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
             <OrbitButton icon={<Download />} onClick={() => setPanel({ kind: 'library', action: 'import' })}>Import</OrbitButton>
@@ -111,8 +111,8 @@ export function CatalogSkillsPage() {
       <Sheet open={panel !== null} onOpenChange={open => { if (!open) closePanel() }}>
         <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-[min(1100px,92vw)]">
           <SheetHeader>
-            <SheetTitle>{panel?.kind === 'upstreams' ? 'Upstream skills' : 'Skill library'}</SheetTitle>
-            <SheetDescription>{panel?.kind === 'upstreams' ? 'Per-upstream skill discovery, trust and exposure.' : 'Create, import, validate, activate and archive revisioned skills.'}</SheetDescription>
+            <SheetTitle>{panel?.kind === 'upstreams' ? 'Skills from servers' : 'Skill library'}</SheetTitle>
+            <SheetDescription>{panel?.kind === 'upstreams' ? 'For each server: which skills it has, and whether you trust and share them.' : 'Make, import, check, turn on and archive skills.'}</SheetDescription>
           </SheetHeader>
           <div className="px-4 pb-6">
             {panel?.kind === 'library' ? <SkillLibraryPageContent initialAction={panel.action} /> : null}

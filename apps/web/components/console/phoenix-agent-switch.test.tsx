@@ -77,7 +77,7 @@ async function openPanel(offers: PhoenixSetting[] = [mode]) {
       const settings = document.querySelector<HTMLButtonElement>('button[aria-label="Phoenix settings"]')!
       if (settings.getAttribute('aria-expanded') !== 'true') await act(async () => settings.click())
       const text = document.querySelector('[aria-label="Phoenix settings menu"]')!.textContent ?? ''
-      assert.match(text, /Labby agent host/)
+      assert.match(text, /Labby agent service/)
       return /Access(.*?)Working folder/.exec(text)?.[1]
     },
     menu: () => document.querySelector('.phoenix-agent-menu')?.textContent ?? '',

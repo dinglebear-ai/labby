@@ -35,22 +35,22 @@ export function GatewayEnabledSetting({
     <>
       <div className="flex items-start justify-between gap-4 rounded-lg border bg-aurora-control-surface/10 p-4">
         <div className="min-w-0">
-          <p className="text-sm font-semibold text-aurora-text-primary">Server enabled</p>
+          <p className="text-sm font-semibold text-aurora-text-primary">Server is on</p>
           <p className="mt-1 text-sm text-aurora-text-muted">
-            Controls whether this server participates in the active catalog and serves tools, resources, prompts, and skills.
+            When this is on, your apps can use the server&apos;s tools, resources, prompts and skills.
           </p>
         </div>
         <Switch
-          aria-label="Server enabled"
+          aria-label="Server is on"
           checked={enabled}
           onCheckedChange={handleCheckedChange}
         />
       </div>
       <ActionConfirmationDialog
         open={disableConfirmationOpen}
-        title="Disable server?"
-        description="Connected clients should no longer have access to this server. Existing sessions may fail until the gateway is enabled again."
-        confirmLabel="Disable server"
+        title="Turn off server?"
+        description="Your apps can no longer use this server. Chats that were using it may fail until you turn it on again."
+        confirmLabel="Turn off server"
         onOpenChange={setDisableConfirmationOpen}
         onConfirm={confirmDisable}
       />

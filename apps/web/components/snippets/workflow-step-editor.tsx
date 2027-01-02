@@ -111,7 +111,7 @@ export function WorkflowStepEditor({
     )
     onValidationError(
       renameError ||
-        (invalid ? `${invalid[0]}: repair parameter JSON before building` : ''),
+        (invalid ? `${invalid[0]}: fix the JSON first` : ''),
     )
   }, [drafts, plan, onValidationError, renameError])
   const uncommittedText = plan.steps.some((step) =>
@@ -195,7 +195,7 @@ export function WorkflowStepEditor({
     } catch (error) {
       setRejectedName({
         id: oldId,
-        reason: error instanceof Error ? error.message : 'Invalid step name',
+        reason: error instanceof Error ? error.message : "This step name can't be used",
       })
     }
   }
@@ -229,7 +229,7 @@ export function WorkflowStepEditor({
         id="workflow-tool-search"
         value={query}
         onChange={(event) => setQuery(event.target.value)}
-        placeholder="Search the authorized tool catalog"
+        placeholder="Search the tools you may use"
       />
       {error ? <p role="alert">{error}</p> : null}
       {renameError ? <p role="alert">{renameError}</p> : null}
@@ -371,7 +371,7 @@ export function WorkflowStepEditor({
               </Button>
             </div>
             <Label htmlFor={`dependencies-${step.id}`}>
-              Named dependencies (comma separated)
+              Steps that come first (separate with commas)
             </Label>
             <Input
               id={`dependencies-${step.id}`}
@@ -437,9 +437,9 @@ export function WorkflowStepEditor({
                   ) {
                     patch(step.id, { mapping })
                     setError('')
-                  } else setError(`${step.id}: parameters must be an object`)
+                  } else setError(`${step.id}: the inputs have to be a JSON object`)
                 } catch {
-                  setError(`${step.id}: repair invalid JSON before building`)
+                  setError(`${step.id}: fix the JSON first`)
                 }
               }}
               onAddInput={(name, schema) => {
@@ -468,21 +468,20 @@ export function WorkflowStepEditor({
             <p className="text-xs text-aurora-text-muted">
               {descriptions[step.id]?.output_schema
                 ? 'Known output fields are available in later steps.'
-                : 'Output schema unknown: use an explicit $steps.stepId.path selector in Advanced JSON.'}
+                : 'This step does not say what it returns. Use $steps.stepId.path in Advanced JSON.'}
             </p>
           </section>
         )
       })}
       <div className="text-xs">
-        <strong>Execution waves</strong>
+        <strong>Order of steps</strong>
         {preview.waves.map((wave, index) => (
           <p key={index}>
             Wave {index + 1}: {wave.join(', ')}
           </p>
         ))}
         <p>
-          Independent calls preserve individual statuses. Failed dependencies
-          skip their dependent steps.
+          Each call has its own result. When a step fails, the steps that need it are skipped.
         </p>
         {preview.errors.map((message) => (
           <p key={message} role="alert" className="text-aurora-error">
@@ -497,7 +496,7 @@ export function WorkflowStepEditor({
                 ? step.params
                 : {
                     keys: Object.keys(step.params),
-                    values: 'Tool schema unavailable: sensitivity unresolved',
+                    values: "The tool's inputs are not available, so Labby can't tell if this is secret",
                   },
             })),
             null,

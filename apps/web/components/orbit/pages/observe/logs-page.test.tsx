@@ -31,7 +31,7 @@ test('Logs page has the prototype head, level chips, follow toggle and mono rows
       await act(async () => { element.dispatchEvent((new window.MouseEvent('click', { bubbles: true }) as unknown as Event)); await Promise.resolve() })
     }
     assert.equal(view.container.querySelector('h1')?.textContent, 'Logs')
-    assert.match(view.container.textContent ?? '', /Live control-plane and upstream events\./)
+    assert.match(view.container.textContent ?? '', /What Labby and your servers are doing, live./)
     assert.ok(view.container.querySelector('input[aria-label="Filter logs"][placeholder="Filter by server, tool or text"]'))
     const chips = [...view.container.querySelectorAll('[aria-label="Log levels"] button')].map((button) => button.textContent?.replace(/\d+$/, ''))
     assert.deepEqual(chips, ['All', 'Info', 'Warn', 'Error', 'Debug'])
@@ -75,7 +75,7 @@ test('Logs page has the prototype head, level chips, follow toggle and mono rows
     await click(chip('All'))
     assert.equal(requests.at(-1)?.params.levels, undefined)
     assert.equal(requests.at(-1)?.params.stop_after_limit, false)
-    assert.match(view.container.textContent ?? '', /source list complete for this retained-file query within the 1 MiB scan budget/i)
+    assert.match(view.container.textContent ?? '', /all sources are listed/i)
   } finally {
     await view.unmount()
     globalThis.fetch = previousFetch

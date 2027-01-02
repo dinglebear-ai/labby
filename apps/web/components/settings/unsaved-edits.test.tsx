@@ -287,14 +287,14 @@ test('Code Mode search choices are still there after another page was opened', a
 
   served = { ...config, search: { ...config.search, kinds: ['tool'] } }
   const changed = await open(t, <CodeModeSearchSettings />)
-  assert.match(changed.text(), /Server settings changed while you were editing/)
+  assert.match(changed.text(), /changed somewhere else while you were editing/)
   await changed.leave()
 
   served = { ...config, search: { ...config.search, kinds: config.search.kinds.filter((kind) => kind !== 'skill') } }
   const saved = await open(t, <CodeModeSearchSettings />)
   assert.equal(checked(saved), 'false')
   assert.match(saved.text(), /Saved settings apply/)
-  assert.doesNotMatch(saved.text(), /changed while you were editing/)
+  assert.doesNotMatch(saved.text(), /changed somewhere else while you were editing/)
 })
 
 test('settings saved after the page was left are no longer unsaved, whatever the server made of them', async (t) => {
@@ -414,10 +414,10 @@ test('the notice that search settings changed goes when the server holds the edi
   await page.press('Search Skills')
   served = { ...config, search: { ...config.search, kinds: ['tool'] } }
   await page.reload()
-  assert.match(page.text(), /changed while you were editing/)
+  assert.match(page.text(), /changed somewhere else while you were editing/)
   served = config
   await page.reload()
-  assert.doesNotMatch(page.text(), /changed while you were editing/)
+  assert.doesNotMatch(page.text(), /changed somewhere else while you were editing/)
   assert.match(page.text(), /Unsaved changes/)
 })
 

@@ -13,7 +13,7 @@ test('buildGatewayEndpointPreview returns http url for http gateways', () => {
   assert.equal(buildGatewayEndpointPreview(gateway), gateway.config.url)
 })
 
-test('buildGatewayEndpointPreview joins stdio command and args for stdio gateways', () => {
+test('buildGatewayEndpointPreview joins command and args for stdio gateways', () => {
   const gateway = mockGateways.find((item) => item.transport === 'stdio')
 
   assert.ok(gateway)

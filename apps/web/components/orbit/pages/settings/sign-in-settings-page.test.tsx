@@ -69,9 +69,9 @@ test("console labels the actual session state and does not invent a token config
   let requests = 0
   globalThis.fetch = async () => { requests += 1; throw new Error("No requests in this fixture") }
   const cases = [
-    [{ status: "unauthenticated", loginAvailable: false, bearerLoginAvailable: true }, ["Not offered", "Available", "No browser session"]],
+    [{ status: "unauthenticated", loginAvailable: false, bearerLoginAvailable: true }, ["Not offered", "Available", "Not signed in here"]],
     [{ status: "loading" }, ["Not reported", "Not reported", "Checking session…"]],
-    [{ status: "auth_error", message: "Example unavailable" }, ["Not reported", "Not reported", "Session unavailable"]],
+    [{ status: "auth_error", message: "Example unavailable" }, ["Not reported", "Not reported", "Sign-in state not known"]],
   ] as const
   for (const [state, expected] of cases) {
     __setBrowserSessionStateForTests(state)

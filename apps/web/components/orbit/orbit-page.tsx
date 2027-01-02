@@ -27,7 +27,7 @@ export function OrbitPageHead({
   eyebrow: string
   title: React.ReactNode
   sub?: React.ReactNode
-  badge?: { tone: OrbitTone; label: string; pulse?: boolean }
+  badge?: { tone: OrbitTone; label: string; icon?: LucideIcon; pulse?: boolean }
   actions?: React.ReactNode
 }) {
   return (
@@ -36,7 +36,7 @@ export function OrbitPageHead({
         <span className="orbit-page-eyebrow">{eyebrow}</span>
         <div className="orbit-page-title-row">
           <h1 className="orbit-page-title">{title}</h1>
-          {badge ? <OrbitBadge tone={badge.tone} pulse={badge.pulse}>{badge.label}</OrbitBadge> : null}
+          {badge ? <OrbitBadge tone={badge.tone} icon={badge.icon} pulse={badge.pulse}>{badge.label}</OrbitBadge> : null}
         </div>
         {sub ? <p className="orbit-page-sub">{sub}</p> : null}
       </div>
@@ -60,10 +60,12 @@ export function OrbitButton({
   )
 }
 
-export function OrbitBadge({ tone, pulse, children }: { tone: OrbitTone; pulse?: boolean; children: React.ReactNode }) {
+export function OrbitBadge({ tone, icon: Icon, pulse, children }: { tone: OrbitTone; icon?: LucideIcon; pulse?: boolean; children: React.ReactNode }) {
   return (
     <span className={`orbit-badge orbit-badge-${tone}`}>
-      <span className={`orbit-dot orbit-dot-${tone}${pulse ? ' orbit-pulse' : ''}`} aria-hidden="true" />
+      {Icon
+        ? <Icon size={12} strokeWidth={2.4} className={pulse ? 'orbit-pulse' : undefined} aria-hidden="true" />
+        : <span className={`orbit-dot orbit-dot-${tone}${pulse ? ' orbit-pulse' : ''}`} aria-hidden="true" />}
       {children}
     </span>
   )
@@ -416,7 +418,7 @@ export function OrbitInspector({
   title: string
   mono?: boolean
   meta?: string
-  badges?: Array<{ tone: OrbitTone; label: string }>
+  badges?: Array<{ tone: OrbitTone; label: string; icon?: LucideIcon }>
   big?: string
   bigLabel?: string
   bigTone?: 'accent' | 'warn'
@@ -444,12 +446,12 @@ export function OrbitInspector({
           <div className={`orbit-insp-title${mono ? ' mono' : ''}`} title={title}>{title}</div>
           {meta ? <span className="orbit-insp-meta">{meta}</span> : null}
         </div>
-        <button type="button" className="orbit-icon-btn" aria-label="Close inspector" title="Close — Esc" onClick={onClose}>
+        <button type="button" className="orbit-icon-btn" aria-label="Close details" title="Close — Esc" onClick={onClose}>
           <X size={16} strokeWidth={1.8} aria-hidden="true" />
         </button>
       </div>
       <div className="orbit-insp-body">
-        {badges.length ? <div className="orbit-insp-badges">{badges.map((badge) => <OrbitBadge key={badge.label} tone={badge.tone}>{badge.label}</OrbitBadge>)}</div> : null}
+        {badges.length ? <div className="orbit-insp-badges">{badges.map((badge) => <OrbitBadge key={badge.label} tone={badge.tone} icon={badge.icon}>{badge.label}</OrbitBadge>)}</div> : null}
         {big ? (
           <div className="orbit-insp-big">
             <span className={bigTone === 'warn' ? 'warn' : undefined}>{big}</span>

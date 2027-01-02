@@ -112,7 +112,7 @@ for (const [name, leave] of [['deleted', 'Delete step'], ['renamed', undefined]]
       await waitFor(() => assert.match(document.body.textContent!, /down/))
       assert.deepEqual(Object.keys(schemas), leave ? [] : ['read'])
       const added = [...document.querySelectorAll('section')].at(-1)!.textContent!
-      assert.match(added, /Parameters for host::restart/)
+      assert.match(added, /Inputs for host::restart/)
       assert.doesNotMatch(added, /attic/)
     } finally { await view.unmount(); globalThis.fetch = originalFetch }
   })

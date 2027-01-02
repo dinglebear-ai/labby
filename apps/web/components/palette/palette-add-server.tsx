@@ -26,7 +26,7 @@ import type { CreateGatewayInput } from '@/lib/types/gateway'
 
 const AUTH_PILLS: Array<{ key: PaletteAddAuth; label: string }> = [
   { key: 'none', label: 'None' },
-  { key: 'bearer', label: 'Bearer' },
+  { key: 'bearer', label: 'Access token' },
   { key: 'oauth', label: 'OAuth' },
 ]
 
@@ -58,7 +58,7 @@ export function PaletteAddServer({
       proxyPrompts,
     })
     if (!input) {
-      toast.error('Enter an endpoint URL or a runnable command first')
+      toast.error('Enter a web address or a command first')
       return
     }
     onSubmit(input)
@@ -80,7 +80,7 @@ export function PaletteAddServer({
             }
           }}
           placeholder="https://host/mcp  ·  uvx my-mcp-server"
-          aria-label="Command or endpoint"
+          aria-label="Command or web address"
         />
         {transport ? (
           <span className="pal-add-kind">
@@ -107,7 +107,7 @@ export function PaletteAddServer({
 
         {transport === 'http' ? (
           <div className="pal-add-col">
-            <span className="pal-add-label">Authentication</span>
+            <span className="pal-add-label">Sign-in</span>
             <div className="flex min-w-0 items-center gap-[5px]">
               {AUTH_PILLS.map((pill) => (
                 <button
@@ -126,7 +126,7 @@ export function PaletteAddServer({
                   value={tokenEnv}
                   onChange={(event) => setTokenEnv(event.target.value)}
                   placeholder="TOKEN_ENV_VAR"
-                  aria-label="Bearer token env var"
+                  aria-label="Access token variable"
                 />
               ) : null}
             </div>
@@ -159,7 +159,7 @@ export function PaletteAddServer({
               Options
             </span>
             <span className="pal-add-note">
-              Auth or env options appear once the transport is detected.
+              Options for signing in appear once Labby knows how to connect.
             </span>
           </div>
         ) : null}
@@ -168,13 +168,13 @@ export function PaletteAddServer({
       <div className="pal-add-foot">
         <PaletteSwitch
           label="Resources"
-          description="Proxy discovered MCP resources downstream."
+          description="Let agents use the resources this server has."
           checked={proxyResources}
           onToggle={() => setProxyResources((value) => !value)}
         />
         <PaletteSwitch
           label="Prompts"
-          description="Proxy discovered MCP prompts downstream."
+          description="Let agents use the prompts this server has."
           checked={proxyPrompts}
           onToggle={() => setProxyPrompts((value) => !value)}
         />
@@ -187,7 +187,7 @@ export function PaletteAddServer({
           onClick={submit}
         >
           {isSubmitting ? <Loader2 size={11} className="mr-1 inline animate-spin" /> : null}
-          Add &amp; Probe
+          Add &amp; check
         </button>
       </div>
     </div>

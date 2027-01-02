@@ -52,7 +52,7 @@ export async function bootstrapOwner(
 ): Promise<OwnerBootstrapOutcome> {
   const csrfToken = getSessionCsrfToken()
   if (!csrfToken) {
-    throw new OwnerBootstrapError(0, 'Your browser session has no CSRF token. Sign in again.', 'auth_failed')
+    throw new OwnerBootstrapError(0, 'Your sign-in is not complete. Sign in again.', 'auth_failed')
   }
   const response = await postWithEdgeRetries(
     {
@@ -75,7 +75,7 @@ export async function bootstrapOwner(
     const message =
       typeof payload?.message === 'string' && payload.message
         ? payload.message
-        : `Owner bootstrap failed (HTTP ${response.status}).`
+        : `Setup did not finish (HTTP ${response.status}).`
     if (response.status === 409) {
       // A conflict still opens the access store, and this identity may already
       // hold owner authority through another linked identity. Reload so a
@@ -85,7 +85,7 @@ export async function bootstrapOwner(
     throw new OwnerBootstrapError(response.status, message, kind)
   }
   if (payload?.status !== 'created' && payload?.status !== 'already_applied') {
-    throw new OwnerBootstrapError(response.status, 'Owner bootstrap returned an unexpected response.')
+    throw new OwnerBootstrapError(response.status, 'Setup got an answer it does not know.')
   }
   await loadBrowserSession()
   return payload.status
@@ -100,17 +100,17 @@ export function describeOwnerBootstrapError(error: unknown): string {
     return (
       `Labby's public address could not reach the server (HTTP ${error.status}). ` +
       'This is a network problem between the edge proxy and your server, not your input. ' +
-      'Try again; repeating owner bootstrap is safe.'
+      'Try again. Doing it twice does no harm.'
     )
   }
   switch (error.kind) {
     case 'conflict':
       return (
-        'This Labby already has an owner with different setup names or a different sign-in identity. ' +
+        'This Labby already has an owner, with other names or another sign-in. ' +
         'Enter the organization and project names from the original setup, signed in as the original owner.'
       )
     case 'forbidden':
-      return 'Only the configured Labby admin account can complete owner bootstrap. Sign in with that account.'
+      return "Only Labby’s admin account can become the owner. Sign in with that account."
     case 'validation_failed':
       return 'Enter an organization name and a project name of 128 characters or fewer.'
     default:

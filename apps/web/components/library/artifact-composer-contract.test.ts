@@ -16,7 +16,7 @@ test('Creator exposes a dedicated icon-only new-artifact action', () => {
 
 test('Creator renders the official per-kind frontmatter field registry', () => {
   assert.match(source, /artifactFrontmatterFields\(kind\)/)
-  assert.match(source, /Official frontmatter fields/)
+  assert.match(source, /Official fields/)
   assert.match(source, /field\.ecosystem === 'Claude'/)
   assert.match(source, /field\.ecosystem === 'Codex'/)
 })

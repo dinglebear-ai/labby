@@ -32,5 +32,5 @@ test('accepts CRLF delimiters and retains original diagnostic offsets', () => {
 })
 
 test('does not accept a delimiter prefix as a closing delimiter', () => {
-  assert.match(validateClaudeFrontmatter('skills/tdd.md', '---\nname: tdd\n---invalid\nBody')[0].message, /Expected YAML/)
+  assert.match(validateClaudeFrontmatter('skills/tdd.md', '---\nname: tdd\n---invalid\nBody')[0].message, /start with a block between --- lines/)
 })

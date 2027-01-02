@@ -124,7 +124,7 @@ test('fetchDashboardMetrics surfaces retained-observability failure without disc
     assert.equal(result.collected.surfaces, false)
     assert.equal(result.collected.fan_out, false)
     assert.equal(result.warnings?.length, 1)
-    assert.match(result.warnings?.[0] ?? '', /Retained observability is unavailable/)
+    assert.match(result.warnings?.[0] ?? '', /Labby's records could not be read/)
   } finally {
     globalThis.fetch = originalFetch
   }
@@ -560,14 +560,14 @@ test('failed retained-log query has a minute cooldown without being cached as su
     const { createDashboardMetricsSampler } = await import('./dashboard-metrics-sampler.ts')
     const sampler = createDashboardMetricsSampler()
     const first = await sampler.fetch('1h')
-    assert.match(first.warnings?.[0] ?? '', /Retained observability is unavailable/)
+    assert.match(first.warnings?.[0] ?? '', /Labby's records could not be read/)
     const second = await sampler.fetch('1h')
     assert.equal(logRequests, 1)
-    assert.match(second.warnings?.[0] ?? '', /Retained observability is unavailable/)
+    assert.match(second.warnings?.[0] ?? '', /Labby's records could not be read/)
     t.mock.timers.tick(60_000)
     const recovered = await sampler.fetch('1h')
     assert.equal(logRequests, 2)
-    assert.match(recovered.sampleProvenance ?? '', /bounded sample/)
+    assert.match(recovered.sampleProvenance ?? '', /They are not complete/)
     assert.equal(recovered.warnings?.length ?? 0, 0)
   } finally {
     globalThis.fetch = originalFetch

@@ -1,6 +1,6 @@
 import type { Gateway } from '@/lib/types/gateway'
 import { gatewayDisplayName } from '@/lib/gateway-display-name'
-import { describeGatewayOperationalState } from '@/lib/gateway-operational-state'
+import { describeGatewayOperationalState, showsAsConnected } from '@/lib/gateway-operational-state'
 
 export type GatewayPrimaryLens = 'enabled' | 'configured' | 'healthy' | 'disconnected' | 'degraded' | 'attention'
 export type GatewayStatusFacet = 'configured' | 'healthy' | 'disconnected' | 'enabled' | 'disabled'
@@ -46,7 +46,7 @@ export function matchesGatewayStatusFacet(
   const enabled = gateway.enabled ?? true
   const operational = describeGatewayOperationalState(gateway)
   if (gateway.configured ?? true) actual.add('configured')
-  if (operational.kind === 'healthy') actual.add('healthy')
+  if (showsAsConnected(operational)) actual.add('healthy')
   if (operational.kind === 'disconnected') actual.add('disconnected')
   if (enabled) actual.add('enabled')
   if (!enabled) actual.add('disabled')
@@ -94,7 +94,7 @@ export function filterGateways(gateways: Gateway[], state: GatewayFilterState): 
       return false
     }
     const operational = describeGatewayOperationalState(gateway)
-    if (state.primaryLens === 'healthy' && operational.kind !== 'healthy') return false
+    if (state.primaryLens === 'healthy' && !showsAsConnected(operational)) return false
     if (state.primaryLens === 'disconnected' && operational.kind !== 'disconnected') return false
     if (state.primaryLens === 'degraded' && operational.kind !== 'degraded') return false
     if (state.primaryLens === 'attention' && !operational.needsAttention) return false

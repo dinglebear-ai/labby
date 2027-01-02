@@ -660,6 +660,8 @@ jobs:
         run: bash scripts/check-version-sync.sh
       - name: Check Rust toolchain sync
         run: bash scripts/check-rust-toolchain-sync.sh
+      - name: Check that every copy of the colors is the same
+        run: python3 scripts/colors.py --check
       # cargo fmt never invokes rustc, so skip the full setup-rust-kache
       # composite (apt preflight + cache wiring) and install only rustfmt.
       # The fleet may expose read-only runner-global Rust homes, so retain the

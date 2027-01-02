@@ -76,8 +76,8 @@ test('Phoenix opens an explicit unavailable session panel without simulated send
     assert.ok(document.querySelector('[aria-label="Phoenix session"]') === null, 'Phoenix starts closed')
     await act(async () => openPhoenix())
     const panel = document.querySelector('[aria-label="Phoenix session"]'); assert.ok(panel)
-    assert.match(panel.textContent ?? '', /Session execution is unavailable/)
-    assert.match(panel.textContent ?? '', /runs on this Labby's agent host/)
+    assert.match(panel.textContent ?? '', /Running this is not available/)
+    assert.match(panel.textContent ?? '', /runs on the computer that runs this Labby’s agents/)
     assert.ok(panel.querySelector('textarea') === null)
     assert.ok(panel.querySelector('button[aria-label="Send"]') === null)
     assert.ok(panel.querySelector('button[aria-label="Send message"]') === null)
@@ -107,10 +107,10 @@ test('Phoenix says why it is unavailable: no agent account, or an agent host it 
   }
   try {
     phoenixTestHost.status = async () => ({ available: false, reason: 'You have no Claude or Codex account here.' })
-    assert.match(await shown(), /Session execution is unavailable.*You have no Claude or Codex account here\./)
+    assert.match(await shown(), /Running this is not available.*You have no Claude or Codex account here\./)
     phoenixTestHost.status = async () => { throw new Error('socket refused') }
     globalThis.fetch = (async () => new Response(JSON.stringify({ message: 'not found' }), { status: 404 })) as typeof fetch
-    assert.match(await shown(), /This Labby does not run the agent host/)
+    assert.match(await shown(), /This Labby does not run the agent service/)
   } finally {
     phoenixTestHost.status = originalStatus
     globalThis.fetch = originalFetch
@@ -174,7 +174,7 @@ test('Phoenix without an agent account links to the page that adds one, for as l
     phoenixTestHost.status = async () => { throw new Error('socket refused') }
     globalThis.fetch = (async () => new Response(JSON.stringify({ message: 'not found' }), { status: 404 })) as typeof fetch
     await toggle()
-    assert.match(panel()?.textContent ?? '', /This Labby does not run the agent host/)
+    assert.match(panel()?.textContent ?? '', /This Labby does not run the agent service/)
     assert.deepEqual(links(), [['View agents', '/agents']])
     phoenixTestHost.status = status
     await toggle()
@@ -380,7 +380,7 @@ test('Phoenix sends a real turn through the agent host and renders the reply', a
     if (body.action === 'phoenix.models.list') return new Response(JSON.stringify({ models: [{ id: 'gpt', model: 'gpt', displayName: 'GPT', description: 'Fast model', isDefault: true }] }), { status: 200 })
     if (body.action === 'phoenix.session.list') return new Response(JSON.stringify({ sessions: [] }), { status: 200 })
     if (body.action === 'phoenix.session.start') return new Response(JSON.stringify({ session_id: 'phoenix-1', status: 'ready', messages: [] }), { status: 200 })
-    return new Response(JSON.stringify({ session_id: 'phoenix-1', status: 'ready', messages: [{ role: 'user', text: 'Is Labby healthy?' }, { role: 'assistant', text: 'The gateway is healthy.' }], events: [{ method: 'thread/tokenUsage/updated', params: { tokenUsage: { total: { totalTokens: 4096 }, modelContextWindow: 200_000 } } }] }), { status: 200 })
+    return new Response(JSON.stringify({ session_id: 'phoenix-1', status: 'ready', messages: [{ role: 'user', text: 'Is Labby connected?' }, { role: 'assistant', text: 'The gateway is connected.' }], events: [{ method: 'thread/tokenUsage/updated', params: { tokenUsage: { total: { totalTokens: 4096 }, modelContextWindow: 200_000 } } }] }), { status: 200 })
   }) as typeof fetch
   const { PhoenixAvailability } = await import('./console-global-tools.tsx')
   const { renderClient } = await import('../../lib/testing/dom-test-utils.tsx')
@@ -391,8 +391,8 @@ test('Phoenix sends a real turn through the agent host and renders the reply', a
     const panel = document.querySelector('[aria-label="Phoenix session"]'); assert.ok(panel)
     assert.equal(panel.querySelector('[title="Click to rename"]')?.textContent, 'Phoenix')
     assert.ok(panel.querySelector('[aria-label^="Context usage"]') === null, 'no meter before the session reports usage')
-    assert.match(panel.textContent ?? '', /Connected to this Labby's agent host/)
-    assert.match(panel.querySelector('.phoenix-composer-bar')?.textContent ?? '', /Agent host/)
+    assert.match(panel.textContent ?? '', /Connected to this Labby's agent service/)
+    assert.match(panel.querySelector('.phoenix-composer-bar')?.textContent ?? '', /Agent service/)
     assert.equal(panel.querySelector('textarea')?.getAttribute('placeholder'), 'Ask a follow-up, / for commands', 'nothing completes “@” before there is a chat')
     assert.equal(panel.querySelectorAll('button').length >= 5, true)
     assert.ok(panel.querySelector('button[aria-label="Switch Phoenix thread"]'))
@@ -403,13 +403,13 @@ test('Phoenix sends a real turn through the agent host and renders the reply', a
     assert.ok(input)
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set
-      setter?.call(input, 'Is Labby healthy?')
-      input.dispatchEvent(new window.InputEvent('input', { bubbles: true, data: 'Is Labby healthy?' }) as unknown as Event)
+      setter?.call(input, 'Is Labby connected?')
+      input.dispatchEvent(new window.InputEvent('input', { bubbles: true, data: 'Is Labby connected?' }) as unknown as Event)
     })
     await act(async () => input.form!.requestSubmit())
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
     assert.deepEqual(actions.filter((action) => action !== 'phoenix.session.list'), ['phoenix.status', 'phoenix.models.list', 'phoenix.session.start', 'phoenix.turn.send'])
-    assert.match(panel.textContent ?? '', /The gateway is healthy/)
+    assert.match(panel.textContent ?? '', /The gateway is connected/)
     assert.equal(panel.querySelectorAll('[data-phoenix-message]').length, 2)
     assert.ok(panel.querySelector('[aria-label="Context usage 2% (4,096 / 200,000 tokens)"]'))
     assert.ok(panel.querySelector('button[aria-label="Edit message"]'))
@@ -476,7 +476,7 @@ test('a question keeps what was typed until its answer is sent, in its own chat,
     models: async () => ({ models: [{ model: 'claude', displayName: 'Claude' }] }),
     list: async () => ({ sessions: [{ session_id: 's2', title: 'Other chat', preview: '', message_count: 1, turn_status: 'ready' }] }),
     start: async () => session(false),
-    send: () => new Promise((_resolve, reject) => { drop = () => reject(new Error('The agent host connection closed')) }),
+    send: () => new Promise((_resolve, reject) => { drop = () => reject(new Error('The agent service connection closed')) }),
     read: async (id: string) => { reads += 1; return session(true, id) },
     answerInput: async (...answer: unknown[]) => { sent.push(answer); if (fail) throw new Error('The connection dropped') },
   })
@@ -1325,7 +1325,7 @@ test('a suggestion chip sends a turn, and the reply shows its tool calls and con
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
     const panel = document.querySelector('[aria-label="Phoenix session"]'); assert.ok(panel)
     const chips = [...panel.querySelectorAll<HTMLButtonElement>('[aria-label="Suggested prompts"] button')]
-    assert.deepEqual(chips.map((chip) => chip.textContent), ['Summarise gateway health', 'What changed in the last hour?', 'Which servers are offline?'])
+    assert.deepEqual(chips.map((chip) => chip.textContent), ['Say how everything is doing', 'What changed in the last hour?', 'Which servers are offline?'])
     await act(async () => { chips[1].click(); await new Promise((resolve) => setTimeout(resolve, 20)) })
     assert.deepEqual(requests.filter((request) => request.action.startsWith('phoenix.session.start') || request.action === 'phoenix.turn.send').map((request) => request.action), ['phoenix.session.start', 'phoenix.turn.send'])
     assert.equal(requests.find((request) => request.action === 'phoenix.turn.send')?.params?.input, 'What changed in the last hour?')

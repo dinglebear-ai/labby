@@ -14,10 +14,10 @@ export function capabilityValue(status: GatewayStatus, kind: CapabilityKind): Ca
 }
 export function capabilityLabel(status: GatewayStatus, kind: CapabilityKind): string {
   const value = capabilityValue(status, kind)
-  if (value.state === 'unknown') return 'Not discovered'
-  if (value.state === 'failed') return 'Discovery failed'
-  if (value.discovered === null || value.exposed === null) return 'Not discovered'
-  return `${value.exposed}/${value.discovered}${value.state === 'stale' ? ' · stale' : ''}`
+  if (value.state === 'unknown') return 'Not read yet'
+  if (value.state === 'failed') return 'Could not be read'
+  if (value.discovered === null || value.exposed === null) return 'Not read yet'
+  return `${value.exposed}/${value.discovered}${value.state === 'stale' ? ' · old' : ''}`
 }
 export function capabilityDescription(status: GatewayStatus, kind: CapabilityKind): string {
   const value = capabilityValue(status, kind)
@@ -26,7 +26,7 @@ export function capabilityDescription(status: GatewayStatus, kind: CapabilityKin
 }
 export function capabilityScopeLabel(status: GatewayStatus): string | undefined {
   const scope = status.capability_observation?.scope
-  return scope === 'credential' ? 'Credential catalog' : scope === 'global' ? 'Shared catalog' : undefined
+  return scope === 'credential' ? 'Keys and passwords' : scope === 'global' ? 'Shared by everyone' : undefined
 }
 export function summarizeCapabilities(statuses: GatewayStatus[], kind: CapabilityKind) {
   return statuses.reduce((sum, status) => {

@@ -51,11 +51,11 @@ test('folder pagination accepts one request at a time and clears a recovered pag
     await act(async () => { more()!.click(); more()!.click() })
     assert.deepEqual(cursors, ['a'], 'a synchronous guard rejects repeated pagination clicks')
     await act(async () => pending[0]!(Response.json({ kind: 'busy', message: 'retry' }, { status: 429 })))
-    await waitFor(() => assert.match(view.container.textContent || '', /Folder catalog unavailable/))
+    await waitFor(() => assert.match(view.container.textContent || '', /The list of folders is not available/))
     await act(async () => more()!.click())
     await act(async () => pending[1]!(Response.json({ folders: [{ folder: 'b', file_count: 1 }], next_cursor: null })))
     await waitFor(() => assert.match(view.container.textContent || '', /b \(1\)/))
-    assert.doesNotMatch(view.container.textContent || '', /Folder catalog unavailable/)
+    assert.doesNotMatch(view.container.textContent || '', /The list of folders is not available/)
     assert.ok(more() === undefined)
   } finally { await view.unmount() }
 })
@@ -312,7 +312,7 @@ test('Stash bounds overlapping upload batches to two workers and rejects overflo
   assert.equal(maxActive, 2)
 
   await drop(['overflow-a.txt', 'overflow-b.txt'])
-  assert.match(view.container.textContent || '', /2 files not queued; the upload queue holds 8/)
+  assert.match(view.container.textContent || '', /2 files left out\. You can upload 8 at a time/)
   for (const name of accepted) assert.match(view.container.textContent || '', new RegExp(name))
   assert.doesNotMatch(view.container.textContent || '', /overflow-a\.txt|overflow-b\.txt/)
 
@@ -521,8 +521,8 @@ test('installation and unbound project workspaces render an explicit unsupported
     let fetched = 0
     globalThis.fetch = async () => { fetched += 1; return Response.json({ files: [file('leak')], next_cursor: null }) }
     const view = await renderClient(<StashPage />)
-    await waitFor(() => assert.match(view.container.querySelector('[role="alert"]')?.textContent || '', /Stash is not available in this workspace/))
-    assert.match(view.container.textContent || '', /Switch to a Personal or Team workspace/)
+    await waitFor(() => assert.match(view.container.querySelector('[role="alert"]')?.textContent || '', /There is no Stash here/))
+    assert.match(view.container.textContent || '', /Switch to your own space or to a team/)
     assert.doesNotMatch(view.container.textContent || '', /leak\.txt/)
     assert.equal(fetched, 0, `no stash request may be sent for the ${activeOwner.kind} workspace`)
     await view.unmount()

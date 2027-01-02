@@ -83,7 +83,7 @@ export function RequestsPage(): React.ReactElement {
           minWidth={640}
           empty={error ? 'Requests could not be read.' : pairings === undefined ? 'Loading requests…' : all.length === 0 ? 'No agent is waiting on you.' : undefined}
         />
-        <p className="hs-not-reported">Browser pairing is the only request feed this gateway reports. Phoenix and Agent approvals are not listed here yet.</p>
+        <p className="hs-not-reported">Browser pairing is the only request feed this Labby reports. Phoenix and Agent approvals are not listed here yet.</p>
       </div>
     </>
   )

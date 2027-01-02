@@ -28,7 +28,7 @@ const SKILL_STATUS: Record<SourceSkill['status'], { label: string; tone: OrbitTo
   unlisted: { label: 'Code Mode only', tone: 'neutral' },
   off: { label: 'Off', tone: 'neutral' },
   shadowed: { label: 'Shadowed', tone: 'neutral' },
-  invalid: { label: 'Invalid', tone: 'error' },
+  invalid: { label: 'Not right', tone: 'error' },
 }
 
 /** Every skill across every source, in source precedence order. */
@@ -43,7 +43,7 @@ export const MIN_INTERVAL_SECS = 30
 /** One status per source, in the Orbit badge vocabulary. */
 export function skillSourceStatus(source: SkillSource): { label: string; tone: OrbitTone; failing: boolean } {
   if (source.syncing) return { label: 'Syncing', tone: 'accent', failing: false }
-  if (source.last_error) return { label: source.commit ? 'Sync failing' : 'Failing', tone: 'error', failing: true }
+  if (source.last_error) return { label: source.commit ? 'Updates fail' : 'Failing', tone: 'error', failing: true }
   if (!source.commit) return { label: 'Pending', tone: 'warn', failing: false }
   return { label: 'Synced', tone: 'success', failing: false }
 }
@@ -119,7 +119,7 @@ export function SkillSourcesPage() {
       setSources(next)
       setError(null)
     } catch (cause) {
-      if (!signal?.aborted) setError(getErrorMessage(cause, 'Unable to load skill sources.'))
+      if (!signal?.aborted) setError(getErrorMessage(cause, 'The skill sources could not be loaded.'))
     } finally {
       if (!signal?.aborted) setLoading(false)
     }
@@ -167,7 +167,7 @@ export function SkillSourcesPage() {
   const syncAll = () => run('sync-all', () => syncSkillSources(), (next) => {
     const failed = next.filter((item) => item.last_error)
     if (failed.length) {
-      toast.error(`${failed.length} of ${next.length} sources failed to fetch`)
+      toast.error(`${failed.length} of ${next.length} sources could not be read`)
       return ''
     }
     return `${next.length} sources up to date`
@@ -232,13 +232,13 @@ export function SkillSourcesPage() {
           eyebrow="Gateway"
           title="Skills"
           badge={sources.length ? { tone: failingCount ? 'error' : 'success', label: `${skillCount} skills from ${sources.length} ${sources.length === 1 ? 'repo' : 'repos'}` } : undefined}
-          sub="Git repositories whose skills this gateway serves to every client. Labby checks each repo on its cadence and publishes new commits without a restart."
+          sub="Git repositories whose skills this Labby gives to all your apps. Labby looks for changes by itself, and you don't have to restart it."
           actions={<>
             <div className="orbit-chips" role="group" aria-label="View">
               <button type="button" className="orbit-filter-chip" aria-pressed={view === 'repos'} onClick={() => setView('repos')}>Repositories<span className="orbit-chip-count">{sources.length}</span></button>
               <button type="button" className="orbit-filter-chip" aria-pressed={view === 'skills'} onClick={() => setView('skills')}>All skills<span className="orbit-chip-count">{skillRows.length}</span></button>
             </div>
-            <OrbitButton icon={busy === 'sync-all' ? <Loader2 className="animate-spin" /> : <RefreshCw />} disabled={busy !== null || sources.length === 0} onClick={() => void syncAll()}>Sync all</OrbitButton>
+            <OrbitButton icon={busy === 'sync-all' ? <Loader2 className="animate-spin" /> : <RefreshCw />} disabled={busy !== null || sources.length === 0} onClick={() => void syncAll()}>Update all</OrbitButton>
             <OrbitButton tone="primary" icon={<Plus />} onClick={() => setAdding(true)}>Add repository</OrbitButton>
           </>}
         />
@@ -249,7 +249,7 @@ export function SkillSourcesPage() {
           placeholder={view === 'repos' ? 'Filter repositories and skills' : 'Filter skills by name, description or repository'}
           chips={view === 'repos'
             ? [{ id: 'all', label: 'All', count: sources.length }, { id: 'failing', label: 'Failing', count: failingCount }]
-            : [{ id: 'all', label: 'All', count: skillRows.length }, { id: 'served', label: 'Served', count: skillChipCount('served') }, { id: 'unlisted', label: 'Code Mode only', count: skillChipCount('unlisted') }, { id: 'off', label: 'Off', count: skillChipCount('off') }, { id: 'shadowed', label: 'Shadowed', count: skillChipCount('shadowed') }, { id: 'invalid', label: 'Invalid', count: skillChipCount('invalid') }]}
+            : [{ id: 'all', label: 'All', count: skillRows.length }, { id: 'served', label: 'Served', count: skillChipCount('served') }, { id: 'unlisted', label: 'Code Mode only', count: skillChipCount('unlisted') }, { id: 'off', label: 'Off', count: skillChipCount('off') }, { id: 'shadowed', label: 'Shadowed', count: skillChipCount('shadowed') }, { id: 'invalid', label: 'Not right', count: skillChipCount('invalid') }]}
           active={view === 'repos' ? chip : skillChip}
           onChip={(id) => (view === 'repos' ? setChip(id as SourceChip) : setSkillChip(id as SkillChip))}>
           <OrbitButton tone="ghost" aria-label="Refresh" title="Refresh" icon={loading ? <Loader2 className="animate-spin" /> : <RefreshCw />} disabled={loading} onClick={() => void load()} />
@@ -261,7 +261,7 @@ export function SkillSourcesPage() {
             rowKey={({ source, skill }) => `${source.name}/${skill.name}`}
             rowLabel={({ source, skill }) => `${skill.name} from ${source.name}, ${SKILL_STATUS[skill.status].label}`}
             onOpen={setReading}
-            empty={loading ? 'Loading skills…' : skillRows.length === 0 ? 'No skills yet. Add a repository, or sync one that has not been fetched.' : undefined}
+            empty={loading ? 'Loading skills…' : skillRows.length === 0 ? 'No skills yet. Add a repository, or update one that has not been read.' : undefined}
           />
         ) : <OrbitTable
           columns={columns}
@@ -269,7 +269,7 @@ export function SkillSourcesPage() {
           rowKey={(source) => source.name}
           rowLabel={(source) => `${source.name}, ${skillSourceStatus(source).label}`}
           onOpen={setDetail}
-          empty={loading ? 'Loading skill sources…' : error && sources.length === 0 ? 'Skill sources could not be loaded.' : sources.length === 0 ? 'No repositories yet. Add one to serve its skills from this gateway.' : undefined}
+          empty={loading ? 'Loading skill sources…' : error && sources.length === 0 ? 'Skill sources could not be loaded.' : sources.length === 0 ? 'No repositories yet. Add one to serve its skills from this Labby.' : undefined}
           trailing={(source) => (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -277,7 +277,7 @@ export function SkillSourcesPage() {
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 <DropdownMenuItem onClick={() => setDetail(source)}>Details</DropdownMenuItem>
-                <DropdownMenuItem onClick={() => void syncOne(source)}><RefreshCw className="size-3.5" />Sync now</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => void syncOne(source)}><RefreshCw className="size-3.5" />Update now</DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem variant="destructive" onClick={() => setRemoving(source)}><Trash2 className="size-3.5" />Remove repository</DropdownMenuItem>
               </DropdownMenuContent>
@@ -347,7 +347,7 @@ export function SkillSourcesPage() {
 
       <Dialog open={adding} onOpenChange={(open) => { setAdding(open); if (!open) { setForm(EMPTY_FORM); setNameEdited(false) } }}>
         <DialogContent className="max-w-lg">
-          <DialogHeader><DialogTitle>Add skills repository</DialogTitle><DialogDescription>Labby fetches the repository with this host&apos;s git and finds its skills wherever they are kept: skills/, plugins, .agents, .claude and other tool folders. A skill found twice is served once. Private repositories use the host&apos;s git credentials or SSH agent; never put a token in the URL.</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>Add skills repository</DialogTitle><DialogDescription>Labby reads the repository with this machine&apos;s git and finds its skills wherever they are kept: skills/, plugins, .agents, .claude and other tool folders. A skill found twice is served once. Private repositories use the host&apos;s git credentials or SSH agent; never put a token in the URL.</DialogDescription></DialogHeader>
           <div className="grid gap-3">
             <div className="grid gap-1.5"><Label htmlFor="skill-source-url">Repository URL</Label><Input id="skill-source-url" value={form.url} placeholder="https://github.com/org/agent-skills.git" onChange={(event) => { const url = event.target.value; setForm({ ...form, url, name: nameEdited ? form.name : suggestSourceName(url) }) }} /></div>
             <div className="grid gap-1.5"><Label htmlFor="skill-source-name">Name</Label><Input id="skill-source-name" value={form.name} placeholder="agent-skills" onChange={(event) => { setNameEdited(true); setForm({ ...form, name: event.target.value }) }} /></div>
@@ -369,7 +369,7 @@ export function SkillSourcesPage() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Remove {removing?.name}?</AlertDialogTitle>
-            <AlertDialogDescription>Its {removing?.skills.length ?? 0} skills stop being served to clients right away, and the local copy of the repository is deleted. The repository itself is not touched.</AlertDialogDescription>
+            <AlertDialogDescription>Its {removing?.skills.length ?? 0} skills disappear from your apps right away, and the local copy of the repository is deleted. The repository itself is not touched.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>

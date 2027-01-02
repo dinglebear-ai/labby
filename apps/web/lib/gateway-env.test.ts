@@ -30,11 +30,11 @@ test('validateBearerTokenEnvName rejects raw GitHub token values', () => {
 test('validateBearerTokenEnvName rejects invalid env var syntax', () => {
   assert.equal(
     validateBearerTokenEnvName('MY API TOKEN'),
-    'Bearer token env var must be a valid environment variable name.',
+    'The access token variable must be a valid environment variable name.',
   )
   assert.equal(
     validateBearerTokenEnvName('https://example.com'),
-    'Bearer token env var must be a valid environment variable name.',
+    'The access token variable must be a valid environment variable name.',
   )
 })
 

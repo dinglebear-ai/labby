@@ -172,7 +172,7 @@ function ConsoleShellFrame({
     <div
       className="console-root orbit-root"
       data-sheet-open={sheetOpen ? 'true' : undefined}
-      data-screen-label="Gateway Console"
+      data-screen-label="Labby"
       data-phoenix-docked={phoenixDocked ? 'left' : undefined}
     >
       <React.Suspense fallback={null}><OpenPageHref onChange={rememberHref} /></React.Suspense>
@@ -219,7 +219,7 @@ function ConsoleShellFrame({
       {inspector ? (
         <aside
           data-orbit-inspector
-          aria-label="Inspector"
+          aria-label="Details"
           className="orbit-glass orbit-inspector"
         >
           {inspector}

@@ -57,7 +57,7 @@ export function UsageCallCards({
           key={call.id}
           role={onSelectCall ? 'button' : undefined}
           tabIndex={onSelectCall ? 0 : undefined}
-          aria-label={onSelectCall ? `Inspect call ${[call.tool, call.action].filter(Boolean).join('.')}` : undefined}
+          aria-label={onSelectCall ? `Details of call ${[call.tool, call.action].filter(Boolean).join('.')}` : undefined}
           onClick={(event) => {
             if (onSelectCall && !(event.target as HTMLElement).closest('a')) onSelectCall(call)
           }}
@@ -71,7 +71,7 @@ export function UsageCallCards({
         >
           <div className="flex min-w-0 items-start justify-between gap-3">
             <div className="min-w-0">
-              <Link href={usageTraceHref(call.tool)} aria-label={`View traces for ${call.tool}`} className="block truncate rounded font-mono text-[12px] font-semibold text-aurora-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aurora-accent-primary">{call.tool}</Link>
+              <Link href={usageTraceHref(call.tool)} aria-label={`View the steps of ${call.tool}`} className="block truncate rounded font-mono text-[12px] font-semibold text-aurora-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-aurora-accent-primary">{call.tool}</Link>
               {call.action || (call.capability && call.capability !== 'tools') ? (
                 <p className="truncate font-mono text-[11px] text-aurora-text-muted">
                   {[call.capability && call.capability !== 'tools' ? call.capability : null, call.action].filter(Boolean).join(' · ')}
@@ -82,8 +82,8 @@ export function UsageCallCards({
           </div>
           <div className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 text-[11px]">
             <div className="min-w-0">
-              <div className="uppercase tracking-[0.08em] text-aurora-text-muted">Scope</div>
-              <div className="truncate text-aurora-text-primary">{call.subject_scoped ? 'OAuth subject' : 'Shared'}</div>
+              <div className="uppercase tracking-[0.08em] text-aurora-text-muted">Permission</div>
+              <div className="truncate text-aurora-text-primary">{call.subject_scoped ? 'Signed-in account' : 'Shared'}</div>
             </div>
             <div>
               <div className="uppercase tracking-[0.08em] text-aurora-text-muted">Outcome</div>
@@ -93,7 +93,7 @@ export function UsageCallCards({
               </span>
             </div>
             <div>
-              <div className="uppercase tracking-[0.08em] text-aurora-text-muted">Latency</div>
+              <div className="uppercase tracking-[0.08em] text-aurora-text-muted">Response time</div>
               <div className="font-mono text-aurora-text-primary">{formatDuration(call.elapsed_ms)}</div>
             </div>
             <div>

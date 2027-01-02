@@ -30,7 +30,7 @@ test("each manage-mode row edits only its own draft, never saves directly", asyn
       onSaveChanges={() => { saves += 1 }} onCancelChanges={() => {}} />
   }
   const view = await renderClient(<Fixture manageMode={false} />)
-  const controls = (name: string) => [...view.container.querySelectorAll<HTMLButtonElement>(`[role="switch"][aria-label="Draft exposure for ${name}"]`)]
+  const controls = (name: string) => [...view.container.querySelectorAll<HTMLButtonElement>(`[role="switch"][aria-label="Share ${name}"]`)]
   try {
     assert.equal(controls("example-read").length, 0)
     await view.rerender(<Fixture manageMode />)

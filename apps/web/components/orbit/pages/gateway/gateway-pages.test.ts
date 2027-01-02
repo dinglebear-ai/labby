@@ -17,7 +17,7 @@ test('import queue status follows the scan flags', () => {
   assert.equal(importStatus(scanned({ already_configured: true })).label, 'Imported')
 })
 
-test('connected clients map onto the supported setup targets by self-reported name', () => {
+test('connected apps map onto the supported setup targets by self-reported name', () => {
   const client = (client_name: string | null): ConnectedClient => ({ subject: null, authorized_client_id: null, client_name, client_version: null, transport: 'http', connected_at: '2026-12-04T00:00:00Z' })
   assert.equal(setupTargetFor(client('codex-mcp-client')), 'codex')
   assert.equal(setupTargetFor(client('claude-code')), 'claude-code')

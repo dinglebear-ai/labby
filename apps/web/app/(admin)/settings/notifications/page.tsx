@@ -26,7 +26,7 @@ export default function NotificationsSettingsPage(): React.ReactElement {
       })
       .catch((reason: unknown) => {
         if (controller.signal.aborted || feedRequest.current !== controller || isAbortError(reason)) return
-        setFeedError(reason instanceof Error ? reason.message : 'notification feed unavailable')
+        setFeedError(reason instanceof Error ? reason.message : 'Notifications can’t be shown')
       })
   }, [])
 
@@ -43,7 +43,7 @@ export default function NotificationsSettingsPage(): React.ReactElement {
       <SettingsPageHead />
       <SettingsCard
         title="Recent notifications"
-        description="Events this gateway stored earlier. Labby no longer has a monitor that adds new ones."
+        description="Events this Labby stored earlier. Labby no longer has a monitor that adds new ones."
         action={<Button size="sm" variant="outline" onClick={() => loadNotifications()}><RefreshCw className="size-4" />Refresh</Button>}
       >
         {feedError ? <p role="alert" className="p-4 text-xs text-aurora-error">{feedError}</p> : null}

@@ -21,7 +21,7 @@ export function AdvancedReadOnlyBlock({
 }): React.ReactElement {
   return (
     <SettingsCard
-      title="Read-only advanced config"
+      title="Advanced settings, to look at only"
       description="Complex and dangerous settings are visible here redacted. Typed editors are separate follow-up work."
     >
       {groupFields(fields, schema?.groups).map((group) => (

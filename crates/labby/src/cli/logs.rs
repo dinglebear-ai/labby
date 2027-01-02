@@ -18,38 +18,38 @@ pub struct LogsArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum LogsCommand {
-    /// Read the systemd deployment journal. Select --follow to stream; no rolling-file fallback.
+    /// Read the system's log of the service. Add --follow to keep watching.
     Journal(JournalArgs),
 }
 
 #[derive(Debug, Args)]
 pub struct LogQueryArgs {
-    /// Maximum local log entries to return, from 1 through 1000.
+    /// How many entries to show at most, from 1 to 1000.
     #[arg(short = 'n', long, default_value_t = 200, value_parser = clap::value_parser!(u16).range(1..=1000))]
     pub lines: u16,
-    /// Filter by severity.
+    /// Show only entries this serious.
     #[arg(long, value_parser = ["error", "warn", "info", "debug", "trace"], ignore_case = true)]
     pub level: Option<String>,
-    /// Filter structured service names.
+    /// Show only these services.
     #[arg(long)]
     pub service: Option<String>,
-    /// Filter structured action names.
+    /// Show only these actions.
     #[arg(long)]
     pub action: Option<String>,
-    /// Match text or a request ID across redacted fields.
+    /// Find a text or a request ID. Secrets are hidden.
     #[arg(long)]
     pub query: Option<String>,
-    /// Restrict results to a matching rolling-log filename.
+    /// Look only in log files with this name.
     #[arg(long)]
     pub file: Option<String>,
 }
 
 #[derive(Debug, Args)]
 pub struct JournalArgs {
-    /// Maximum historical journal lines to print.
+    /// How many older lines to print at most.
     #[arg(short = 'n', long, default_value_t = 200, value_parser = clap::value_parser!(u16).range(1..=1000))]
     pub lines: u16,
-    /// Stream new journal entries until interrupted. The default is a finite result.
+    /// Keep showing new lines until you stop it.
     #[arg(short = 'f', long)]
     pub follow: bool,
 }
@@ -59,7 +59,7 @@ pub async fn run(args: LogsArgs, format: OutputFormat) -> Result<ExitCode> {
         if format.is_json() {
             return Err(crate::dispatch::error::ToolError::Sdk {
                 sdk_kind: "invalid_param".to_string(),
-                message: "The journal adapter forwards raw deployment output and cannot produce the rolling-log JSON schema. Use `labby logs --json` for bounded structured logs, or omit --json for `labby logs journal`. No journal process was started.".to_string(),
+                message: "The system's log is plain text and can't be shown as JSON. Use `labby logs --json` for Labby's own logs, or leave out --json for `labby logs journal`. Nothing was started.".to_string(),
             }.into());
         }
         crate::dispatch::server_logs::tail_service_journal(usize::from(args.lines), args.follow)

@@ -1,8 +1,9 @@
 # Tool icons
 
 64×64 PNG icons of Labby's own tools (`native_metadata.rs`). The glyphs are from
-[Lucide](https://lucide.dev) 1.98.0, drawn in white on Labby's tile. `labby.png`
-is Labby's own mark.
+[Lucide](https://lucide.dev) 1.98.0, drawn in `#29b6f6` on Labby's `#0f2a3d` tile: 36 of the 64 pixels wide, with a
+2.25 stroke. `labby.png` and `labby.svg` are Labby's own mark (see
+`docs/assets/brand/README.md`).
 
 Lucide is used under this license:
 

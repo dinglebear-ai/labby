@@ -14,7 +14,11 @@ pub(crate) const fn fnv1a_64(bytes: &[u8]) -> u64 {
 }
 
 pub(crate) fn bridged_app_content_version(html: &str) -> String {
-    let input = format!("{html}\n{}", crate::app_assets::LABBY_APP_HOST_JS);
+    let input = format!(
+        "{}\n{}",
+        crate::app_assets::with_fonts(html),
+        crate::app_assets::LABBY_APP_HOST_JS
+    );
     format!("{:016x}", fnv1a_64(input.as_bytes()))
 }
 
@@ -22,7 +26,9 @@ pub(crate) static CODE_MODE_APP_VERSION: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| {
         format!(
             "{:016x}",
-            fnv1a_64(crate::app_assets::CODE_MODE_APP_HTML.as_bytes())
+            fnv1a_64(
+                crate::app_assets::with_fonts(crate::app_assets::CODE_MODE_APP_HTML).as_bytes()
+            )
         )
     });
 pub(crate) static SERVER_LOGS_APP_VERSION: std::sync::LazyLock<String> =

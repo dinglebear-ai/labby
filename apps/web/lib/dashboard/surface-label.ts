@@ -5,7 +5,7 @@ const SURFACE_LABEL: Partial<Record<CallSurface, string>> = {
   api: 'API',
   cli: 'CLI',
   web: 'Web',
-  core_runtime: 'Core runtime',
+  core_runtime: 'Labby itself',
   acp: 'ACP',
   dispatch: 'Dispatch',
   node: 'Node',

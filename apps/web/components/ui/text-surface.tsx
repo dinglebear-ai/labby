@@ -87,7 +87,7 @@ export function TextSurface({ path, value, mode, language, dirty = false, diagno
         if (!cancelled) {
           setEnhancementWarning(
             'diagnostics',
-            `Diagnostics unavailable: ${error instanceof Error ? error.message : 'request failed'}`,
+            `Checks not available: ${error instanceof Error ? error.message : 'request failed'}`,
           )
         }
       })
@@ -184,7 +184,7 @@ export function TextSurface({ path, value, mode, language, dirty = false, diagno
       /> : null}
       {Object.keys(enhancementWarnings).length > 0 ? (
         <div role="status" className="border-b border-aurora-warn/30 bg-aurora-warn/8 px-3 py-1.5 text-[11px] text-aurora-warn">
-          Editor partially degraded: {Object.values(enhancementWarnings).join(' · ')}
+          Part of the editor is not working: {Object.values(enhancementWarnings).join(' · ')}
         </div>
       ) : null}
       <div className="min-h-0 flex-1 overflow-hidden bg-aurora-page-bg">

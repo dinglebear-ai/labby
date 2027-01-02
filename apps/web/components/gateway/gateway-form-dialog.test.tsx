@@ -77,9 +77,9 @@ test('new custom URL auto-switches to OAuth and shows blocked popup fallback', a
     })
 
     await waitFor(() => {
-      assert.match(document.body.textContent ?? '', /OAuth \(MCP\)/)
-      assert.match(document.body.textContent ?? '', /OAuth detected\. Click to authorize; the browser blocked the automatic popup\./)
-      assert.match(document.body.textContent ?? '', /Click to authorize/)
+      assert.match(document.body.textContent ?? '', /Sign in/)
+      assert.match(document.body.textContent ?? '', /This server wants you to sign in. Click to do that: your browser blocked the window./)
+      assert.match(document.body.textContent ?? '', /Click to sign in/)
       assert.equal(openCalls, 1)
     })
 
@@ -144,7 +144,7 @@ test('stale delayed OAuth probe cannot auto-connect the previous URL', async () 
     })
 
     await waitFor(() => {
-      assert.doesNotMatch(document.body.textContent ?? '', /OAuth \(MCP\)/)
+      assert.doesNotMatch(document.body.textContent ?? '', /Sign in/)
       assert.deepEqual(openCalls, [])
     })
 
@@ -322,7 +322,7 @@ test('switching away from OAuth invalidates an in-flight OAuth start', async () 
       authSelect.click()
       await new Promise((resolve) => setTimeout(resolve, 0))
       const noAuth = [...document.querySelectorAll('[role="option"]')]
-        .find((option) => option.textContent?.includes('No auth')) as HTMLElement | undefined
+        .find((option) => option.textContent?.includes('No sign-in')) as HTMLElement | undefined
       assert.ok(noAuth)
       noAuth.click()
       await new Promise((resolve) => setTimeout(resolve, 0))
@@ -381,11 +381,11 @@ test('blocked OAuth popup can be retried from a user click', async () => {
     await setInputValue(window, urlInput, 'https://github.example/mcp')
 
     await waitFor(() => {
-      assert.match(document.body.textContent ?? '', /Click to authorize/)
+      assert.match(document.body.textContent ?? '', /Click to sign in/)
     })
 
     const retry = [...document.querySelectorAll('button')]
-      .find((button) => button.textContent?.includes('Click to authorize')) as HTMLButtonElement | undefined
+      .find((button) => button.textContent?.includes('Click to sign in')) as HTMLButtonElement | undefined
     assert.ok(retry)
     await act(async () => {
       retry.click()
@@ -769,7 +769,7 @@ test('saving a custom server shares it only when the toggle is on', async () => 
   }
 })
 
-test('saving a custom server preserves Agent Skills trust and exposure patterns', async () => {
+test('saving a custom server preserves Agent Trusting and sharing skills patterns', async () => {
   const window = installGatewayDialogDom()
   const originalFetch = globalThis.fetch
   globalThis.fetch = (async (input, init) => {
@@ -832,7 +832,7 @@ test('saving a custom server preserves Agent Skills trust and exposure patterns'
   }
 })
 
-test('inline environment editor applies HTTP env vars to gateway saves', async () => {
+test('inline environment editor applies HTTP variables to gateway saves', async () => {
   const window = installGatewayDialogDom()
   const originalFetch = globalThis.fetch
   globalThis.fetch = (async (input, init) => {
@@ -888,7 +888,7 @@ test('inline environment editor applies HTTP env vars to gateway saves', async (
   }
 })
 
-test('inline environment editor applies stdio env vars to gateway saves', async () => {
+test('inline environment editor applies stdio variables to gateway saves', async () => {
   const window = installGatewayDialogDom()
   const onSaveInputs: unknown[] = []
   const view = await renderOpenGatewayDialog(null, async (input) => {
@@ -1092,10 +1092,10 @@ test('buildEnvTextFromGatewayForm reflects form state for env text', async () =>
 test('oauthConnectButtonLabel exposes blocked popup recovery copy', async () => {
   const { oauthConnectButtonLabel } = await import('./gateway-form-dialog')
 
-  assert.equal(oauthConnectButtonLabel({ kind: 'blocked', upstream: 'github' }), 'Click to authorize')
-  assert.equal(oauthConnectButtonLabel({ kind: 'probing' }), 'Detecting OAuth...')
+  assert.equal(oauthConnectButtonLabel({ kind: 'blocked', upstream: 'github' }), 'Click to sign in')
+  assert.equal(oauthConnectButtonLabel({ kind: 'probing' }), 'Checking for a sign-in…')
   assert.equal(oauthConnectButtonLabel({ kind: 'authorizing', upstream: 'github' }), 'Waiting...')
-  assert.equal(oauthConnectButtonLabel({ kind: 'idle' }), 'Connect via OAuth')
+  assert.equal(oauthConnectButtonLabel({ kind: 'idle' }), 'Sign in')
 })
 
 test('manual bearer mode prevents OAuth auto-connect even when probe discovers OAuth', async () => {
@@ -1170,7 +1170,7 @@ test('editing an existing OAuth HTTP server preserves OAuth config by omission',
   }
 })
 
-for (const authLabel of ['No auth', 'Bearer token']) test(`switching an existing OAuth server to ${authLabel} explicitly clears OAuth`, async () => {
+for (const authLabel of ['No sign-in', 'Access token']) test(`switching an existing OAuth server to ${authLabel} explicitly clears OAuth`, async () => {
   const window = installGatewayDialogDom()
   const originalFetch = globalThis.fetch
   globalThis.fetch = (async (_input, init) => gatewayActionResponse(init, {})) as typeof fetch
@@ -1182,7 +1182,7 @@ for (const authLabel of ['No auth', 'Bearer token']) test(`switching an existing
     const inputs: Array<CreateGatewayInput | UpdateGatewayInput> = []
     view = await renderOpenGatewayDialog(existing, async input => { inputs.push(input) })
     const trigger = [...document.querySelectorAll('[role="combobox"]')]
-      .find(item => item.textContent?.includes('OAuth (MCP)')) as HTMLElement
+      .find(item => item.textContent?.includes('Sign in')) as HTMLElement
     assert.ok(trigger)
     await act(async () => {
       trigger.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }) as unknown as Event)
@@ -1197,7 +1197,7 @@ for (const authLabel of ['No auth', 'Bearer token']) test(`switching an existing
     await waitFor(() => {
       assert.equal(inputs.length, 1)
       assert.equal(inputs[0].config?.oauth, null)
-      assert.equal(inputs[0].config?.bearer_token_env, authLabel === 'No auth' ? null : 'OAUTH_REPLACEMENT_TOKEN')
+      assert.equal(inputs[0].config?.bearer_token_env, authLabel === 'No sign-in' ? null : 'OAUTH_REPLACEMENT_TOKEN')
     })
   } finally {
     await view?.unmount()
@@ -1547,7 +1547,7 @@ for (const replacement of ['node --safe', 'node', 'node --safe [REDACTED]']) {
       await clickSave()
       if (replacement.includes('REDACTED')) {
         assert.equal(inputs.length, 0)
-        assert.match(document.body.textContent ?? '', /Re-enter.*redacted.*credentials/i)
+        assert.match(document.body.textContent ?? '', /Type the hidden keys and passwords again/)
       } else {
         await waitFor(() => assert.equal(inputs.length, 1))
         assert.deepEqual(inputs[0].config?.args, replacement === 'node' ? [] : ['--safe'])
@@ -1571,7 +1571,7 @@ for (const projectedUrl of ['https://example.com/mcp?token=%5BREDACTED%5D', 'htt
       await clickSave()
       if (replacement?.includes('REDACTED')) {
         assert.equal(inputs.length, 0)
-        assert.match(document.body.textContent ?? '', /Re-enter.*redacted.*credentials/i)
+        assert.match(document.body.textContent ?? '', /Type the hidden keys and passwords again/)
         return
       }
       await waitFor(() => assert.equal(inputs.length, 1))
@@ -1605,7 +1605,7 @@ test('CLI Add Server sends the approved host manifest and runs the registered ga
       assert.ok(document.querySelector('#url') === null)
       assert.ok(document.querySelector('#command') === null)
       assert.ok(document.querySelector('#protected-public-path') === null)
-      assert.match(document.body.textContent ?? '', /does not upload a file/)
+      assert.match(document.body.textContent ?? '', /Nothing is uploaded/)
       const add = [...document.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Add server')
       assert.ok(add?.disabled)
       await setInputValue(window, document.querySelector<HTMLInputElement>('#name')!, 'cli-fixture')
@@ -1838,7 +1838,7 @@ for (const editing of [false, true]) test(`${editing ? 'an edit' : 'an add'} in 
     assert.deepEqual(closed, [])
     await act(async () => { finish() })
     await waitFor(() => assert.deepEqual(closed, [false]))
-    assert.deepEqual(toasts, [editing ? 'Server updated successfully' : 'Server created successfully'])
+    assert.deepEqual(toasts, [editing ? 'Server saved' : 'Server added'])
   }, { onSave: () => commit })
 })
 
@@ -1850,7 +1850,7 @@ test('leaving the page during a save still reports the saved server', async () =
     await waitFor(() => assert.equal(saves.length, 1))
     await unmount()
     await act(async () => { finish(); await new Promise((resolve) => setTimeout(resolve, 10)) })
-    assert.deepEqual(toasts, ['Server updated successfully'])
+    assert.deepEqual(toasts, ['Server saved'])
     assert.deepEqual(closed, [])
   }, { onSave: () => commit })
 })
@@ -1978,16 +1978,16 @@ test('every control in the form has its own id', async () => {
 test('another authentication mode is a change until it is set back', async () => {
   await withGatewayDialog(gatewayFixture('tools'), async ({ window, closed }) => {
     const choose = async (label: string) => {
-      const trigger = [...document.querySelectorAll<HTMLElement>('[role="combobox"]')].find((item) => /No auth|Bearer token/.test(item.textContent ?? ''))!
+      const trigger = [...document.querySelectorAll<HTMLElement>('[role="combobox"]')].find((item) => /No sign-in|Access token/.test(item.textContent ?? ''))!
       await act(async () => { trigger.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }) as unknown as Event) })
       const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent?.trim() === label)!
       await act(async () => { option.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }) as unknown as Event) })
     }
-    await choose('Bearer token')
+    await choose('Access token')
     await clickNamed('Cancel')
     assert.ok(discardDialog())
     await clickNamed('Keep editing', discardDialog()!)
-    await choose('No auth')
+    await choose('No sign-in')
     await clickNamed('Cancel')
     assert.equal(discardDialog() === null, true)
     assert.deepEqual(closed, [false])
@@ -2014,7 +2014,7 @@ test('JSON with unsupported headers stays unsynced and is not silently imported'
     const drawer = () => document.querySelector<HTMLElement>('[data-gateway-json-drawer]')!
     assert.match(drawer().textContent ?? '', /Unsynced/)
     const warning = () => document.querySelector<HTMLElement>('[data-json-headers-warning]')
-    assert.match(warning()?.textContent ?? '', /This form cannot import headers/)
+    assert.match(warning()?.textContent ?? '', /This form can only take over an Authorization header/)
     assert.doesNotMatch(warning()?.textContent ?? '', /synthetic-value/)
     assert.equal(buttonNamed('Add server')?.disabled, true)
     assert.match(drawer().textContent ?? '', /X-Example/)
@@ -2046,7 +2046,7 @@ test('a pasted Authorization header fills in the bearer token, and other headers
     paste = entry({ Authorization: 'Bearer made-up-token', 'X-Example': 'made-up-value', 'X-Other': 'made-up-value' })
     await clickNamed('Paste')
     assert.match(drawer(), /Unsynced/)
-    assert.match(warning(), /Not imported: X-Example, X-Other\./)
+    assert.match(warning(), /Left out: X-Example, X-Other\./)
     assert.doesNotMatch(warning(), /made-up/)
     assert.equal(buttonNamed('Add server')?.disabled, true)
 

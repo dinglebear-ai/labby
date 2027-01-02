@@ -117,7 +117,7 @@ export interface WorkflowDraft {
 
 /** The introduction the builder writes for a new workflow. */
 export function workflowIntroduction({ name, description }: Pick<WorkflowDraft, 'name' | 'description'>): string {
-  return `# ${name}\n\n${description}. Review each selected tool's schema before running.`
+  return `# ${name}\n\n${description}. Check what each tool needs before you run it.`
 }
 
 /**

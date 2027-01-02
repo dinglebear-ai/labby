@@ -19,14 +19,14 @@ export function usageActorKind(value?: UsageAttribution | null): ActorKind {
 
 /** A transport SDK's self-reported name does not identify its host app. */
 export function clientApplicationLabel(name?: string | null): string {
-  if (!name?.trim() || /^rmcp(?:\b|[\s/_-])/i.test(name.trim())) return 'Unidentified MCP client'
+  if (!name?.trim() || /^rmcp(?:\b|[\s/_-])/i.test(name.trim())) return 'App without a name'
   return name
 }
 
 export function usageActorLabel(actor: string, value?: UsageAttribution | null): string {
   if (value?.agent_id) return value.agent_id.replace(/[-_]+/g, ' ')
   if (value?.client_name) return clientApplicationLabel(value.client_name)
-  if (value?.inbound_actor) return `Subject ${value.inbound_actor.replace(/^sub:/, '')}`
+  if (value?.inbound_actor) return `Person ${value.inbound_actor.replace(/^sub:/, '')}`
   return actor === 'unattributed' ? 'Unattributed' : actor
 }
 
@@ -55,12 +55,12 @@ export function usageActorEntry(actor: {
     ...(value ? { attribution: value } : {}),
     detail: [
       value?.inbound_actor ?? actor.actor,
-      value?.client_name && `Self-reported MCP client: ${value.client_name}${value.client_version ? ` ${value.client_version}` : ''}`,
+      value?.client_name && `App, by its own account: ${value.client_name}${value.client_version ? ` ${value.client_version}` : ''}`,
       value?.agent_id && `Agent ID: ${value.agent_id}`,
       value?.task_id && `Task ID: ${value.task_id}`,
       value?.harness_id && `Harness: ${value.harness_id}`,
-      value?.upstream_subject_tag && `OAuth subject: ${value.upstream_subject_tag}`,
-      !value && 'Legacy identity provenance unknown',
+      value?.upstream_subject_tag && `Signed-in account: ${value.upstream_subject_tag}`,
+      !value && 'Older entry, not known who',
     ].filter(Boolean).join(' · '),
   }
 }

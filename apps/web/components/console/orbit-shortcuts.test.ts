@@ -71,7 +71,7 @@ test('Escape closes the inspector, then Phoenix, then the logs drawer, then retu
 test('the shortcuts dialog lists the prototype rows', () => {
   assert.deepEqual(ORBIT_SHORTCUTS.map((row) => row.label), [
     'Command palette', 'Run an action', 'Home map', 'Gateway', 'Catalog', 'Workspace', 'Observe',
-    'Settings', 'Phoenix', 'Logs drawer', 'Next / previous row', 'Inspect from palette', 'Back to the map', 'Shortcuts',
+    'Settings', 'Phoenix', 'Logs drawer', 'Next / previous row', 'Details from search', 'Back to the map', 'Shortcuts',
   ])
 })
 

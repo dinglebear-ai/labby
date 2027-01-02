@@ -15,7 +15,7 @@ import { SettingsNotReported } from './settings-empty'
 
 const SEVERITY: Record<Severity, { label: string; tone: OrbitTone }> = {
   ok: { label: 'OK', tone: 'success' },
-  warn: { label: 'Degraded', tone: 'warn' },
+  warn: { label: 'Needs attention', tone: 'warn' },
   fail: { label: 'Failed', tone: 'error' },
   error: { label: 'Error', tone: 'error' },
   unknown: { label: 'Unknown', tone: 'neutral' },
@@ -66,7 +66,7 @@ export function DoctorSettingsPage(): React.ReactElement {
   }) : null
   const unavailable = Boolean(error) || !snapshot
 
-  const [sections, setSections] = useState<Section[]>([{ title: 'System' }, { title: 'Auth' }, { title: 'Capabilities' }])
+  const [sections, setSections] = useState<Section[]>([{ title: 'System' }, { title: 'Sign-in' }, { title: 'Features' }])
   const [audit, setAudit] = useState<Section>()
   const [auditing, setAuditing] = useState(false)
 
@@ -74,23 +74,23 @@ export function DoctorSettingsPage(): React.ReactElement {
     const controller = new AbortController()
     Promise.all([
       settle('System', doctorApi.systemChecks(controller.signal)),
-      settle('Auth', doctorApi.authCheck(controller.signal)),
-      settle('Capabilities', doctorApi.capabilityStatus(controller.signal)),
+      settle('Sign-in', doctorApi.authCheck(controller.signal)),
+      settle('Features', doctorApi.capabilityStatus(controller.signal)),
     ]).then((next) => { if (!controller.signal.aborted) setSections(next) }, () => undefined)
     return () => controller.abort()
   }, [])
 
   const runAudit = useCallback(async () => {
     setAuditing(true)
-    setAudit({ title: 'Full audit' })
-    setAudit(await settle('Full audit', doctorApi.auditFull()))
+    setAudit({ title: 'Check everything' })
+    setAudit(await settle('Check everything', doctorApi.auditFull()))
     setAuditing(false)
   }, [])
 
-  const degraded = sections.find((section) => section.title === 'Capabilities')?.report?.findings.filter((finding) => finding.severity !== 'ok') ?? []
+  const degraded = sections.find((section) => section.title === 'Features')?.report?.findings.filter((finding) => finding.severity !== 'ok') ?? []
   const auditButton = (
     <OrbitButton tone="primary" icon={auditing ? <Loader2 className="animate-spin" /> : <ShieldCheck />} disabled={auditing} onClick={() => void runAudit()}>
-      Run full audit
+      Check everything
     </OrbitButton>
   )
 
@@ -98,7 +98,7 @@ export function DoctorSettingsPage(): React.ReactElement {
     <>
       <SettingsPageHead actions={auditButton} />
       {degraded.length > 0 ? (
-        <OrbitBanner title={`${degraded.length} ${degraded.length === 1 ? 'capability' : 'capabilities'} degraded.`}>
+        <OrbitBanner title={`${degraded.length} ${degraded.length === 1 ? 'feature needs' : 'features need'} attention.`}>
           {degraded.slice(0, 3).map((finding) => `${findingTitle(finding)}: ${finding.message}`).join(' · ')}
         </OrbitBanner>
       ) : null}
@@ -107,29 +107,29 @@ export function DoctorSettingsPage(): React.ReactElement {
       <SettingsCard title="Checks">
         {sections.map((section) => <FindingRows key={section.title} section={section} />)}
         <SettingsRow
-          label="Full audit"
+          label="Check everything"
           description="Runs every check and reports each finding."
-          control={<OrbitButton disabled={auditing} onClick={() => void runAudit()}>Run audit</OrbitButton>}
+          control={<OrbitButton disabled={auditing} onClick={() => void runAudit()}>Check now</OrbitButton>}
         />
       </SettingsCard>
 
-      {audit ? <SettingsCard title="Full audit"><FindingRows section={audit} /></SettingsCard> : null}
+      {audit ? <SettingsCard title="Check everything"><FindingRows section={audit} /></SettingsCard> : null}
 
-      <SettingsCard title="Fleet posture" description="Control-plane posture and effective defaults for the server fleet.">
+      <SettingsCard title="How everything is doing" description="Your servers and how they are set up.">
         {isLoading ? (
           <SettingsNotReported>Loading servers…</SettingsNotReported>
         ) : unavailable ? (
-          <p role="alert" className="hs-alert">Failed to load settings because the server list is unavailable.</p>
+          <p role="alert" className="hs-alert">These could not be loaded, because the list of servers is not available.</p>
         ) : (
           <>
-            <SettingsRow label="Auth mode" description="How the web UI authenticates control-plane requests." control={<SettingsValue>{snapshot.authModeLabel}</SettingsValue>} />
-            <SettingsRow label="Runtime" description="Current environment mode exposed to the admin UI." control={<SettingsValue>{snapshot.runtimeLabel}</SettingsValue>} />
-            <SettingsRow label="Server reachability" description="Servers currently connected." control={<SettingsValue>{snapshot.connectedGateways} of {snapshot.totalGateways}</SettingsValue>} />
-            <SettingsRow label="Disconnected" description="Servers that currently need operator attention." control={<OrbitBadge tone={snapshot.disconnectedGateways > 0 ? 'error' : 'success'}>{String(snapshot.disconnectedGateways)}</OrbitBadge>} />
-            <SettingsRow label="Warnings" description="Warnings across all configured servers." control={<OrbitBadge tone={snapshot.warningCount > 0 ? 'warn' : 'success'}>{String(snapshot.warningCount)}</OrbitBadge>} />
-            <SettingsRow label="Protected upstreams" description="Servers that require bearer-token env wiring." control={<SettingsValue>{snapshot.bearerTokenGateways} servers</SettingsValue>} />
-            <SettingsRow label="Proxy resources enabled" description="Servers whose resources Labby proxies." control={<SettingsValue>{snapshot.proxyResourceGateways} servers</SettingsValue>} />
-            <SettingsNotReported>Code Mode is managed on the Servers page. Other global defaults are shown as effective posture until their write APIs exist.</SettingsNotReported>
+            <SettingsRow label="Way of signing in" description="How this page signs in to Labby." control={<SettingsValue>{snapshot.authModeLabel}</SettingsValue>} />
+            <SettingsRow label="Kind of Labby" description="Whether this is a real Labby or a demo." control={<SettingsValue>{snapshot.runtimeLabel}</SettingsValue>} />
+            <SettingsRow label="Servers connected" description="How many servers answer right now." control={<SettingsValue>{snapshot.connectedGateways} of {snapshot.totalGateways}</SettingsValue>} />
+            <SettingsRow label="Offline" description="Servers that don't answer." control={<OrbitBadge tone={snapshot.disconnectedGateways > 0 ? 'error' : 'success'}>{String(snapshot.disconnectedGateways)}</OrbitBadge>} />
+            <SettingsRow label="Warnings" description="Warnings of all servers." control={<OrbitBadge tone={snapshot.warningCount > 0 ? 'warn' : 'success'}>{String(snapshot.warningCount)}</OrbitBadge>} />
+            <SettingsRow label="Protected servers" description="Servers that need an access token." control={<SettingsValue>{snapshot.bearerTokenGateways} servers</SettingsValue>} />
+            <SettingsRow label="Share their resources" description="Servers whose resources your apps can read." control={<SettingsValue>{snapshot.proxyResourceGateways} servers</SettingsValue>} />
+            <SettingsNotReported>Turn Code Mode on or off on the Servers page.</SettingsNotReported>
           </>
         )}
       </SettingsCard>

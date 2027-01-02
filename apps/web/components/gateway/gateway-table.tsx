@@ -296,7 +296,7 @@ export function GatewayTable({
           const leftState = describeGatewayOperationalState(left)
           const rightState = describeGatewayOperationalState(right)
           const connectionRank = (state: ReturnType<typeof describeGatewayOperationalState>) =>
-            state.connectionLabel === 'Connected' ? 0 : state.connectionLabel === 'Disconnected' ? 1 : 2
+            state.connectionLabel === 'Connected' ? 0 : state.connectionLabel === 'Offline' ? 1 : 2
           result = connectionRank(leftState) - connectionRank(rightState)
           break
         }
@@ -342,10 +342,10 @@ export function GatewayTable({
 
     return [
       { id: 'attention' as const, label: 'Needs attention', tone: 'text-aurora-warn', rows: attention },
-      { id: 'idle' as const, label: 'Not checked or idle', tone: 'text-aurora-text-muted', rows: idle },
-      { id: 'discovering' as const, label: 'Discovering', tone: 'text-aurora-accent-strong', rows: discovering },
-      { id: 'healthy' as const, label: 'Healthy', tone: 'text-aurora-success', rows: healthy },
-      { id: 'disabled' as const, label: 'Disabled', tone: 'text-aurora-text-muted', rows: disabled },
+      { id: 'idle' as const, label: 'Not checked', tone: 'text-aurora-text-muted', rows: idle },
+      { id: 'discovering' as const, label: 'Connected, still reading tools', tone: 'text-aurora-success', rows: discovering },
+      { id: 'healthy' as const, label: 'Connected', tone: 'text-aurora-success', rows: healthy },
+      { id: 'disabled' as const, label: 'Off', tone: 'text-aurora-text-muted', rows: disabled },
     ].filter((group) => group.rows.length > 0)
   }, [sortedGateways])
 
@@ -457,8 +457,7 @@ export function GatewayTable({
   const statusRailClass = (gateway: Gateway) => {
     const state = describeGatewayOperationalState(gateway)
     if (state.kind === 'disabled' || state.kind === 'idle') return GW_EMPTY_RAIL
-    if (state.kind === 'healthy') return 'bg-aurora-accent-strong'
-    if (state.kind === 'discovering') return 'bg-aurora-accent-primary'
+    if (state.kind === 'healthy' || state.kind === 'discovering') return 'bg-aurora-success'
     if (state.kind === 'disconnected') return 'bg-aurora-error'
     return 'bg-aurora-warn'
   }
@@ -541,9 +540,9 @@ export function GatewayTable({
               'text-[10.5px] [font-weight:650] tabular-nums',
               runtimeAgeLabel(gateway) ? 'text-aurora-text-primary' : GW_EMPTY_TONE,
             )}
-            title={runtimeAgeLabel(gateway) ? 'Runtime process age' : 'Runtime process age is not reported for this server'}
+            title={runtimeAgeLabel(gateway) ? 'Running for' : 'This server does not say how long it has been running'}
           >
-            <span className="sr-only">Runtime age:</span>
+            <span className="sr-only">Running for:</span>
             {runtimeAgeLabel(gateway) ?? EM_DASH}
           </span>
         </div>),
@@ -611,7 +610,7 @@ export function GatewayTable({
                   'border border-aurora-border-strong bg-[var(--gw-head)] text-aurora-text-muted',
                 )}
               >
-                Disabled
+                Off
               </Badge>
             ) : null}
             <WarningsPill warnings={gateway.warnings} gatewayName={gateway.name} staleCount={gateway.status.likely_stale_count} />
@@ -663,7 +662,7 @@ export function GatewayTable({
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  <DropdownMenuItem onClick={() => setExpandedDesktopGatewayId((current) => current === gateway.id ? null : gateway.id)}>{isExpanded ? 'Collapse' : 'Expand'} runtime details</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setExpandedDesktopGatewayId((current) => current === gateway.id ? null : gateway.id)}>{isExpanded ? 'Collapse' : 'Expand'} process details</DropdownMenuItem>
                   {canOpenDetails ? (
                     <DropdownMenuItem asChild>
                       <Link href={detailHref}>
@@ -680,12 +679,12 @@ export function GatewayTable({
                     {gateway.enabled ?? true ? (
                       <>
                         <Trash2 className="mr-2 size-4" />
-                        Disable server
+                        Turn off server
                       </>
                     ) : (
                       <>
                         <Play className="mr-2 size-4" />
-                        Enable server
+                        Turn on server
                       </>
                     )}
                   </DropdownMenuItem>
@@ -700,26 +699,26 @@ export function GatewayTable({
                   </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => onCleanup(gateway, false, true)}>
                     <Search className="mr-2 size-4" />
-                    Preview cleanup
+                    See what a clean-up would stop
                   </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => onCleanup(gateway, false, false)}>
                     <Wrench className="mr-2 size-4" />
-                    Cleanup runtime
+                    Clean up processes
                   </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => onCleanup(gateway, true, true)}>
                     <Search className="mr-2 size-4" />
-                    Preview aggressive cleanup
+                    See what a full clean-up would stop
                   </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => onCleanup(gateway, true, false)}>
                     <TriangleAlert className="mr-2 size-4" />
-                    Aggressive cleanup
+                    Full clean-up
                   </DropdownMenuItem>
                   {cleanupSummary ? (
                     <>
                       <DropdownMenuSeparator />
                       <DropdownMenuItem onClick={() => onClearCleanupHistory(gateway)}>
                         <Trash2 className="mr-2 size-4" />
-                        Clear cleanup history
+                        Clear clean-up history
                       </DropdownMenuItem>
                     </>
                   ) : null}
@@ -757,18 +756,18 @@ export function GatewayTable({
         {isExpanded ? (
           <div role="row"><div role="cell" aria-colspan={visibleColumns.length + 2} className="border-t border-aurora-border-strong bg-[color-mix(in_srgb,var(--aurora-accent-primary)_4%,var(--gw-head))] px-10 py-4">
             <div className="grid gap-4 text-[11px] sm:grid-cols-2 xl:grid-cols-4">
-              <GatewayFact label="Transport" value={gateway.transport} />
-              <GatewayFact label="Endpoint" value={endpointPreview} mono />
-              <GatewayFact label="Runtime" value={runtimeAgeLabel(gateway) ?? 'Not reported'} />
+              <GatewayFact label="Connection type" value={gateway.transport} />
+              <GatewayFact label="Address" value={endpointPreview} mono />
+              <GatewayFact label="Running for" value={runtimeAgeLabel(gateway) ?? 'Not reported'} />
               <GatewayFact label="Process" value={status.pid ? `PID ${status.pid}${status.pgid ? ` · PGID ${status.pgid}` : ''}` : 'Not reported'} />
               <GatewayFact label="Origin" value={status.origin ?? gateway.source ?? 'Not reported'} />
               <GatewayFact label="Owner" value={status.owner?.client_name ?? status.owner?.subject ?? status.owner?.surface ?? 'Not reported'} />
-              <GatewayFact label="Resources" value={`${status.exposed_resource_count}/${status.discovered_resource_count} exposed`} />
-              <GatewayFact label="Prompts" value={`${status.exposed_prompt_count}/${status.discovered_prompt_count} exposed`} />
+              <GatewayFact label="Resources" value={`${status.exposed_resource_count}/${status.discovered_resource_count} shared`} />
+              <GatewayFact label="Prompts" value={`${status.exposed_prompt_count}/${status.discovered_prompt_count} shared`} />
             </div>
             <div className="mt-4 flex items-center justify-between gap-3 border-t border-aurora-border-subtle pt-3">
               <p className="text-[10px] text-aurora-text-muted">
-                CPU, memory, and per-server client history are not reported by the gateway API. Runtime process age is shown when available.
+                Labby does not report the processor, memory or app history of each server. It shows how long a server has been running when it knows.
               </p>
               {canOpenDetails ? (
                 <Button asChild variant="outline" size="sm" className="h-8 shrink-0">
@@ -784,7 +783,7 @@ export function GatewayTable({
   return (
     <>
       {presentation !== 'table' && <section
-        aria-label="Server inventory cards"
+        aria-label="Server cards"
         className={cn(
           'space-y-2',
           presentation === 'cards' && 'min-[1101px]:grid min-[1101px]:grid-cols-2 min-[1101px]:gap-3 min-[1101px]:space-y-0 min-[1450px]:grid-cols-3',
@@ -873,16 +872,16 @@ export function GatewayTable({
                       {canOpenDetails ? <DropdownMenuItem asChild><Link href={detailHref}><Eye className="mr-2 size-4" />View details</Link></DropdownMenuItem> : null}
                       <DropdownMenuItem onClick={() => onEdit(gateway)}><Pencil className="mr-2 size-4" />Edit server</DropdownMenuItem>
                       <DropdownMenuItem onClick={() => requestToggleEnabled(gateway)}>
-                        {gateway.enabled ?? true ? <><Power className="mr-2 size-4" />Disable server</> : <><Play className="mr-2 size-4" />Enable server</>}
+                        {gateway.enabled ?? true ? <><Power className="mr-2 size-4" />Turn off server</> : <><Play className="mr-2 size-4" />Turn on server</>}
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
                       <DropdownMenuItem onClick={() => onTest(gateway)}><Play className="mr-2 size-4" />Test connection</DropdownMenuItem>
                       <DropdownMenuItem onClick={() => onReload(gateway)}><RefreshCw className="mr-2 size-4" />Reload server</DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => onCleanup(gateway, false, true)}><Search className="mr-2 size-4" />Preview cleanup</DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => onCleanup(gateway, false, false)}><Wrench className="mr-2 size-4" />Cleanup runtime</DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => onCleanup(gateway, true, true)}><Search className="mr-2 size-4" />Preview aggressive cleanup</DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => onCleanup(gateway, true, false)}><TriangleAlert className="mr-2 size-4" />Aggressive cleanup</DropdownMenuItem>
-                      {cleanupSummary ? <><DropdownMenuSeparator /><DropdownMenuItem onClick={() => onClearCleanupHistory(gateway)}><Trash2 className="mr-2 size-4" />Clear cleanup history</DropdownMenuItem></> : null}
+                      <DropdownMenuItem onClick={() => onCleanup(gateway, false, true)}><Search className="mr-2 size-4" />See what a clean-up would stop</DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => onCleanup(gateway, false, false)}><Wrench className="mr-2 size-4" />Clean up processes</DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => onCleanup(gateway, true, true)}><Search className="mr-2 size-4" />See what a full clean-up would stop</DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => onCleanup(gateway, true, false)}><TriangleAlert className="mr-2 size-4" />Full clean-up</DropdownMenuItem>
+                      {cleanupSummary ? <><DropdownMenuSeparator /><DropdownMenuItem onClick={() => onClearCleanupHistory(gateway)}><Trash2 className="mr-2 size-4" />Clear clean-up history</DropdownMenuItem></> : null}
                       <DropdownMenuSeparator />
                       <DropdownMenuItem onClick={() => requestRemoveGateway(gateway)} className="text-aurora-error focus:text-aurora-error"><Trash2 className="mr-2 size-4" />Remove server</DropdownMenuItem>
                     </DropdownMenuContent>
@@ -897,7 +896,7 @@ export function GatewayTable({
                         {copiedGatewayId === gateway.id ? <Check className="size-4" /> : <Copy className="size-4" />}
                       </Button>
                     </div>
-                    <p className="mt-1 text-[10px] uppercase tracking-[0.1em] text-aurora-text-muted">{envCount > 0 ? `${envCount} env vars` : 'No env vars'}</p>
+                    <p className="mt-1 text-[10px] uppercase tracking-[0.1em] text-aurora-text-muted">{envCount > 0 ? `${envCount} variables` : 'No variables'}</p>
                   </div>
                 ) : null}
 
@@ -914,7 +913,7 @@ export function GatewayTable({
 
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-aurora-border-subtle pt-2 text-[10px] text-aurora-text-muted">
                   {capabilityScopeLabel(gateway.status) ? <span>{capabilityScopeLabel(gateway.status)}</span> : null}
-                  <span data-mobile-metric="runtime">Runtime <strong className="font-semibold text-aurora-text-primary">{runtimeLabel}</strong></span>
+                  <span data-mobile-metric="runtime">Running for <strong className="font-semibold text-aurora-text-primary">{runtimeLabel}</strong></span>
                   {cleanupSummaryLabel ? <span>· {cleanupSummaryLabel}</span> : null}
                   {gateway.warnings.length > 0 ? <span className="text-aurora-warn">· {gateway.warnings.length} warning{gateway.warnings.length === 1 ? '' : 's'}</span> : null}
                 </div>
@@ -934,7 +933,7 @@ export function GatewayTable({
           measured off the mock's computed styles; see
           docs/gateway-console-mock-alignment.md. */}
       {presentation === 'table' && <section
-        aria-label="Server inventory"
+        aria-label="Servers"
         data-hovercard="1"
         className={GW_CARD}
         style={GW_SCRIM_ALIASES}
@@ -944,7 +943,7 @@ export function GatewayTable({
           className="aurora-scrollbar max-h-[max(12rem,calc(100dvh-12rem))] overflow-auto min-[1101px]:max-h-none min-[1101px]:overflow-visible"
         >
           <GatewaySelectionToolbar gateways={gateways} selectedIds={selectedGatewayIds} onClear={() => setSelectedGatewayIds([])} onBatchSetEnabled={onBatchSetEnabled} onBatchReload={onBatchReload}/>
-          <div data-gwtable="1" role="table" aria-label="Server inventory" aria-colcount={visibleColumns.length + 2} className="min-w-[1010px]">
+          <div data-gwtable="1" role="table" aria-label="Servers" aria-colcount={visibleColumns.length + 2} className="min-w-[1010px]">
             <div
               role="row"
               data-gwhead="1"
@@ -978,7 +977,7 @@ export function GatewayTable({
                   <button
                     type="button"
                     draggable
-                    aria-label={`Reorder ${column === 'uptime' ? 'runtime age' : column} column`}
+                    aria-label={`Reorder ${column === 'uptime' ? 'running for' : column} column`}
                     title="Drag to reorder; use left/right arrow keys to move"
                     onDragStart={() => { draggedColumn.current = column }}
                     onDragEnd={() => { draggedColumn.current = null }}
@@ -996,7 +995,7 @@ export function GatewayTable({
                     <GripVertical className="size-[9px]" aria-hidden="true" />
                   </button>
                   <SortHeader
-                    label={column === 'uptime' ? 'Runtime' : column === 'endpoint' ? 'Endpoint' : 'Exposed'}
+                    label={column === 'uptime' ? 'Running for' : column === 'endpoint' ? 'Address' : 'Shared'}
                     sort={column}
                   />
                 </div>
@@ -1031,8 +1030,8 @@ export function GatewayTable({
                     type="button"
                     onClick={clearAll}
                     className={cn(GW_ROW_ACTION, 'size-[22px] rounded-[7px]')}
-                    aria-label="Dismiss current notifications"
-                    title="Dismiss current notifications until a new incident occurs"
+                    aria-label="Hide these"
+                    title="Hide these until something new happens"
                   >
                     <X className="size-3" aria-hidden="true" />
                   </button>
@@ -1088,9 +1087,9 @@ export function GatewayTable({
       </section>}
       <ActionConfirmationDialog
         open={disableConfirmationGatewayId !== null}
-        title="Disable server?"
-        description="Connected clients should no longer have access to this server. Existing sessions may fail until the gateway is enabled again."
-        confirmLabel="Disable server"
+        title="Turn off server?"
+        description="Your apps can no longer use this server. Chats that were using it may fail until you turn it on again."
+        confirmLabel="Turn off server"
         onOpenChange={(open) => {
           if (!open) setDisableConfirmationGatewayId(null)
         }}
