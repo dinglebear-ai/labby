@@ -3,7 +3,9 @@
 
 # Labby
 
-One place on your own server for the tools, skills and files your AI agents use. Connect your MCP servers once, and Claude, Codex and ChatGPT can all use them. You can chat with Claude and Codex in Labby's web page too.
+Discover and run MCP tools, use skills and share files from one gateway with Claude and Codex chats.
+
+In short, Labby is one place on your own server for what your AI agents use. Connect your MCP servers once, and Claude, Codex and ChatGPT can all use them. You can chat with Claude and Codex in its web page too.
 
 An **MCP server** is a program that gives an AI app new tools, such as reading your mail or restarting a container. Without Labby, you set up every server again in every app. With Labby, each app connects to Labby, and you decide there what it may use.
 
