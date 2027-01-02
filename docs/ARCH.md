@@ -79,6 +79,15 @@ needs more stays in `crates/labby/src/access`, next to the re-exports that the
 product uses: the gateway's action rules, project loadout
 contexts, and the offline migration command.
 
+### `crates/labby-core`
+
+`labby-core` is what the rest of Labby stands on: `config.toml` and `.env`,
+where an installation keeps its files, and small helpers that every service
+uses. It knows the names of Labby's own services, because settings name them,
+but none of their code. Labby re-exports it as `labby::config`,
+`labby::installation`, and `labby::dispatch::helpers`. Following changes to the
+settings while Labby runs stays in `labby`, since it acts on running services.
+
 ### `crates/labby-output`
 
 `labby-output` is how the command line writes to a terminal: results, the

@@ -3,7 +3,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use crate::dispatch::error::ToolError;
+use labby_runtime::error::ToolError;
 
 /// The switch that agents hear of at once.
 pub const ACP_V2: &str = "agent_host.acp_v2";

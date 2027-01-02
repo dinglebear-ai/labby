@@ -20,7 +20,7 @@ Retired ACP/Marketplace/Agent Artifact Manager/Fleet/Deploy surfaces are deleted
 - `src/mcp/` — MCP protocol adapters/resources/apps
 - `src/api/` — axum HTTP adapters and middleware
 - `../labby-output/src/` + `src/cli/style.rs` — Aurora human CLI renderer and clap styling
-- `src/config.rs` — product configuration loading
+- `../labby-core/src/config.rs` — product configuration loading; `src/config/watch.rs` follows changes while Labby runs
 - `src/registry.rs` — product service registration
 
 Reusable gateway, Code Mode, auth, web-asset, and shared runtime behavior belongs in the extracted `labby-*` crates rather than being duplicated here.

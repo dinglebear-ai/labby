@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::config::cli::invalid;
 use crate::dispatch::helpers::path_input_error;
-use crate::installation::{InstallationLifecycleLock, InstallationPaths};
+use crate::installation::{InstallationLifecycleLock, InstallationPaths, RESTORE_JOURNAL};
 
 const MANIFEST_VERSION: u32 = 1;
 const RECOVERY_KEY_ENV: &str = "LABBY_RECOVERY_KEY_PATH";
@@ -37,8 +37,7 @@ pub(crate) const UPDATE_SOCKET: &str = "update.sock";
 pub(crate) const UPDATE_COPY: &str = "update-copy";
 const AUTH_DATABASE_ENV: &str = "LABBY_AUTH_SQLITE_PATH";
 const AUTH_KEY_ENV: &str = "LABBY_AUTH_KEY_PATH";
-/// Present from before a restore's first change until its clean-up is done.
-const RESTORE_JOURNAL: &str = "restore.journal.json";
+/// Where the journal is written before it takes its name.
 const RESTORE_JOURNAL_DRAFT: &str = ".restore-journal.tmp";
 const RESTORE_JOURNAL_FORMAT: u32 = 2;
 type HmacSha256 = Hmac<Sha256>;
@@ -863,23 +862,6 @@ fn remove_if_present(path: &Path) -> Result<()> {
             Err(error).with_context(|| format!("remove {}", path.display()))
         }
         _ => Ok(()),
-    }
-}
-
-/// Whether a restore was interrupted between its first change and its commit.
-/// The live files are then a mix of two states that nothing may build on. A
-/// journal that cannot be read counts, because it cannot say otherwise.
-pub(crate) fn restore_is_unfinished(paths: &InstallationPaths) -> bool {
-    #[derive(Deserialize)]
-    struct Outcome {
-        committed: bool,
-    }
-    let path = paths.root().join(RESTORE_JOURNAL);
-    match fs::symlink_metadata(&path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        _ => !fs::read(&path).is_ok_and(|raw| {
-            serde_json::from_slice::<Outcome>(&raw).is_ok_and(|outcome| outcome.committed)
-        }),
     }
 }
 

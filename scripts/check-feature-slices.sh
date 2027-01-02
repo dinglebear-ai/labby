@@ -22,6 +22,9 @@ run cargo check -p labby-winjob --all-targets
 run cargo check -p labby-js-heap --all-targets
 
 run cargo check -p labby-access --all-targets
+run cargo check -p labby-core --all-targets
+run cargo check -p labby-core --features skills --all-targets
+run cargo check -p labby-core --features gateway,lab-admin --all-targets
 run cargo check -p labby-output --all-targets
 run cargo check -p labby-runtime --no-default-features --all-targets
 

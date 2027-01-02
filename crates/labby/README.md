@@ -109,8 +109,8 @@ installed executable or running service.
 
 ## Configuration and durable state
 
-`LabConfig` in [config.rs](src/config.rs) owns the typed TOML model.
-[InstallationPaths](src/installation.rs) selects one root from an absolute
+`LabConfig` in [config.rs](../labby-core/src/config.rs) owns the typed TOML model.
+[InstallationPaths](../labby-core/src/installation.rs) selects one root from an absolute
 `LABBY_HOME`, otherwise `$HOME/.labby` with `USERPROFILE` as the fallback.
 An invalid explicit root fails rather than selecting another installation.
 

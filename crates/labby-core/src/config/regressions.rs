@@ -125,10 +125,9 @@ fn a_config_the_gateway_refuses_never_becomes_the_last_good_copy() {
 #[cfg(feature = "gateway")]
 #[test]
 fn retired_services_are_ignored_and_reported_while_unknown_ones_still_fail() {
-    let registry = crate::registry::build_docs_registry();
     for retired in RETIRED_SERVICES {
         assert!(
-            registry.service(retired).is_none(),
+            !crate::built_in_services::exists(retired),
             "{retired} still exists"
         );
     }

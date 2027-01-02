@@ -77,7 +77,7 @@ jobs:
             --critical crates/labby-codemode/src/ \
             --critical crates/labby/src/mcp/ \
             --critical crates/labby/src/dispatch/ \
-            --critical crates/labby/src/config.rs \
+            --critical crates/labby-core/src/ \
             --summary coverage-summary.md
           cat coverage-summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

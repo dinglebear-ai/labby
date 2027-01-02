@@ -44,6 +44,7 @@
       "crate_name": "labby",
       "feature": "gateway",
       "dependencies": [
+        "labby-core/gateway",
         "dep:labby-codemode",
         "dep:notify",
         "dep:labby-gateway",
@@ -86,7 +87,9 @@
     {
       "crate_name": "labby",
       "feature": "lab-admin",
-      "dependencies": [],
+      "dependencies": [
+        "labby-core/lab-admin"
+      ],
       "included_in_default": false,
       "included_in_all": true,
       "classification": "product_slice",
@@ -137,6 +140,7 @@
       "crate_name": "labby",
       "feature": "skills",
       "dependencies": [
+        "labby-core/skills",
         "labby-gateway?/skills",
         "dep:notify"
       ],

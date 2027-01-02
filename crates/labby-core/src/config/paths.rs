@@ -19,8 +19,8 @@ fn toml_candidates_for(lab_home: Option<PathBuf>, home: Option<PathBuf>) -> Vec<
 }
 
 fn lab_home_override() -> Result<Option<PathBuf>> {
-    #[cfg(test)]
-    if let Some(root) = crate::dispatch::helpers::test_lab_home() {
+    #[cfg(any(test, feature = "testkit"))]
+    if let Some(root) = crate::helpers::test_lab_home() {
         return Ok(Some(root));
     }
     std::env::var_os("LABBY_HOME")
@@ -37,13 +37,13 @@ fn lab_home_dir() -> Result<PathBuf> {
         .to_path_buf())
 }
 
-pub(crate) fn home_dir() -> Option<PathBuf> {
+pub fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
 }
 
-pub(crate) fn file_stash_root_path(config: &LabConfig) -> Result<PathBuf> {
+pub fn file_stash_root_path(config: &LabConfig) -> Result<PathBuf> {
     if let Some(root) = config.file_stash.root.as_deref() {
         return configured_root(root, home_dir().as_deref());
     }
@@ -76,7 +76,7 @@ pub fn dotenv_path() -> Result<PathBuf> {
     Ok(lab_home_dir()?.join(".env"))
 }
 
-pub(super) fn dotenv_candidates() -> Result<Vec<PathBuf>> {
+pub(crate) fn dotenv_candidates() -> Result<Vec<PathBuf>> {
     Ok(vec![
         crate::installation::InstallationPaths::resolve()?.dotenv(),
     ])
@@ -96,7 +96,7 @@ fn dotenv_candidates_for(
 }
 
 pub fn config_toml_path() -> Result<PathBuf> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testkit"))]
     if let Some(path) = super::TEST_CONFIG_TOML_PATH
         .get_or_init(|| std::sync::Mutex::new(None))
         .lock()
@@ -122,7 +122,7 @@ fn access_db_path_for(lab_home: Option<PathBuf>, home: Option<PathBuf>) -> Resul
 }
 
 #[allow(dead_code)]
-pub(crate) fn access_db_path() -> Result<PathBuf> {
+pub fn access_db_path() -> Result<PathBuf> {
     Ok(crate::installation::InstallationPaths::resolve()?.access_db())
 }
 
@@ -166,92 +166,9 @@ pub fn usage_telemetry_enabled() -> bool {
             .as_deref(),
     )
 }
-pub(super) fn resolve_usage_telemetry_enabled(raw: Option<&str>) -> bool {
+pub(crate) fn resolve_usage_telemetry_enabled(raw: Option<&str>) -> bool {
     raw != Some("1")
 }
 
 #[cfg(test)]
-mod tests {
-
-    #[test]
-    fn explicit_roots_do_not_require_home() {
-        assert_eq!(
-            configured_root(Path::new("/srv/workspace"), None).unwrap(),
-            PathBuf::from("/srv/workspace")
-        );
-        assert_eq!(
-            configured_root(Path::new("/srv/stash"), None).unwrap(),
-            PathBuf::from("/srv/stash")
-        );
-        assert!(configured_root(Path::new("~/workspace"), None).is_err());
-        assert!(configured_root(Path::new("~"), None).is_err());
-        assert_eq!(
-            configured_root(Path::new("~/workspace"), Some(Path::new("/home/user"))).unwrap(),
-            PathBuf::from("/home/user/workspace")
-        );
-    }
-
-    use super::*;
-
-    #[test]
-    fn explicit_labby_home_replaces_user_config_candidates() {
-        assert_eq!(
-            toml_candidates_for(Some("/srv/labby".into()), Some("/home/operator".into())),
-            vec![PathBuf::from("/srv/labby/config.toml")]
-        );
-    }
-
-    #[test]
-    fn default_candidates_use_the_canonical_installation_root_only() {
-        assert_eq!(
-            toml_candidates_for(None, Some("/home/operator".into())),
-            vec![PathBuf::from("/home/operator/.labby/config.toml")]
-        );
-    }
-
-    #[test]
-    fn explicit_labby_home_excludes_current_directory_dotenv() {
-        assert_eq!(
-            dotenv_candidates_for(
-                Some("/srv/labby".into()),
-                Some("/home/operator".into()),
-                "/worktree".into(),
-            ),
-            vec![PathBuf::from("/srv/labby/.env")]
-        );
-        assert_eq!(
-            dotenv_candidates_for(None, Some("/home/operator".into()), "/worktree".into()),
-            vec![PathBuf::from("/home/operator/.labby/.env")]
-        );
-    }
-
-    #[test]
-    fn access_database_uses_explicit_labby_home_and_canonical_filename() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
-        assert_eq!(
-            access_db_path_for(Some(root.join("labby")), Some(root.join("operator"))).unwrap(),
-            root.join("labby/access.db")
-        );
-    }
-
-    #[test]
-    fn access_database_uses_the_default_labby_state_root() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = std::fs::canonicalize(dir.path()).unwrap();
-        assert_eq!(
-            access_db_path_for(None, Some(home.clone())).unwrap(),
-            home.join(".labby/access.db")
-        );
-    }
-
-    #[test]
-    fn access_database_rejects_missing_or_relative_state_roots() {
-        assert!(access_db_path_for(None, None).is_err());
-        assert!(
-            access_db_path_for(Some("relative/labby".into()), Some("/home/operator".into()))
-                .is_err()
-        );
-        assert!(access_db_path_for(None, Some("relative/home".into())).is_err());
-    }
-}
+mod tests;
