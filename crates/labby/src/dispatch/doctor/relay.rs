@@ -117,7 +117,7 @@ pub async fn check_public_relay(
             }
         }
         None => {
-            let store = PublicRelayRegistryStore::new(PublicRelayRegistryStore::default_path());
+            let store = crate::oauth::public_relay_store();
             push_backup_accumulation_finding(&mut findings, &store);
             if !store.path().exists() {
                 findings.push(Finding {
@@ -276,7 +276,7 @@ mod tests {
         let _guard = LAB_HOME_TEST_LOCK.lock().unwrap();
         let dir = tempfile::tempdir().unwrap();
         crate::dispatch::helpers::set_test_lab_home(Some(dir.path().to_path_buf()));
-        let path = PublicRelayRegistryStore::default_path();
+        let path = crate::oauth::public_relay_store().path().to_path_buf();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "{not valid json").unwrap();
 

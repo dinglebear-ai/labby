@@ -10,7 +10,7 @@ use crate::dispatch::error::ToolError;
 use crate::dispatch::helpers::{action_schema, help_payload, require_str, to_json};
 use crate::oauth::public_relay::{
     MachineId, ProbeOutcome, PublicRelayEntry, PublicRelayError, PublicRelayRegistryManager,
-    PublicRelayRegistryStore, current_public_relay_manager, probe_target,
+    current_public_relay_manager, probe_target,
 };
 
 use super::catalog::ACTIONS;
@@ -126,7 +126,7 @@ impl Registry {
                 live: true,
             });
         }
-        let store = PublicRelayRegistryStore::new(PublicRelayRegistryStore::default_path());
+        let store = crate::oauth::public_relay_store();
         let manager = PublicRelayRegistryManager::load(store)
             .await
             .map_err(relay_error)?;

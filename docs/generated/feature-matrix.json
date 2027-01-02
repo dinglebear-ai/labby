@@ -173,6 +173,20 @@
     },
     {
       "crate_name": "labby-auth",
+      "feature": "callback-relay",
+      "dependencies": [
+        "http-axum",
+        "dep:bytes",
+        "dep:tempfile"
+      ],
+      "included_in_default": true,
+      "included_in_all": true,
+      "classification": "extracted_crate",
+      "mapped_crate_feature": null,
+      "exception_reason": "extracted crate feature"
+    },
+    {
+      "crate_name": "labby-auth",
       "feature": "default",
       "dependencies": [],
       "included_in_default": true,

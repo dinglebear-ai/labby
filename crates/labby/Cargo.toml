@@ -38,7 +38,7 @@ test = false
 labby-access = { path = "../labby-access" }
 labby-output = { path = "../labby-output" }
 labby-agent-host = { path = "../labby-agent-host" }
-labby-auth = { path = "../labby-auth", features = ["http-axum", "upstream-oauth-rmcp"] }
+labby-auth = { path = "../labby-auth", features = ["callback-relay", "http-axum", "upstream-oauth-rmcp"] }
 labby-browser = { path = "../labby-browser" }
 labby-primitives = { path = "../labby-primitives" }
 labby-runtime = { path = "../labby-runtime" }

@@ -269,7 +269,7 @@ async fn load_registry_manager() -> Result<PublicRelayRegistryManager> {
 }
 
 fn default_store() -> PublicRelayRegistryStore {
-    PublicRelayRegistryStore::new(PublicRelayRegistryStore::default_path())
+    crate::oauth::public_relay_store()
 }
 
 /// Confirm a destructive `relay-registry` mutation.

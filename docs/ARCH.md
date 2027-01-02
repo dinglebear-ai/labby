@@ -35,6 +35,7 @@ so they live below both rather than in either.
 - SQLite-backed token and session storage
 - axum middleware and route handlers
 - upstream OAuth manager/cache/runtime helpers
+- the OAuth callback relay: the loopback listener, and the machine registry and forwarder behind the public callback address
 
 It does not own CLI parsing or MCP transport.
 

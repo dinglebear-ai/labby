@@ -260,9 +260,7 @@ async fn run_oauth_relay(args: DoctorOauthRelayArgs, format: OutputFormat) -> Re
 
 async fn load_optional_public_relay_manager()
 -> Option<Arc<crate::oauth::public_relay::PublicRelayRegistryManager>> {
-    let store = crate::oauth::public_relay::PublicRelayRegistryStore::new(
-        crate::oauth::public_relay::PublicRelayRegistryStore::default_path(),
-    );
+    let store = crate::oauth::public_relay_store();
     if !store.path().exists() {
         return None;
     }
