@@ -1,121 +1,83 @@
-# Code Mode Snippets
+# Write snippets
 
-Code Mode snippets are reusable JavaScript workflows executed through full
-Code Mode or the snippets service. Saved snippet execution requires an admin or
-trusted-local caller; `codemode_read` does not grant snippet execution. They let
-an agent combine upstream calls in one async function and return a compact result.
+A snippet is a small saved script that uses your MCP tools. Write it once, and your agents can run it by name, so they don't have to work out the same steps each time. It runs in Code Mode, a sandbox inside Labby, and gives back a short result.
 
-This document is only about snippets that run inside Code Mode.
+A snippet is a Markdown or JavaScript file with one async function in it:
 
-## What A Snippet Is
+1. Choose one or more tools.
+2. Fill in what each tool needs.
+3. Say which calls run at the same time, and which wait for another.
+4. Return the useful parts as JSON.
 
-A snippet is a Markdown or JavaScript file that contains an async arrow function run by Code Mode.
+**To run snippets you need admin access** (`lab:admin`), or to be on the computer that Labby runs on. `codemode_read` isn't enough.
 
-The simple version:
+## Try one
 
-1. Pick one or more gateway tools.
-2. Fill in the parameters those tools already declare in their typed schemas.
-3. Decide whether the calls run in parallel or one after another.
-4. Return the useful parts of each tool result as JSON.
+This one needs no servers. Skip the first command if you already have a `hello-snippet`, because `snippet add` doesn't replace one without `--force`:
 
-That is it. A snippet is not a new plugin system, a new MCP server, or a special agent language. It is a saved recipe for calling existing MCP tools with known arguments.
-
-Executable Markdown snippets should begin with frontmatter:
-
-```yaml
----
-name: homelab-readonly-pulse
-description: Read-only homelab pulse across core services
-tags: [homelab, readonly, ops]
----
+```bash
+labby snippet add hello-snippet --code 'async ({ name = "world" }) => ({ greeting: "Hello, " + name + "!" })'
+labby snippet run hello-snippet --param name=Ada
 ```
 
-The filename stem is the stable id. If frontmatter is present, `name` must match that id and `description` must be non-empty. A `description` may fold over several indented lines (`>`, `|` or plain), and `tags` may list one tag per `- ` line.
+Under `result` you see `greeting : Hello, Ada!`.
 
 ## Built-in Snippet Upstreams
 
-The four built-ins ship with Labby. Live runs need the following configured
-upstreams and access to the tools declared in each snippet. Offline
-`labby snippet test` runs need none of them.
+Labby comes with four snippets. They were written for one home server setup, so treat them as examples: to run them for real, you need servers with these names and the tools that each one lists. To test them with `labby snippet test`, you need none.
 
-| Snippet | Upstream namespaces |
+| Snippet | Servers it uses |
 | --- | --- |
 | [docker-host-inventory](docker-host-inventory.md) | `claude-macpoo` |
-| [homelab-docker-inventory](homelab-docker-inventory.md) | `claude-macpoo`, including for its two child snippets |
+| [homelab-docker-inventory](homelab-docker-inventory.md) | `claude-macpoo`, also for the two snippets it runs |
 | [homelab-ssh-targets](homelab-ssh-targets.md) | `claude-macpoo` |
 | [homelab-readonly-pulse](homelab-readonly-pulse.md) | `time`, `dozzle`, `cortex`, `synapse` |
 
-## Calling Upstream Tools
+- [`homelab-readonly-pulse.md`](./homelab-readonly-pulse.md) asks Dozzle, Cortex, Synapse and the time server how things are, and changes nothing.
+- [`homelab-ssh-targets.md`](./homelab-ssh-targets.md) finds your SSH names and checks which of them answer.
+- [`docker-host-inventory.md`](./docker-host-inventory.md) lists what runs in Docker on one computer, and can compare the images with their registry.
+- [`homelab-docker-inventory.md`](./homelab-docker-inventory.md) puts the last two together and saves one file.
 
-Inside that function, the sandbox can call upstream MCP tools through:
+## Make your own
+
+In the web page, **Snippets** finds your tools and shows a form for each step. You can also write the file yourself. Both give the same plain Markdown file. [How the snippet editor works](../dev/SNIPPET_UI.md) has the details.
+
+### Find the tools
+
+Look at what is really there before you write. In Code Mode, `codemode.search()` finds tools and snippets by server, name or description. Each result has:
+
+- `id`, such as `time::get_current_time` or `Axon::axon`
+- `namespace`, which is the server, such as `time` or `Axon`
+- `name`, such as `get_current_time` or `axon`
+- `description`
+- `kind`, `path`, `helper`, tags and a short signature
+- facts about its safety, if the server gives any
+
+`codemode.describe()` then shows exactly what one tool takes, and its `schema_status` says whether that is known. Use the IDs you get back. Don't guess.
+
+### Call them
+
+The ID is always `<upstream>::<tool>`, the server and the tool:
 
 ```js
 await callTool("<upstream>::<tool>", params)
 ```
 
-or through the generated helper object:
+or shorter:
 
 ```js
 await codemode.<upstream>.<tool>(params)
 ```
 
-Tool ids use the live Code Mode catalog shape: `<upstream>::<tool>`. For example, Axon's single MCP tool is:
+For example, for Axon's one tool:
 
 ```js
 await callTool("Axon::axon", { action: "search", query: "mcp-ui rust" })
 ```
 
-Before writing or running a snippet, use `codemode.search()` and `codemode.describe()` to inspect the live catalog. Search returns compact tool and snippet metadata; describe returns focused docs for the exact target. A snippet should be written against returned ids and schemas, not against guessed tool names.
+Labby checks each call against what the tool takes before it sends it. It unpacks the answers where it can: structured content comes as it is, text that is JSON is parsed, and mixed content keeps its MCP form.
 
-## How Users Should Build Snippets
-
-The Snippets UI searches the authorized tool catalog and loads current tool
-schemas for named steps, including repeated calls to the same tool. It supports
-typed parameter forms, explicit input/output mappings, named dependencies,
-parallel waves, guided editing of recognized builder source, and expert source
-editing. Missing or complex schemas retain Advanced JSON. Offline fixtures and
-explicit live tests remain separate. See [Snippet UI](../dev/SNIPPET_UI.md).
-
-`snippet validate` checks source, frontmatter and input declarations without
-executing tools. It does not statically prove arbitrary JavaScript calls against
-live schemas; backend execution still validates actual tool arguments.
-
-### 1. Search the live gateway tools
-
-The full host catalog can carry schemas and TypeScript declarations. The reduced
-in-sandbox `codemode.search()` result instead includes:
-
-- `id`, such as `time::get_current_time` or `Axon::axon`
-- `namespace`, such as `time` or `Axon`
-- `name`, such as `get_current_time` or `axon`
-- `description`
-- `kind`, `path`, `helper`, tags, and a compact signature
-- optional intrinsic tool safety facts
-
-Use `codemode.describe()` for the selected tool's focused type declaration and
-its `schema_status`; search does not inject full input/output schemas or DTS.
-
-The user should search this live catalog with in-sandbox `codemode.search()` by service, tool name, or description, then select the tools they want the snippet to call.
-
-### 2. Fill parameters from each selected tool schema
-
-For each selected tool, the builder loads its input schema and offers supported fields:
-
-- strings become text inputs
-- booleans become toggles
-- numbers and integers become numeric inputs
-- enums become selects
-- arrays and objects use JSON values
-- required fields are clearly marked
-- descriptions and defaults are shown inline
-
-The schema supplies parameter names and constraints. Complex contracts stay in Advanced JSON; schema discovery failures remain visible.
-
-### 3. Validate before saving
-
-Known top-level constraints and required mappings are checked before draft generation. Runtime validation remains authoritative for full schemas and actual resolved values.
-
-Validation failures identify missing or invalid values, for example:
+In the web page, a form asks for these values: text, switches, numbers, lists to choose from, and JSON for anything larger. What you must fill in is marked. If something is missing or of the wrong kind, it says where:
 
 ```text
 Axon::axon.params.action is required
@@ -123,20 +85,11 @@ time::get_current_time.params.timezone must be a string
 github::search_repositories.params.perPage must be an integer
 ```
 
-### 4. Choose parallel or chained execution
+If a tool is too complex for a form, or doesn't say what it takes, you get **Advanced JSON**.
 
-Most snippets are one of two shapes:
+### Save it
 
-- **Parallel:** call independent tools at the same time, then combine results.
-- **Chained:** call one tool, use its result to fill parameters for the next tool.
-
-Named dependencies and `$steps.stepId.path` mappings connect steps. Independent steps share a wave; failed prerequisites skip dependent steps. Reordering keeps step identity, while renaming updates references.
-
-### 5. Save a readable Markdown snippet
-
-The saved file should still be plain Markdown. A user should be able to open it, understand the selected tools and parameters, and edit it by hand if they want.
-
-The builder can generate the JavaScript body, but the source of truth stays simple:
+Start the file with a short header:
 
 ```yaml
 ---
@@ -155,49 +108,27 @@ tools:
 ---
 ```
 
-Then the code is just the generated call plan: call each selected tool with validated params and return the results.
+- `name` has to be the file's name without its ending.
+- `description` can't be empty. It can run over several indented lines (`>`, `|` or plain). `tags` can also have one tag per `- ` line.
+- `inputs` says what the snippet takes. Labby then fills in defaults, refuses unknown names and wrong kinds, and stops if something you need to give is missing.
+- `tools` lists every tool it uses. Labby then doesn't have to wake your other servers. Without it, Labby looks at all of them.
 
-## Why Snippets Matter
+`labby snippet add` checks the code before it saves it, and adds a header if yours has none.
 
-Snippets turn repeated agent behavior into a durable workflow. Instead of asking the model to remember a multi-step process every time, the process lives in a small program with explicit inputs, bounded fan-out, timing, error capture, source selection, and output shape.
-
-They are powerful because they can:
-
-- Fan out independent calls with `codemode.batch`, so one failed upstream does not discard unrelated results.
-- Chain results from one tool into follow-up calls.
-- Query several upstream MCP servers in one execution.
-- Normalize messy tool outputs into a consistent result object.
-- Record timing and failure data for each call.
-- Keep discovery, ranking, synthesis inputs, and follow-up recommendations in one reusable place.
-- Be exposed as MCP prompts later without changing the workflow itself.
-
-The prompt can stay simple: name the snippet, collect arguments, and tell the model what output to expect. The snippet carries the operational logic.
-
-## Execution Contract
-
-`labby snippet run` and the MCP/API `snippets.exec` action expect snippet code to evaluate to an async arrow function:
+Without `inputs`, give defaults in the code:
 
 ```js
 async (input) => {
-  return { ok: true };
+  const host = input.host || "node-a";
+  return { ok: true, host };
 }
 ```
 
-The returned value must be JSON-serializable. The sandbox has `callTool` and, when proxy generation succeeds, `codemode`. The host validates `callTool` params against the upstream tool input schema before dispatching the call.
+## Run it
 
-CLI execution passes repeated `--param key=value` flags as the `input` object.
-The next example needs no upstream tools. Skip the first command if you already
-have `hello-snippet`, because `snippet add` refuses an existing name without
-`--force`:
+**On the command line,** give each value with `--param key=value`. Labby reads it as the kind the snippet declares: text stays text (`ticket=4711`), and lists, objects and `json` are written as JSON (`hosts='["nas"]'`).
 
-```bash
-labby snippet add hello-snippet --code 'async ({ name = "world" }) => ({ greeting: "Hello, " + name + "!" })'
-labby snippet run hello-snippet --param name=Ada
-```
-
-The run prints `greeting : Hello, Ada!` under `result`.
-
-MCP and API callers pass the same shape through `params`:
+**From an app or a program,** use the action `snippets.exec`:
 
 ```json
 {
@@ -209,78 +140,7 @@ MCP and API callers pass the same shape through `params`:
 }
 ```
 
-Snippet code should provide defaults for omitted optional fields:
-
-```js
-async (input) => {
-  const host = input.host || "node-a";
-  return { ok: true, host };
-}
-```
-
-Snippets can also declare typed inputs in frontmatter. When inputs are declared,
-`snippets.exec` merges caller params with defaults, rejects unknown params,
-validates types, and fails fast when a required param is missing. The CLI reads
-each `--param` value as the declared type: text stays as typed (`ticket=4711`),
-and arrays, objects and `json` inputs are written as JSON (`hosts='["nas"]'`).
-
-```yaml
-inputs:
-  host:
-    type: string
-    default: node-a
-    required: false
-    description: Host alias to inspect
-  limit:
-    type: integer
-    default: 5
-    required: false
-```
-
-`labby snippet add` validates the body before saving. User-created Markdown gets frontmatter automatically when the input body does not already include it.
-
-Use `labby snippet validate <name>` to validate an existing snippet without
-executing it, or pass `--file` / `--code` to validate an unsaved body:
-
-```bash
-labby snippet validate draft --file draft-snippet.md
-```
-
-Use `labby snippet test <name>` for offline execution with the selected
-snippet's adjacent `<name>.test.json`, or pass `--fixture` for another fixture.
-`labby snippet test --all` tests all listed names sequentially (at most 100).
-Missing, malformed, or incomplete fixtures fail without contacting upstreams.
-MCP/API callers use `snippets.test` with `name` or `{ "all": true }`; a named
-test can supply an inline `fixture` object. A failed report produces a nonzero
-CLI exit status, with structured stdout preserved under `--json`.
-
-The fixture harness uses the production parser and isolated QuickJS runner,
-with synthetic `callTool()` responses and native `codemode.batch()`. Fixtures
-also support synthetic child results for `codemode.run()` and checked in-memory
-`writeArtifact()` receipts; they do not execute child source or persist artifact
-files. Discovery, generated tool helpers, resources, and live schema-contract
-verification remain unsupported. Unsupported calls fail; `--all` does not skip
-them or silently execute them live. See [Snippet development and testing](../dev/SNIPPET_TESTING.md)
-for assertions, snapshots, and budgets.
-
-Real upstream smoke tests require `labby snippet test <name> --live` or
-`live: true` in the shared action. `--all --live` can contact SSH hosts,
-registries, and research providers; review each snippet and supply required
-inputs before requesting that work. `snippet validate` remains a non-executing
-source check.
-
-When final-result shaping is enabled, `snippets.exec` returns the shaped Code
-Mode response. A live `snippets.test` checks the raw result, requires a result
-and no failed tool calls, and also fails if shaping/truncation changes that
-result. Offline tests assert against raw output and fail their own output-byte
-budget; an explicit `"/ok": false` assertion can test an expected failure.
-
-`snippets.list`, `help`, and `schema` are read-only discovery actions. Actions
-that expose snippet bodies or execute/manage snippets require `lab:admin`.
-
-Inside Code Mode, trusted-local and `lab:admin` callers can discover snippets.
-For the examples below, create `hello-snippet` as shown above in the Labby home
-used by your Code Mode gateway.
+**In Code Mode,** you can find the `hello-snippet` from above:
 
 ```js
 async () => {
@@ -290,7 +150,7 @@ async () => {
 }
 ```
 
-They can run a snippet in the same sandbox with:
+and run it inside another script:
 
 ```js
 async () => {
@@ -302,23 +162,33 @@ async () => {
 }
 ```
 
-`codemode.run()` resolves snippet source lazily through the live gateway and
-evaluates it inside the same QuickJS runtime as the caller. Snippet source
-is not injected into search/describe metadata and is not echoed in the normal
-execution response. A saved snippet invocation should cost the model context for
-the snippet name, inputs, and compact result, not the stored JavaScript body.
-The source only needs to enter an LLM context when the user explicitly asks an
-agent to author, inspect, debug, or edit that source.
+An agent sees only the snippet's name, what goes in and what comes out. The code stays out of its context, which saves tokens, unless you ask it to read or change the code.
 
-When frontmatter declares exact `tools`, native saved-snippet execution uses that
-declaration to scope catalog construction and dispatch. This avoids waking or
-probing unrelated gateway upstreams for a workflow whose dependencies are
-already known. Snippets without declarations retain the legacy unscoped catalog
-behavior for compatibility.
+The result has to be something JSON can hold. `snippets.list`, `help` and `schema` only tell you what there is. Everything that shows a snippet's code, runs it or changes it needs `lab:admin`.
 
-Successful admin/trusted-local Code Mode executions return an `execution_id`.
-Promote a prior execution through the live gateway snippets action, not a
-standalone local CLI command:
+## Check and test it
+
+| Command | What it does |
+| --- | --- |
+| `labby snippet validate <name>` | Checks the code, the header and the inputs, and runs nothing. |
+| `labby snippet validate draft --file draft-snippet.md` | The same for a file you haven't saved yet. `--code` takes the code itself. |
+| `labby snippet test <name>` | Runs it with made-up answers from `<name>.test.json` beside it, or from `--fixture`. Calls no server. |
+| `labby snippet test --all` | Tests every snippet, one after another, up to 100. |
+| `labby snippet test <name> --live` | **Runs it for real, with your servers.** |
+
+- `validate` can't tell whether your calls fit the tools. That shows when the snippet runs.
+- A test without its file of answers, or with a broken one, fails. It never calls a server instead.
+- A failed test ends with an exit code other than 0. With `--json` you still get the whole report.
+- **`--all --live` can reach all your computers by SSH, and cost money with research services.** Read each snippet first.
+- From an app, use `snippets.test` with `name` or `{ "all": true }`, and `live: true` for a real run. For one snippet you can send the made-up answers as `fixture`.
+
+Tests use the real parser and the same sandbox, with made-up answers for `callTool()` and for `codemode.run()`, and `codemode.batch()` as it is. `writeArtifact()` only pretends to save. Searching, `codemode.<upstream>.<tool>()` and reading files don't work in a test, and make it fail. A test looks at the full result and has a limit for its size. To test for an error, expect `"/ok": false`. A real run also fails if a call failed, if nothing came back, or if Labby had to shorten the result. [Testing snippets](../dev/SNIPPET_TESTING.md) has all of it.
+
+The built-in snippets have such tests, and our CI runs them (`builtin_snippet_fixtures`). To run them yourself, use `labby snippet test --all --json` with a Labby folder of its own. They show that the snippets work as written. They don't show that your servers still offer the same tools, or that SSH works.
+
+## Save a script that worked
+
+After a script ran well in Code Mode, you can keep it. Each run you make as an admin has an `execution_id`:
 
 ```json
 {
@@ -331,47 +201,13 @@ standalone local CLI command:
 }
 ```
 
-Promotion is ephemeral and live-gateway scoped: the raw Code Mode source is kept
-only in memory and may expire, be evicted, disappear after restart/deploy, or
-live in another gateway process. Promoted snippets are written as plaintext
-executable content and may contain anything the original Code Mode source
-contained.
+- Do it soon. Labby keeps the script only in memory, and it is gone after a while or after a restart. There is no command for this.
+- **Read the script first, and never save one with a password or key in it.** It is stored word for word, for anyone who can read the file.
+- This counts as an action that can destroy something, so an app may ask you first. The web API doesn't ask: it does it at once if you are an admin. `confirm` is not a parameter.
 
-Promotion is a destructive action. MCP may elicit confirmation. The HTTP API
-dispatches after `lab:admin` authorization, so its caller or operator must
-obtain explicit confirmation before submitting the request. There is no
-promotion CLI, and `confirm` is not part of the action payload. Inspect the
-retained source first and never promote literal credentials because the source
-is persisted verbatim as plaintext.
+## Write snippets that last
 
-Successful upstream MCP results are unwrapped before reaching snippet code when possible. Structured content is returned as the value; all-text content is parsed as JSON when possible; mixed content keeps its MCP content shape.
-
-## Artifact-First Output
-
-Code Mode snippets should return compact execution receipts and write large composed outputs as artifacts.
-
-Use this pattern whenever a snippet creates markdown, source tables, screenshots, crawl manifests, or follow-up snippets:
-
-```js
-async () => {
-  const markdown = renderMarkdownReport(data);
-  const artifact = await writeArtifact("reports/example.md", markdown, {
-    contentType: "text/markdown"
-  });
-
-  return {
-    summary: "Generated report",
-    artifact,
-    timings
-  };
-}
-```
-
-The final return value is still subject to `[code_mode].max_response_bytes` and `[code_mode].max_response_tokens`. Each `writeArtifact` path is validated (non-empty, relative, no `..`, no symlinked-ancestor escape) and the content — capped at 8 MiB by default — is written into a per-run directory under `$LABBY_HOME/code-mode-artifacts/<run_id>/`. The receipt includes the path, byte count, content type, and SHA-256 digest. `contentType` defaults to `text/plain` when omitted or blank; when provided, it must be a simple ASCII `type/subtype` media type, up to 256 bytes after trimming surrounding ASCII spaces.
-
-## Basic Pattern
-
-Start every reusable snippet with an explicit input block, small helpers, and a bounded call plan.
+Start with the inputs, then small helpers, and then a limited number of calls:
 
 ```js
 async () => {
@@ -424,25 +260,14 @@ async () => {
 }
 ```
 
-## Authoring Rules
+- Put everything that someone may want to change into one `input` near the top.
+- Set a limit for how many calls it makes, such as `maxEvidenceUrls`, `maxResults` or `maxToolCalls`.
+- Note how long each call took, and its error if it failed.
+- Return JSON with fixed names, and not a long text. An agent can turn it into text later.
+- Return the addresses, IDs and names that someone needs to check the result or go on.
+- Keep the result short. If something is missing, suggest the next call.
 
-Use these rules when creating snippets:
-
-- Discover first with `codemode.search()` / `codemode.describe()`; use returned ids such as `Axon::axon`.
-- Keep the top-level snippet as an async arrow function.
-- Put all user-editable parameters in a single `input` object near the top.
-- Bound fan-out with limits like `maxEvidenceUrls`, `maxResults`, or `maxToolCalls`.
-- Use `codemode.batch` for independent calls; preserve and report per-call failures. Use ordinary sequential `await` when later parameters depend on earlier results.
-- Chain calls when later params depend on earlier results.
-- Wrap each tool call with timing and error capture.
-- Return structured JSON, not prose-only text.
-- Include enough raw evidence handles, URLs, ids, or labels for follow-up.
-- Prefer compact summaries of large results; Code Mode responses are still budgeted.
-- Generate a follow-up snippet when the current result exposes gaps that need another targeted pass.
-
-## Result Shape
-
-A good snippet result should be easy for an agent or prompt wrapper to consume:
+A good result looks like this:
 
 ```js
 return {
@@ -457,11 +282,9 @@ return {
 };
 ```
 
-Use stable field names. Avoid hiding important data inside long prose. The agent can always turn structured output into prose after the snippet finishes.
+### Calls at the same time, and calls that wait
 
-## Fan-Out And Chaining
-
-Fan-out is for independent calls:
+Use `codemode.batch` for calls that don't need each other. If one fails, you keep the others, and can say which one failed:
 
 ```js
 const batch = await codemode.batch([
@@ -478,7 +301,7 @@ const failures = batch.failed.map((entry) => ({
 }));
 ```
 
-Chaining is for dependent calls:
+Use `await` when a call needs the result of another:
 
 ```js
 const search = await callTool("Axon::axon", { action: "search", query });
@@ -495,65 +318,43 @@ const pageFailures = pageBatch.failed.map((entry) => ({
 }));
 ```
 
-Most useful snippets combine both: a broad first pass, a scoring or selection step, then targeted second-pass calls.
+Most useful snippets do both: ask widely, choose the best, and then look closer. In the web page you do this by naming the step that another one needs (`$steps.stepId.path`). Steps that need nothing run together, and if one fails, those that need it are skipped.
 
-## Prompt Exposure
+### Save large results as files
 
-MCP prompts should expose snippets, not reimplement them.
+Return a short receipt, and write anything large into a file, such as a report or a table:
 
-A prompt wrapper should define:
+```js
+async () => {
+  const markdown = renderMarkdownReport(data);
+  const artifact = await writeArtifact("reports/example.md", markdown, {
+    contentType: "text/markdown"
+  });
 
-- snippet name
-- required arguments
-- optional arguments
-- expected output fields
-- short guidance for when to use it
+  return {
+    summary: "Generated report",
+    artifact,
+    timings
+  };
+}
+```
 
-The prompt should not duplicate the internals. If the workflow changes, update the snippet and keep the prompt as a thin interface.
+- The result itself still has to fit `[code_mode].max_response_bytes` and `[code_mode].max_response_tokens`.
+- Files go to `$LABBY_HOME/code-mode-artifacts/<run_id>/`. The name can't be empty, start at the top of the disk, contain `..` or lead out through a link.
+- A file can have up to 8 MiB, unless you change the limit.
+- The receipt has the name, the size, the kind and a SHA-256 checksum.
+- `contentType` is a simple `type/subtype` in ASCII, up to 256 bytes. Without it you get `text/plain`.
 
-## Snippet Quality Checklist
+### Offer it as a prompt
 
-A snippet is ready to reuse when:
+If you offer a snippet as an MCP prompt, let the prompt only name the snippet, its inputs, what comes back and when to use it. Don't repeat the steps there. Then you can change the snippet, and the prompt stays right.
 
-- It uses real Code Mode ids from `codemode.search()`.
-- It runs as an `async () => { ... }` function.
-- It has explicit inputs and bounded fan-out.
-- It captures per-call timing and errors.
-- It returns structured JSON.
-- It preserves enough references for verification and follow-up.
-- It avoids one-off assumptions that only apply to a single page, repo, or result.
-- It can be wrapped by an MCP prompt without changing its internal workflow.
+## Is it ready?
 
-## Current Snippets
+- It uses IDs that `codemode.search()` gave you.
+- It is one `async () => { ... }` function, with clear inputs and a limit on its calls.
+- It notes time and errors for each call, and returns JSON.
+- It gives enough to check the result.
+- It doesn't only fit one page, repository or result.
 
-- [`homelab-readonly-pulse.md`](./homelab-readonly-pulse.md) combines Dozzle, Cortex, Synapse, and time for a read-only homelab status pulse.
-- [`homelab-ssh-targets.md`](./homelab-ssh-targets.md) discovers and probes SSH aliases through the configured controller.
-- [`docker-host-inventory.md`](./docker-host-inventory.md) inventories one SSH-reachable Docker host, including optional registry digest checks.
-- [`homelab-docker-inventory.md`](./homelab-docker-inventory.md) composes those primitives and writes a combined artifact.
-
-The `worktree-identity` and `unraid-linear-pr-triage` examples are no longer
-shipped. They live in `crates/labby/tests/fixtures/snippets/` as harness test
-fixtures.
-
-Upstream names and schemas in these examples are deployment-specific snapshots,
-not built-in Labby capabilities. Rediscover them on the intended gateway before
-execution. Dated smoke-test notes record prior evidence, not current health.
-
-## Built-in offline coverage
-
-Every executable example declares its exact upstream tool dependencies and has
-an adjacent `.test.json` fixture. Run `labby snippet test --all --json` in an
-isolated Labby home to execute the examples without contacting upstreams.
-The product integration test `builtin_snippet_fixtures` keeps this coverage in CI.
-
-The SSH fixture exercises identity, config parsing, effective configuration, and
-a reachable host. The Docker primitive exercises a discovered container whose
-inspect stage fails, verifying that the failure survives into the result. The
-fleet orchestration fixture supplies synthetic child outputs and checks its
-artifact content; it does not execute those child workflows itself. The child
-primitives have their own fixtures. The pulse fixture answers its six
-independent upstream calls.
-
-These synthetic scenarios validate workflow behavior and output contracts. They
-do not establish current upstream schemas, SSH reachability, registry access,
-or production performance.
+Two older examples, `worktree-identity` and `unraid-linear-pr-triage`, no longer come with Labby. We keep them in `crates/labby/tests/fixtures/snippets/` for tests.
