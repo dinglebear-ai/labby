@@ -893,6 +893,42 @@ fn redacted_deserialize_reason(message: &str) -> String {
     }
 }
 
+impl Default for UpstreamConfig {
+    /// The same values as a config file entry that sets nothing.
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            display_name: None,
+            lifecycle: None,
+            enabled: true,
+            priority: default_upstream_priority(),
+            url: None,
+            transport: None,
+            socket_path: None,
+            headers: BTreeMap::new(),
+            headers_env: BTreeMap::new(),
+            agent_host_url: None,
+            bearer_token_env: None,
+            command: None,
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            secret_env: BTreeMap::new(),
+            proxy_resources: true,
+            proxy_prompts: true,
+            expose_tools: None,
+            expose_resources: None,
+            expose_prompts: None,
+            proxy_skills: false,
+            proxy_apps: true,
+            share_with_members: false,
+            expose_skills: None,
+            code_mode_hint: None,
+            oauth: None,
+            imported_from: None,
+        }
+    }
+}
+
 /// Configuration for a single upstream MCP server.
 #[derive(Debug, Clone, Serialize, JsonSchema, Deserialize)]
 pub struct UpstreamConfig {

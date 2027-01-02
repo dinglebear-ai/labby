@@ -175,20 +175,17 @@ async fn persisted_enterprise_issuer_bootstrap_state_reopens() {
                     .execute(
                         "UPDATE principal_links SET link_kind='external', issuer='https://login.enterprise.example/oidc', subject='enterprise-subject', credential_id=NULL WHERE link_id='bootstrap-owner-link'",
                         [],
-                    )
-                    .map_err(crate::store::map_sqlite_error)?;
+                    )?;
                 connection
                     .execute(
                         "UPDATE access_metadata SET bootstrap_identity_fingerprint=?1 WHERE singleton=1",
                         [&fingerprint],
-                    )
-                    .map_err(crate::store::map_sqlite_error)?;
+                    )?;
                 connection
                     .execute(
                         "UPDATE access_audit SET target_fingerprint=?1 WHERE event_id='bootstrap-owner-audit'",
                         [&fingerprint],
-                    )
-                    .map_err(crate::store::map_sqlite_error)?;
+                    )?;
                 Ok(())
             })
             .await

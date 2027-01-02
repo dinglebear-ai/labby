@@ -37,6 +37,7 @@ mod paths;
 mod prompt;
 mod proposed;
 mod rewind;
+mod rules;
 mod subagents;
 mod turns;
 
@@ -72,6 +73,7 @@ use elicitation::{Folded, FormPlan};
 pub(crate) use prompt::needs_option;
 pub use rewind::REWIND_RESULT_METHOD;
 use rewind::{REWIND_DUE_METHOD, REWIND_TIMEOUT, Rewinding};
+pub(crate) use rules::{Asker, makes_rule};
 use subagents::{Child, Children, close_lost};
 use turns::{ChatMapper, Shown, field, now_ms, text};
 pub(crate) use turns::{TOKEN_COUNTS, exit_note};
@@ -136,6 +138,8 @@ struct Parked {
     /// Its number among the questions about the call.
     question: u32,
     options: Vec<Value>,
+    /// What the host's own lasting yes among the options saves.
+    rule: Option<crate::approvals::NewRule>,
     /// The call only stands for the question, so its answer ends it.
     standalone: bool,
     /// Later requests about the same call, asked once this one is over. A chat
@@ -366,6 +370,8 @@ struct Live {
     attached: bool,
     early_options: Option<Value>,
     early_mode: Option<Value>,
+    /// Claude went to work in a worktree, and does not say where that is.
+    in_worktree: bool,
 }
 
 impl Live {
@@ -1672,7 +1678,10 @@ impl AcpMapper {
 
     fn session_update(&self, dispatcher: &Dispatcher, session: &SessionId, params: &Value) {
         let update = field(params, "update");
-        let child = self.with(session, |live| live.child_of(params));
+        let child = self.with(session, |live| {
+            live.in_worktree |= rules::is_going_to_worktree(update);
+            live.child_of(params)
+        });
         self.update_used(dispatcher, session, child.as_deref(), update);
         if child.is_none()
             && text(update, "sessionUpdate") == Some("compaction_update")
@@ -1701,7 +1710,16 @@ impl AcpMapper {
         }
         if let Some(child) = &child {
             // A subagent's title, settings and commands are not the session's,
-            // so they pass through.
+            // so they pass through. Rules go by the mode.
+            if let Some(values) = config::update_values(update, || Value::Null)
+                && let Some(mode) = values.get(config::MODE_KEY)
+            {
+                self.with(session, |live| {
+                    if let Some(child) = live.children.get_mut(child) {
+                        child.mode = Some(mode.clone());
+                    }
+                });
+            }
             self.map_update(dispatcher, session, Some(child), params);
             return;
         }
@@ -2846,9 +2864,37 @@ impl AcpMapper {
             .await;
             return;
         }
+        let offer = if method == "session/request_permission"
+            && !cancelled
+            && let Some(approvals) = dispatcher.approvals()
+            && let Some(ruled) = self
+                .rule(dispatcher, approvals, session, child, &params)
+                .await
+        {
+            if let Some(by) = ruled.answer
+                && let Some(answer) = self.allow_by_rule(dispatcher, session, child, &params, &by)
+            {
+                let (provider, session) = (context.provider.clone(), session.clone());
+                // Every session's events wait behind this one.
+                run_apart(async move {
+                    match provider.respond(&session, request_id, Ok(answer)).await {
+                        Ok(()) => tracing::info!(
+                            surface = "agent_host", %session, rule = by.by.id(),
+                            "a call ran as its person allowed for good"
+                        ),
+                        Err(error) => undelivered(&session, "a rule's answer", &error),
+                    }
+                })
+                .await;
+                return;
+            }
+            ruled.offer
+        } else {
+            None
+        };
         let shown = match method.as_str() {
             "session/request_permission" => {
-                self.permission(dispatcher, session, child, &request_id, &params)
+                self.permission(dispatcher, session, child, &request_id, &params, offer)
             }
             "elicitation/create" => {
                 self.elicitation(dispatcher, session, child, &request_id, &params)
@@ -3036,6 +3082,7 @@ impl AcpMapper {
         child: Option<&str>,
         request_id: &Value,
         params: &Value,
+        offer: Option<crate::approvals::NewRule>,
     ) -> bool {
         let tool_call = field(params, "toolCall");
         let call_id = text(tool_call, "toolCallId").unwrap_or_default();
@@ -3053,16 +3100,18 @@ impl AcpMapper {
         });
         let tool_call = apart.as_ref().unwrap_or(tool_call);
         let call_id = text(tool_call, "toolCallId").unwrap_or_default();
-        let options: Vec<Value> = field(params, "options")
+        let mut options: Vec<Value> = field(params, "options")
             .as_array()
             .cloned()
             .unwrap_or_default();
+        let request = self.request(dispatcher, session, child, params, offer, &mut options);
         // Only ACP v2 has these on the request itself.
         let mark = field(params, MARK);
         let of_v2 = |key| text(params, key).filter(|_| mark.is_object());
         let asked = turns::Asked {
             title: of_v2("title"),
             description: of_v2("description"),
+            about: request.about,
         };
         let standalone = mark["standalone"] == true || is_over;
         // Its client would run the tool for a call that only shows a question.
@@ -3096,6 +3145,7 @@ impl AcpMapper {
                     request_id: request_id.clone(),
                     question,
                     options,
+                    rule: request.rule,
                     standalone,
                     next: Vec::new(),
                 },
@@ -3401,12 +3451,18 @@ impl AcpMapper {
         let Some((answered, flushed)) = parked else {
             return;
         };
-        let Some((parked, answer)) = answered else {
+        let Some((mut parked, mut answer)) = answered else {
             self.publish_in(context.dispatcher, context.session, child, flushed);
             return;
         };
         // A split the approval held lands before the agent can answer on.
         self.publish_in(context.dispatcher, context.session, child, flushed);
+        let rule = parked.rule.take();
+        // Kept first: the agent's next question can be the same one.
+        if let Some(rule) = rule.filter(|_| rules::is_lasting(&mut answer, &parked.options)) {
+            self.keep_rule(context.dispatcher, context.session, rule)
+                .await;
+        }
         if let Err(error) = context
             .provider
             .respond(context.session, parked.request_id, Ok(answer))

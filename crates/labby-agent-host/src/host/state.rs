@@ -128,6 +128,8 @@ struct ConnEntry {
     owner: OwnerId,
     /// The person as the log names them: Labby's `actor_key`, never `owner`.
     actor: Option<Arc<str>>,
+    /// It may allow a kind of call for good.
+    keeps_rules: bool,
     client_id: Option<String>,
     subs: HashSet<String>,
     /// `None` once the host stopped sending to it; the connection's task
@@ -530,6 +532,8 @@ pub(super) struct Core {
     disposing: HashSet<String>,
     /// Where turns' token use is recorded, if it is.
     pub(super) usage: Option<Usage>,
+    /// What each owner allowed agents for good, if that is kept.
+    pub(super) approvals: Option<crate::approvals::Approvals>,
     /// Agent sessions resumed here, with the session and owner that resumed
     /// each. `resume_is_free` reads the index outside this lock, and a
     /// disposed session's adapter runs until its dispose job ends, so each
@@ -636,6 +640,7 @@ impl Core {
             next_conn: 1,
             disposing: HashSet::new(),
             usage: None,
+            approvals: None,
             resumed: HashMap::new(),
             settings: None,
             sign_ins: BTreeMap::new(),
@@ -683,6 +688,7 @@ impl Core {
             ConnEntry {
                 owner,
                 actor: None,
+                keeps_rules: false,
                 client_id: None,
                 subs: HashSet::new(),
                 tx: Some(tx),
@@ -702,6 +708,12 @@ impl Core {
     pub(super) fn name_actor(&mut self, conn: ConnId, actor: Option<Arc<str>>) {
         if let Some(entry) = self.conns.get_mut(&conn) {
             entry.actor = actor;
+        }
+    }
+
+    pub(super) fn let_keep_rules(&mut self, conn: ConnId) {
+        if let Some(entry) = self.conns.get_mut(&conn) {
+            entry.keeps_rules = true;
         }
     }
 
@@ -2578,6 +2590,7 @@ impl Core {
             };
             let env = Env {
                 client_id,
+                keeps_rules: self.conns.get(&conn).is_some_and(|c| c.keeps_rules),
                 root: &self.root,
                 session,
                 agent: agent.map(|entry| &entry.state),

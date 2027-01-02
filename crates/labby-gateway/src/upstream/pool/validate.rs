@@ -127,34 +127,12 @@ mod tests {
     #[test]
     fn validate_rejects_empty_name() {
         let config = UpstreamConfig {
-            secret_env: Default::default(),
-            display_name: None,
-            lifecycle: None,
-            enabled: true,
             name: String::new(),
             url: Some("http://localhost:8080".into()),
-            transport: None,
-            socket_path: None,
-            headers: Default::default(),
-            headers_env: Default::default(),
-            agent_host_url: None,
-            bearer_token_env: None,
-            command: None,
-            args: vec![],
-            env: std::collections::BTreeMap::new(),
             proxy_resources: false,
             proxy_prompts: false,
-            expose_tools: None,
-            expose_resources: None,
-            expose_prompts: None,
-            proxy_skills: false,
             proxy_apps: false,
-            share_with_members: false,
-            expose_skills: None,
-            code_mode_hint: None,
-            oauth: None,
-            imported_from: None,
-            priority: 1.0,
+            ..UpstreamConfig::default()
         };
         assert!(validate_upstream_config(&config).is_err());
     }
@@ -162,34 +140,12 @@ mod tests {
     #[test]
     fn validate_rejects_non_http_scheme() {
         let config = UpstreamConfig {
-            secret_env: Default::default(),
-            display_name: None,
-            lifecycle: None,
-            enabled: true,
             name: "test".into(),
             url: Some("ftp://example.com".into()),
-            transport: None,
-            socket_path: None,
-            headers: Default::default(),
-            headers_env: Default::default(),
-            agent_host_url: None,
-            bearer_token_env: None,
-            command: None,
-            args: vec![],
-            env: std::collections::BTreeMap::new(),
             proxy_resources: false,
             proxy_prompts: false,
-            expose_tools: None,
-            expose_resources: None,
-            expose_prompts: None,
-            proxy_skills: false,
             proxy_apps: false,
-            share_with_members: false,
-            expose_skills: None,
-            code_mode_hint: None,
-            oauth: None,
-            imported_from: None,
-            priority: 1.0,
+            ..UpstreamConfig::default()
         };
         assert!(validate_upstream_config(&config).is_err());
     }
@@ -198,34 +154,12 @@ mod tests {
     fn validate_rejects_bind_all_addresses() {
         for url in &["http://0.0.0.0:8080", "http://[::]/mcp", "http://[::]:8080"] {
             let config = UpstreamConfig {
-                secret_env: Default::default(),
-                display_name: None,
-                lifecycle: None,
-                enabled: true,
                 name: "test".into(),
                 url: Some((*url).into()),
-                transport: None,
-                socket_path: None,
-                headers: Default::default(),
-                headers_env: Default::default(),
-                agent_host_url: None,
-                bearer_token_env: None,
-                command: None,
-                args: vec![],
-                env: std::collections::BTreeMap::new(),
                 proxy_resources: false,
                 proxy_prompts: false,
-                expose_tools: None,
-                expose_resources: None,
-                expose_prompts: None,
-                proxy_skills: false,
                 proxy_apps: false,
-                share_with_members: false,
-                expose_skills: None,
-                code_mode_hint: None,
-                oauth: None,
-                imported_from: None,
-                priority: 1.0,
+                ..UpstreamConfig::default()
             };
             assert!(
                 validate_upstream_config(&config).is_err(),
@@ -237,34 +171,12 @@ mod tests {
     #[test]
     fn validate_accepts_valid_http_url() {
         let config = UpstreamConfig {
-            secret_env: Default::default(),
-            display_name: None,
-            lifecycle: None,
-            enabled: true,
             name: "test".into(),
             url: Some("http://localhost:8080/mcp".into()),
-            transport: None,
-            socket_path: None,
-            headers: Default::default(),
-            headers_env: Default::default(),
-            agent_host_url: None,
-            bearer_token_env: None,
-            command: None,
-            args: vec![],
-            env: std::collections::BTreeMap::new(),
             proxy_resources: false,
             proxy_prompts: false,
-            expose_tools: None,
-            expose_resources: None,
-            expose_prompts: None,
-            proxy_skills: false,
             proxy_apps: false,
-            share_with_members: false,
-            expose_skills: None,
-            code_mode_hint: None,
-            oauth: None,
-            imported_from: None,
-            priority: 1.0,
+            ..UpstreamConfig::default()
         };
         assert!(validate_upstream_config(&config).is_ok());
     }
@@ -273,34 +185,12 @@ mod tests {
     fn validate_accepts_valid_websocket_urls() {
         for url in ["ws://localhost:8080/mcp", "wss://example.com/socket"] {
             let config = UpstreamConfig {
-                secret_env: Default::default(),
-                display_name: None,
-                lifecycle: None,
-                enabled: true,
                 name: "test".into(),
                 url: Some(url.into()),
-                transport: None,
-                socket_path: None,
-                headers: Default::default(),
-                headers_env: Default::default(),
-                agent_host_url: None,
-                bearer_token_env: None,
-                command: None,
-                args: vec![],
-                env: std::collections::BTreeMap::new(),
                 proxy_resources: false,
                 proxy_prompts: false,
-                expose_tools: None,
-                expose_resources: None,
-                expose_prompts: None,
-                proxy_skills: false,
                 proxy_apps: false,
-                share_with_members: false,
-                expose_skills: None,
-                code_mode_hint: None,
-                oauth: None,
-                imported_from: None,
-                priority: 1.0,
+                ..UpstreamConfig::default()
             };
             assert!(
                 validate_upstream_config(&config).is_ok(),
@@ -312,34 +202,13 @@ mod tests {
     #[test]
     fn validate_accepts_stdio_command() {
         let config = UpstreamConfig {
-            secret_env: Default::default(),
-            display_name: None,
-            lifecycle: None,
-            enabled: true,
             name: "test".into(),
-            url: None,
-            transport: None,
-            socket_path: None,
-            headers: Default::default(),
-            headers_env: Default::default(),
-            agent_host_url: None,
-            bearer_token_env: None,
             command: Some("my-mcp-server".into()),
             args: vec!["--port".into(), "8080".into()],
-            env: std::collections::BTreeMap::new(),
             proxy_resources: false,
             proxy_prompts: false,
-            expose_tools: None,
-            expose_resources: None,
-            expose_prompts: None,
-            proxy_skills: false,
             proxy_apps: false,
-            share_with_members: false,
-            expose_skills: None,
-            code_mode_hint: None,
-            oauth: None,
-            imported_from: None,
-            priority: 1.0,
+            ..UpstreamConfig::default()
         };
         assert!(validate_upstream_config(&config).is_ok());
     }
@@ -347,34 +216,13 @@ mod tests {
     #[test]
     fn validate_rejects_both_url_and_command() {
         let config = UpstreamConfig {
-            secret_env: Default::default(),
-            display_name: None,
-            lifecycle: None,
-            enabled: true,
             name: "test".into(),
             url: Some("http://localhost:8080".into()),
-            transport: None,
-            socket_path: None,
-            headers: Default::default(),
-            headers_env: Default::default(),
-            agent_host_url: None,
-            bearer_token_env: None,
             command: Some("my-mcp-server".into()),
-            args: vec![],
-            env: std::collections::BTreeMap::new(),
             proxy_resources: false,
             proxy_prompts: false,
-            expose_tools: None,
-            expose_resources: None,
-            expose_prompts: None,
-            proxy_skills: false,
             proxy_apps: false,
-            share_with_members: false,
-            expose_skills: None,
-            code_mode_hint: None,
-            oauth: None,
-            imported_from: None,
-            priority: 1.0,
+            ..UpstreamConfig::default()
         };
         assert!(validate_upstream_config(&config).is_err());
     }
@@ -382,34 +230,11 @@ mod tests {
     #[test]
     fn validate_rejects_no_url_or_command() {
         let config = UpstreamConfig {
-            secret_env: Default::default(),
-            display_name: None,
-            lifecycle: None,
-            enabled: true,
             name: "test".into(),
-            url: None,
-            transport: None,
-            socket_path: None,
-            headers: Default::default(),
-            headers_env: Default::default(),
-            agent_host_url: None,
-            bearer_token_env: None,
-            command: None,
-            args: vec![],
-            env: std::collections::BTreeMap::new(),
             proxy_resources: false,
             proxy_prompts: false,
-            expose_tools: None,
-            expose_resources: None,
-            expose_prompts: None,
-            proxy_skills: false,
             proxy_apps: false,
-            share_with_members: false,
-            expose_skills: None,
-            code_mode_hint: None,
-            oauth: None,
-            imported_from: None,
-            priority: 1.0,
+            ..UpstreamConfig::default()
         };
         assert!(validate_upstream_config(&config).is_err());
     }
@@ -429,34 +254,12 @@ mod tests {
         // Bind-all must always be rejected.
         for url in &["http://0.0.0.0:8080/mcp", "http://[::]/mcp"] {
             let config = UpstreamConfig {
-                secret_env: Default::default(),
-                display_name: None,
-                lifecycle: None,
-                enabled: true,
                 name: "test".into(),
                 url: Some((*url).into()),
-                transport: None,
-                socket_path: None,
-                headers: Default::default(),
-                headers_env: Default::default(),
-                agent_host_url: None,
-                bearer_token_env: None,
-                command: None,
-                args: vec![],
-                env: std::collections::BTreeMap::new(),
                 proxy_resources: false,
                 proxy_prompts: false,
-                expose_tools: None,
-                expose_resources: None,
-                expose_prompts: None,
-                proxy_skills: false,
                 proxy_apps: false,
-                share_with_members: false,
-                expose_skills: None,
-                code_mode_hint: None,
-                oauth: None,
-                imported_from: None,
-                priority: 1.0,
+                ..UpstreamConfig::default()
             };
             assert!(
                 validate_upstream_config(&config).is_err(),
@@ -475,34 +278,12 @@ mod tests {
             "http://172.16.0.5/mcp",
         ] {
             let config = UpstreamConfig {
-                secret_env: Default::default(),
-                display_name: None,
-                lifecycle: None,
-                enabled: true,
                 name: "test".into(),
                 url: Some((*url).into()),
-                transport: None,
-                socket_path: None,
-                headers: Default::default(),
-                headers_env: Default::default(),
-                agent_host_url: None,
-                bearer_token_env: None,
-                command: None,
-                args: vec![],
-                env: std::collections::BTreeMap::new(),
                 proxy_resources: false,
                 proxy_prompts: false,
-                expose_tools: None,
-                expose_resources: None,
-                expose_prompts: None,
-                proxy_skills: false,
                 proxy_apps: false,
-                share_with_members: false,
-                expose_skills: None,
-                code_mode_hint: None,
-                oauth: None,
-                imported_from: None,
-                priority: 1.0,
+                ..UpstreamConfig::default()
             };
             assert!(
                 validate_upstream_config(&config).is_ok(),
@@ -530,34 +311,12 @@ mod tests {
         // homelab trust model — the test exists to document the residual, not
         // to assert a failure.
         let config = UpstreamConfig {
-            secret_env: Default::default(),
-            display_name: None,
-            lifecycle: None,
-            enabled: true,
             name: "rebind-risk-documented".into(),
             url: Some("http://mcp.example.com/mcp".into()),
-            transport: None,
-            socket_path: None,
-            headers: Default::default(),
-            headers_env: Default::default(),
-            agent_host_url: None,
-            bearer_token_env: None,
-            command: None,
-            args: vec![],
-            env: std::collections::BTreeMap::new(),
             proxy_resources: false,
             proxy_prompts: false,
-            expose_tools: None,
-            expose_resources: None,
-            expose_prompts: None,
-            proxy_skills: false,
             proxy_apps: false,
-            share_with_members: false,
-            expose_skills: None,
-            code_mode_hint: None,
-            oauth: None,
-            imported_from: None,
-            priority: 1.0,
+            ..UpstreamConfig::default()
         };
         // Hostname-based URLs pass validation.  DNS is NOT resolved here.
         // A bind-all address in the hostname position IS still rejected.

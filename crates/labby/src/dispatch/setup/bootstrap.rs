@@ -210,7 +210,7 @@ pub(crate) fn bootstrap_at(env: &Path, own: &ServerAddress) -> Result<BootstrapO
         // `env_merge::merge` creates the parent dir (`create_dir_all`) and applies
         // 0600 perms on Unix, so no manual create_dir_all is needed here. Reuse the
         // canonical merge-error mapper so failures carry the stable `kind` from
-        // docs/dev/ERRORS.md (merge_write_conflict, merge_temp_create, …).
+        // docs/dev/ERRORS.md (merge_write_conflict, write_failed, …).
         match env_merge::merge(
             env,
             MergeRequest {

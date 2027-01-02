@@ -24,7 +24,6 @@ Historical material in plans and dated task records is not current product autho
 - [Phoenix Assistant](./services/PHOENIX_ASSISTANT.md) — the agent host client in the web UI: availability reasons, event timeline, attachments, context usage, and verification oracles.
 - [Local access bootstrap](./guides/LOCAL_ACCESS_BOOTSTRAP.md) — offline proof preparation, direct-local consume, recovery, revocation, and cleanup.
 - [Access Control, Workspaces, and Artifact Distribution](./access-control/README.md) — active specification/contract for organizations, groups, projects, effective workspaces, scoped assets/capabilities, and Personal Labby Artifact sync/fork flows.
-- [Skills-over-MCP compatibility](./plans/skills-over-mcp-compat/README.md) — historical implementation plan and progress record; the current contract is [Skills extension](./contracts/skills-extension.md) and current product behavior is [Artifacts And Agent Skills](./services/SKILLS.md).
 - [Verification and compliance](./dev/VERIFICATION.md) — implemented specification oracles, model/replay tiers, real-process conformance, evidence boundaries, and qualification rules; operational commands live in the [verification workspace](../tools/verification/README.md).
 - [First-use release qualification](./dev/FIRST_USE_RELEASE_QUALIFICATION.md) — timed clean-machine evidence, supported starting conditions, and remaining standalone trust boundary.
 - [Configuration](./runtime/CONFIG.md) and [Environment](./runtime/ENV.md) — runtime configuration and environment variables.
@@ -141,10 +140,6 @@ Normative cross-surface contracts live under [contracts/](./contracts/):
 These are useful engineering records, not substitutes for current product contracts:
 
 - [Feature docs](./features/README.md) — proposed or in-flight behavior that must state explicitly when it is not shipped.
-- [W19 Artifact Gateway record](./artifacts/progress.md) — historical Phase 1/2 lifecycle/provider milestone; current lifecycle behavior is [Artifacts And Agent Skills](./services/SKILLS.md).
-- [Skills-over-MCP compatibility](./plans/skills-over-mcp-compat/README.md) — completed implementation record for PR #456; current protocol contract is [Skills extension](./contracts/skills-extension.md).
-- [Provider-neutral Skills core](./plans/provider-neutral-skills-core/README.md) — completed implementation record for PR #486; current runtime behavior is projected through [Artifacts And Agent Skills](./services/SKILLS.md).
-- [First-class usage metrics](./plans/usage-metrics-first-class/README.md) — shipped dimensional analytics record with its remaining long-window policy decision called out explicitly.
 - [Verification and compliance](./dev/VERIFICATION.md) — current correctness-engineering architecture, qualification boundaries, and evidence contracts; operational usage lives in the [verification workspace](../tools/verification/README.md).
 
 ## Plugins And Snippets

@@ -13,7 +13,6 @@
 
 use crate::dispatch::doctor::{Report, Severity};
 use crate::dispatch::setup::{CommitOutcome, DraftEntry, SetupClient};
-use labby_primitives::action::ActionSpec;
 use labby_primitives::plugin::PluginMeta;
 use serde::Deserialize as _;
 use serde_json::{Value, json};
@@ -1111,13 +1110,6 @@ fn log_outcome(
             "dispatch warn"
         ),
     }
-}
-
-#[allow(dead_code)]
-fn assert_action_count_const() {
-    // Compile-time sanity: ACTIONS must list every action this dispatch
-    // handles, including help + schema.
-    let _: &[ActionSpec] = ACTIONS;
 }
 
 #[cfg(test)]

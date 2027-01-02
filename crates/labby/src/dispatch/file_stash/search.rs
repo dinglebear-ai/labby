@@ -2,12 +2,11 @@
 
 use super::*;
 
-pub(super) const IN_PARAM: ParamSpec = ParamSpec {
-    name: "in",
-    ty: "name|content",
-    required: false,
-    description: "Where to look: name (default) matches part of the display name; content matches the text of stored documents, every word of the query as the start of a word, and adds a snippet to each file",
-};
+pub(super) const IN_PARAM: ParamSpec = ParamSpec::optional(
+    "in",
+    "name|content",
+    "Where to look: name (default) matches part of the display name; content matches the text of stored documents, every word of the query as the start of a word, and adds a snippet to each file",
+);
 
 /// Longest excerpt a content match carries.
 const SNIPPET_CHARS: usize = 200;

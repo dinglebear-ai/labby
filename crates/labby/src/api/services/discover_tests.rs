@@ -2,15 +2,7 @@ use super::*;
 
 #[test]
 fn every_discover_action_requires_admin() {
-    let user = Extension(AuthContext {
-        sub: "u".into(),
-        actor_key: None,
-        scopes: vec!["lab".into()],
-        issuer: "test".into(),
-        via_session: false,
-        csrf_token: None,
-        email: None,
-    });
+    let user = Extension(AuthContext::new("u", vec!["lab".into()], "test"));
     let admin = Extension(AuthContext {
         scopes: vec!["lab:admin".into()],
         ..user.0.clone()

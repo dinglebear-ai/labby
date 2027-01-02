@@ -57,6 +57,50 @@ pub struct ActionSpec {
     pub output_schema: Option<fn() -> serde_json::Value>,
 }
 
+impl ActionSpec {
+    /// A read-only action anyone may call, with no parameters.
+    #[must_use]
+    pub const fn new(name: &'static str, description: &'static str, returns: &'static str) -> Self {
+        Self {
+            name,
+            description,
+            destructive: false,
+            requires_admin: false,
+            params: &[],
+            returns,
+            output_schema: None,
+        }
+    }
+
+    /// Require the `lab:admin` scope.
+    #[must_use]
+    pub const fn admin(mut self) -> Self {
+        self.requires_admin = true;
+        self
+    }
+
+    /// Mark the action as one that can lose data for good.
+    #[must_use]
+    pub const fn destructive(mut self) -> Self {
+        self.destructive = true;
+        self
+    }
+
+    /// Set the parameters.
+    #[must_use]
+    pub const fn params(mut self, params: &'static [ParamSpec]) -> Self {
+        self.params = params;
+        self
+    }
+
+    /// Set the schema of the success payload.
+    #[must_use]
+    pub const fn output(mut self, schema: fn() -> serde_json::Value) -> Self {
+        self.output_schema = Some(schema);
+        self
+    }
+}
+
 /// One declared action parameter.
 #[derive(Debug, Clone, Copy)]
 pub struct ParamSpec {
@@ -71,4 +115,28 @@ pub struct ParamSpec {
     pub required: bool,
     /// Description shown by `help`.
     pub description: &'static str,
+}
+
+impl ParamSpec {
+    /// A parameter that must be present.
+    #[must_use]
+    pub const fn required(name: &'static str, ty: &'static str, description: &'static str) -> Self {
+        Self {
+            name,
+            ty,
+            required: true,
+            description,
+        }
+    }
+
+    /// A parameter that may be left out.
+    #[must_use]
+    pub const fn optional(name: &'static str, ty: &'static str, description: &'static str) -> Self {
+        Self {
+            name,
+            ty,
+            required: false,
+            description,
+        }
+    }
 }

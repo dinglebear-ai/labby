@@ -13,15 +13,7 @@ use crate::notifications::NotificationCenter;
 
 async fn list(center: NotificationCenter, scope: &str) -> (StatusCode, Value) {
     let state = AppState::new().with_notification_center(Arc::new(center));
-    let auth = AuthContext {
-        sub: "operator".into(),
-        actor_key: None,
-        scopes: vec![scope.into()],
-        issuer: "test".into(),
-        via_session: false,
-        csrf_token: None,
-        email: None,
-    };
+    let auth = AuthContext::new("operator", vec![scope.into()], "test");
     let response = Router::new()
         .merge(routes(state.clone()).router)
         .layer(Extension(auth))

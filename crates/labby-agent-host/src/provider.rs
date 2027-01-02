@@ -2321,11 +2321,12 @@ fn session_meta(
         return None;
     }
     let mut options = options;
-    if !session_env.is_empty() {
-        let env = options.entry("env").or_insert_with(|| json!({}));
-        for (name, value) in session_env {
-            env[name] = json!(value);
-        }
+    let env = options.entry("env").or_insert_with(|| json!({}));
+    // Every command starts in the chat's folder, where approval rules judge the
+    // files it names: a `cd` of an earlier one does not last.
+    env["CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"] = json!("1");
+    for (name, value) in session_env {
+        env[name] = json!(value);
     }
     let settings = options.entry("settings").or_insert_with(|| json!({}));
     settings["cleanupPeriodDays"] = json!(CLAUDE_KEEPS_CHATS_DAYS);

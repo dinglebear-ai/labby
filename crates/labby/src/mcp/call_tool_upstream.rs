@@ -2114,15 +2114,11 @@ mod tests {
         /// entry + live connection together from this crate).
         fn seam_registry() -> crate::registry::ToolRegistry {
             static ACTIONS: &[labby_primitives::action::ActionSpec] =
-                &[labby_primitives::action::ActionSpec {
-                    name: "probe.call",
-                    description: "Probe tool",
-                    destructive: false,
-                    requires_admin: false,
-                    params: &[],
-                    returns: "object",
-                    output_schema: None,
-                }];
+                &[labby_primitives::action::ActionSpec::new(
+                    "probe.call",
+                    "Probe tool",
+                    "object",
+                )];
             let mut registry = crate::registry::ToolRegistry::new();
             registry.register(crate::registry::RegisteredService {
                 name: "probe_seed",
@@ -2193,21 +2189,9 @@ mod tests {
                 )
                 .await;
             LabMcpServer {
-                installation_id: None,
                 registry: Arc::new(crate::registry::ToolRegistry::new()),
-                access_runtime: Arc::new(crate::access::AccessRuntime::blocked_unavailable()),
-                file_stash_runtime: Arc::new(crate::file_stash::FileStashRuntime::blocked()),
                 gateway_manager: Some(manager),
-                peers: Default::default(),
-                code_mode_app_state: Default::default(),
-                last_listed_tool_contract: Default::default(),
-                route_runtime: Default::default(),
-                client_registry: Default::default(),
-                transport_label: "test",
-                route_scope: crate::mcp::route_scope::McpRouteScope::Root,
-                relay_session_id: 0,
-                noted_caller: Default::default(),
-                code_mode_widget_callbacks_enabled_for_test: false,
+                ..LabMcpServer::for_test()
             }
         }
 

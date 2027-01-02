@@ -11,12 +11,12 @@ use serde_json::Value;
 use crate::skills::manifest::{ValidatedSkill, verify_manifest_file};
 use crate::skills::uri::parse_skill_resource_uri;
 
+use super::ArtifactError;
 use super::model::{
     ArtifactComponent, ArtifactDescriptor, ArtifactInterchange, ArtifactLicenseState,
     ArtifactLineage, ArtifactProvenance, ArtifactPublication, ArtifactRevision, Distribution,
     JsonMap, PublicationState, Visibility,
 };
-use super::{ArtifactError, invalid};
 
 /// Project one verified Agent Skill into ArtifactInterchange v1.
 ///
@@ -112,31 +112,6 @@ fn frontmatter_string(skill: &ValidatedSkill, key: &str, max: usize) -> Option<S
     } else {
         None
     }
-}
-
-/// Derive the relative path represented by a validated Skill resource URI.
-pub fn skill_resource_relative_path(
-    skill: &ValidatedSkill,
-    resource_uri: &str,
-) -> Result<String, ArtifactError> {
-    let (skill_path, _) = skill
-        .uri
-        .skill_md_parts()
-        .ok_or(ArtifactError::SkillVerification)?;
-    let parsed =
-        parse_skill_resource_uri(resource_uri).map_err(|_| ArtifactError::SkillVerification)?;
-    if parsed.scheme() != skill.uri.scheme() {
-        return Err(ArtifactError::SkillVerification);
-    }
-    let relative = parsed
-        .full_path()
-        .strip_prefix(&format!("{skill_path}/"))
-        .ok_or(ArtifactError::SkillVerification)?;
-    if relative.is_empty() {
-        return Err(invalid("skill_resource", "empty_path"));
-    }
-    super::validation::validate_relative_path(relative)?;
-    Ok(relative.to_string())
 }
 
 #[cfg(test)]

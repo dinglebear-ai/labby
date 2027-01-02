@@ -29,15 +29,11 @@ async fn message_session_revalidates_exact_product_generation_and_project() {
         )
         .unwrap(),
     );
-    parts.extensions.insert(AuthContext {
-        actor_key: None,
-        sub: bound.principal_id.clone(),
-        scopes: bound.scopes.clone(),
-        issuer: bound.issuer.clone(),
-        via_session: false,
-        csrf_token: None,
-        email: None,
-    });
+    parts.extensions.insert(AuthContext::new(
+        bound.principal_id.clone(),
+        bound.scopes.clone(),
+        bound.issuer.clone(),
+    ));
     parts.extensions.insert(bound.clone());
     let first = message_runtime
         .binding(&parts, Some(&adapter))

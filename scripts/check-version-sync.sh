@@ -41,7 +41,6 @@ done
 
 add_json_version ".claude-plugin/plugin.json"
 add_json_version ".codex-plugin/plugin.json"
-add_json_version "gemini-extension.json"
 add_json_version "mcpb/manifest.json"
 
 # server.json carries the version in several places: top level, each entry in

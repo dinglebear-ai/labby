@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt as _, Full, Limited};
+use labby_agent_host::host::Rights;
 use labby_agent_host::{OwnerId, SecretValue};
 use labby_gateway::upstream::agent_host_peer::peer_limits;
 use serde::{Deserialize, Serialize};
@@ -92,6 +93,10 @@ const SHOWN_FOR: Duration = Duration::from_secs(60);
 /// After this many failures in a row, chats are refused at once until the next
 /// try is due.
 const AWAY_AFTER: u32 = 3;
+/// The header in which a Labby says that whoever asked it to open this one's
+/// agent host may not answer an agent's question for good. It only ever takes
+/// that right away.
+pub const ONCE: &str = "x-labby-answers-once";
 const MAX_ANSWER: usize = 4 << 20;
 /// The most characters kept of what a device says went wrong.
 const MAX_MESSAGE: usize = 500;
@@ -1139,10 +1144,16 @@ impl Devices {
     }
 
     /// Open the agent host of OWNER's device NAME.
-    pub async fn open_socket(&self, owner: &OwnerId, name: &str) -> Result<OpenDevice, ToolError> {
+    /// `rights` are those of who asks, for its agents' questions.
+    pub async fn open_socket(
+        &self,
+        owner: &OwnerId,
+        name: &str,
+        rights: Rights,
+    ) -> Result<OpenDevice, ToolError> {
         let (device, place) = self.ready(owner, name)?;
         let started = Instant::now();
-        let opened = self.open_ready(&device, &place).await;
+        let opened = self.open_ready(&device, &place, rights).await;
         self.asked(&device, started, &opened);
         opened.inspect_err(|error| {
             tracing::warn!(
@@ -1155,7 +1166,12 @@ impl Devices {
         })
     }
 
-    async fn open_ready(&self, device: &Device, place: &Place) -> Result<OpenDevice, ToolError> {
+    async fn open_ready(
+        &self,
+        device: &Device,
+        place: &Place,
+        rights: Rights,
+    ) -> Result<OpenDevice, ToolError> {
         let (name, host) = (&device.name, &device.ssh);
         let token = self.token(host, place).await?;
         let mut request = format!("ws://127.0.0.1:{}/v1/agent-host", place.port)
@@ -1164,6 +1180,10 @@ impl Devices {
         request
             .headers_mut()
             .insert(axum::http::header::AUTHORIZATION, bearer(host, &token)?);
+        if rights == Rights::Once {
+            let yes = axum::http::HeaderValue::from_static("1");
+            request.headers_mut().insert(ONCE, yes);
+        }
         let tunnel = self.ssh.tunnel(host, place.port)?;
         let opening = tokio_tungstenite::client_async_with_config(
             request,

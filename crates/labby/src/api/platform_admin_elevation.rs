@@ -93,13 +93,12 @@ mod tests {
 
     fn context(subject: &str, via_session: bool) -> AuthContext {
         AuthContext {
-            actor_key: None,
-            sub: subject.into(),
-            scopes: vec!["lab:read".into(), "lab".into()],
-            issuer: "browser-session".into(),
             via_session,
-            csrf_token: None,
-            email: None,
+            ..AuthContext::new(
+                subject,
+                vec!["lab:read".into(), "lab".into()],
+                "browser-session",
+            )
         }
     }
 

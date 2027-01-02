@@ -123,16 +123,16 @@ impl AccessStore {
             return Err(AccessStoreError::InvalidBootstrapInput);
         }
         self.with_connection(move |connection| {
-            let transaction=connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(map_sqlite_error)?;
-            transaction.execute("DELETE FROM access_admission_buckets WHERE updated_at < ?1",[now.saturating_sub(window_seconds.saturating_mul(2))]).map_err(map_sqlite_error)?;
-            let current=transaction.query_row("SELECT window_started_at,attempts FROM access_admission_buckets WHERE admission_class=?1 AND bucket_fingerprint=?2",params![admission_class,bucket_fingerprint.as_slice()],|row|Ok((row.get::<_,i64>(0)?,row.get::<_,i64>(1)?))).optional().map_err(map_sqlite_error)?;
+            let transaction=connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            transaction.execute("DELETE FROM access_admission_buckets WHERE updated_at < ?1",[now.saturating_sub(window_seconds.saturating_mul(2))])?;
+            let current=transaction.query_row("SELECT window_started_at,attempts FROM access_admission_buckets WHERE admission_class=?1 AND bucket_fingerprint=?2",params![admission_class,bucket_fingerprint.as_slice()],|row|Ok((row.get::<_,i64>(0)?,row.get::<_,i64>(1)?))).optional()?;
             let admitted=match current {
-                None => { transaction.execute("INSERT INTO access_admission_buckets VALUES(?1,?2,?3,1,?3)",params![admission_class,bucket_fingerprint.as_slice(),now]).map_err(map_sqlite_error)?; true }
-                Some((started,_)) if now.saturating_sub(started)>=window_seconds => { transaction.execute("UPDATE access_admission_buckets SET window_started_at=?1,attempts=1,updated_at=?1 WHERE admission_class=?2 AND bucket_fingerprint=?3",params![now,admission_class,bucket_fingerprint.as_slice()]).map_err(map_sqlite_error)?; true }
-                Some((_started,attempts)) if attempts < limit => { transaction.execute("UPDATE access_admission_buckets SET attempts=attempts+1,updated_at=?1 WHERE admission_class=?2 AND bucket_fingerprint=?3",params![now,admission_class,bucket_fingerprint.as_slice()]).map_err(map_sqlite_error)?; true }
+                None => { transaction.execute("INSERT INTO access_admission_buckets VALUES(?1,?2,?3,1,?3)",params![admission_class,bucket_fingerprint.as_slice(),now])?; true }
+                Some((started,_)) if now.saturating_sub(started)>=window_seconds => { transaction.execute("UPDATE access_admission_buckets SET window_started_at=?1,attempts=1,updated_at=?1 WHERE admission_class=?2 AND bucket_fingerprint=?3",params![now,admission_class,bucket_fingerprint.as_slice()])?; true }
+                Some((_started,attempts)) if attempts < limit => { transaction.execute("UPDATE access_admission_buckets SET attempts=attempts+1,updated_at=?1 WHERE admission_class=?2 AND bucket_fingerprint=?3",params![now,admission_class,bucket_fingerprint.as_slice()])?; true }
                 Some(_) => false,
             };
-            transaction.commit().map_err(map_sqlite_error)?;
+            transaction.commit()?;
             Ok(admitted)
         }).await
     }
@@ -165,8 +165,7 @@ impl AccessStore {
                     params![admission_class, bucket_fingerprint.as_slice()],
                     |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
                 )
-                .optional()
-                .map_err(map_sqlite_error)?;
+                .optional()?;
             Ok(current.is_some_and(|(started, attempts)| {
                 now.saturating_sub(started) < window_seconds && attempts >= limit
             }))
@@ -184,7 +183,7 @@ impl AccessStore {
         now: i64,
     ) -> AccessStoreResult<()> {
         self.with_connection(move |connection| {
-            let transaction=connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(map_sqlite_error)?;
+            let transaction=connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Retention is bounded per decision so a flood of one decision
             // (for example, successful verifications) can never evict the
             // other decision's evidence (denials and rate limiting).
@@ -193,9 +192,9 @@ impl AccessStore {
                 "deny" => SECURITY_EVENT_DENY_RETENTION,
                 _ => return Err(AccessStoreError::InvalidBootstrapInput),
             };
-            transaction.execute("DELETE FROM access_security_events WHERE event_id IN (SELECT event_id FROM access_security_events WHERE decision=?1 ORDER BY occurred_at DESC,event_id DESC LIMIT -1 OFFSET ?2)",params![decision,retained-1]).map_err(map_sqlite_error)?;
-            transaction.execute("INSERT INTO access_security_events(event_id,occurred_at,event_kind,decision,reason_code,target_fingerprint,peer_fingerprint,metadata_json) VALUES(?1,?2,?3,?4,?5,?6,?7,'{}')",params![ulid::Ulid::new().to_string(),now,event_kind,decision,reason_code,target_fingerprint.as_slice(),peer_fingerprint.as_ref().map(<[u8;32]>::as_slice)]).map_err(map_sqlite_error)?;
-            transaction.commit().map_err(map_sqlite_error)?;
+            transaction.execute("DELETE FROM access_security_events WHERE event_id IN (SELECT event_id FROM access_security_events WHERE decision=?1 ORDER BY occurred_at DESC,event_id DESC LIMIT -1 OFFSET ?2)",params![decision,retained-1])?;
+            transaction.execute("INSERT INTO access_security_events(event_id,occurred_at,event_kind,decision,reason_code,target_fingerprint,peer_fingerprint,metadata_json) VALUES(?1,?2,?3,?4,?5,?6,?7,'{}')",params![ulid::Ulid::new().to_string(),now,event_kind,decision,reason_code,target_fingerprint.as_slice(),peer_fingerprint.as_ref().map(<[u8;32]>::as_slice)])?;
+            transaction.commit()?;
             Ok(())
         }).await
     }
@@ -208,11 +207,10 @@ impl AccessStore {
     ) -> AccessStoreResult<i64> {
         validate_id(&project_id)?;
         self.with_connection(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(map_sqlite_error)?;
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let epoch = reconcile_policy(&transaction, &project_id, &fingerprint, now)?;
-            transaction.commit().map_err(map_sqlite_error)?;
+            transaction.commit()?;
             Ok(epoch)
         })
         .await
@@ -224,9 +222,8 @@ impl AccessStore {
     ) -> AccessStoreResult<MutationOutcome> {
         validate_activate(&input)?;
         self.with_connection(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(map_sqlite_error)?;
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if let Some(exact) = transaction
                 .query_row(
                     "SELECT proof_digest=?2 AND prepare_id=?3 AND installation_id=?4
@@ -251,11 +248,10 @@ impl AccessStore {
                     ],
                     |row| row.get::<_, bool>(0),
                 )
-                .optional()
-                .map_err(map_sqlite_error)?
+                .optional()?
             {
                 return if exact {
-                    transaction.commit().map_err(map_sqlite_error)?;
+                    transaction.commit()?;
                     Ok(MutationOutcome::AlreadyApplied)
                 } else {
                     Err(AccessStoreError::BootstrapConflict)
@@ -278,32 +274,30 @@ impl AccessStore {
                 input.installation_generation,
                 input.created_at,
             )?;
-            transaction
-                .execute(
-                    "INSERT INTO bootstrap_proofs(
+            transaction.execute(
+                "INSERT INTO bootstrap_proofs(
                     proof_id,prepare_id,installation_id,installation_generation,proof_digest,
                     manifest_digest,request_digest,idempotency_digest,credential_id,
                     credential_digest,proof_generation,semantic_attempts,status,created_at,
                     expires_at,updated_at)
                  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,0,'active',?12,?13,?12)",
-                    params![
-                        input.proof_id,
-                        input.prepare_id,
-                        input.installation_id,
-                        input.installation_generation,
-                        input.proof_digest.as_slice(),
-                        input.manifest_digest.as_slice(),
-                        input.request_digest.as_slice(),
-                        input.idempotency_digest.as_slice(),
-                        input.credential_id,
-                        input.credential_digest.as_slice(),
-                        input.proof_generation,
-                        input.created_at,
-                        input.expires_at
-                    ],
-                )
-                .map_err(map_sqlite_error)?;
-            transaction.commit().map_err(map_sqlite_error)?;
+                params![
+                    input.proof_id,
+                    input.prepare_id,
+                    input.installation_id,
+                    input.installation_generation,
+                    input.proof_digest.as_slice(),
+                    input.manifest_digest.as_slice(),
+                    input.request_digest.as_slice(),
+                    input.idempotency_digest.as_slice(),
+                    input.credential_id,
+                    input.credential_digest.as_slice(),
+                    input.proof_generation,
+                    input.created_at,
+                    input.expires_at
+                ],
+            )?;
+            transaction.commit()?;
             Ok(MutationOutcome::Created)
         })
         .await
@@ -316,8 +310,7 @@ impl AccessStore {
         validate_consume(&input)?;
         self.with_connection(move |connection| {
             let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(map_sqlite_error)?;
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
             let proof = transaction.query_row(
                 "SELECT installation_id,installation_generation,credential_id,credential_digest,
                         proof_generation,status,expires_at,semantic_attempts,
@@ -328,14 +321,14 @@ impl AccessStore {
                     row.get::<_,Vec<u8>>(3)?,row.get::<_,i64>(4)?,row.get::<_,String>(5)?,
                     row.get::<_,i64>(6)?,row.get::<_,i64>(7)?,row.get::<_,Vec<u8>>(8)?,
                     row.get::<_,Vec<u8>>(9)?,row.get::<_,Vec<u8>>(10)?)),
-            ).optional().map_err(map_sqlite_error)?.ok_or(AccessStoreError::NotAuthorized)?;
+            ).optional()?.ok_or(AccessStoreError::NotAuthorized)?;
             if !ct_digest(&proof.8,&input.proof_digest) || !ct_digest(&proof.9,&input.request_digest)
                 || !ct_digest(&proof.10,&input.idempotency_digest) || proof.3.len()!=32 {
                 return Err(AccessStoreError::NotAuthorized);
             }
             if proof.5=="consumed" && idempotency_committed(&transaction,&input.idempotency_digest,&input.request_digest)? {
-                transaction.execute("INSERT INTO access_security_events VALUES(?1,?2,'proof','allow','idempotent_replay',?3,NULL,'{}')",params![ulid::Ulid::new().to_string(),input.now,input.proof_digest.as_slice()]).map_err(map_sqlite_error)?;
-                transaction.commit().map_err(map_sqlite_error)?;
+                transaction.execute("INSERT INTO access_security_events VALUES(?1,?2,'proof','allow','idempotent_replay',?3,NULL,'{}')",params![ulid::Ulid::new().to_string(),input.now,input.proof_digest.as_slice()])?;
+                transaction.commit()?;
                 return Ok(MutationOutcome::AlreadyApplied);
             }
             if proof.5 != "active" || proof.6 <= input.now || proof.7 >= 8 { return Err(AccessStoreError::NotAuthorized); }
@@ -362,20 +355,20 @@ impl AccessStore {
                     now: seed_input.now,
                 },
                 |transaction| {
-                    transaction.execute("INSERT INTO project_loadouts(organization_id,project_id,loadout_name,created_by,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?5)", params![ORGANIZATION_ID,PROJECT_ID,input.loadout_id,PRINCIPAL_ID,input.now]).map_err(map_sqlite_error)?;
+                    transaction.execute("INSERT INTO project_loadouts(organization_id,project_id,loadout_name,created_by,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?5)", params![ORGANIZATION_ID,PROJECT_ID,input.loadout_id,PRINCIPAL_ID,input.now])?;
                     let policy_epoch = reconcile_policy(transaction, PROJECT_ID, &input.loadout_policy_fingerprint, input.now)?;
                     input.loadout_generation = policy_epoch;
                     input.catalog_generation = policy_epoch;
                     input.route_generation = policy_epoch;
                     insert_credential(transaction, &input, &proof)?;
-                    transaction.execute("INSERT INTO principal_links(link_id,principal_id,link_kind,issuer,subject,credential_id,status,verification_generation,link_generation,created_at,updated_at) VALUES(?1,?2,'local_credential',NULL,NULL,?3,'active',1,1,?4,?4)", params![format!("credential-link:{}",proof.2),PRINCIPAL_ID,proof.2,input.now]).map_err(map_sqlite_error)?;
+                    transaction.execute("INSERT INTO principal_links(link_id,principal_id,link_kind,issuer,subject,credential_id,status,verification_generation,link_generation,created_at,updated_at) VALUES(?1,?2,'local_credential',NULL,NULL,?3,'active',1,1,?4,?4)", params![format!("credential-link:{}",proof.2),PRINCIPAL_ID,proof.2,input.now])?;
                     Ok(())
                 },
             )?;
-            transaction.execute("UPDATE bootstrap_proofs SET status='consumed',consumed_at=?1,updated_at=?1 WHERE proof_id=?2 AND status='active'", params![input.now,input.proof_id]).map_err(map_sqlite_error)?;
-            transaction.execute("INSERT INTO credential_idempotency(idempotency_digest,installation_id,operation,request_digest,proof_id,credential_id,status,created_at,updated_at) VALUES(?1,?2,'bootstrap_consume',?3,?4,?5,'committed',?6,?6)", params![input.idempotency_digest.as_slice(),proof.0,input.request_digest.as_slice(),input.proof_id,proof.2,input.now]).map_err(map_sqlite_error)?;
-            transaction.execute("INSERT INTO access_security_events VALUES(?1,?2,'proof','allow','consumed',?3,NULL,'{}')",params![ulid::Ulid::new().to_string(),input.now,input.proof_digest.as_slice()]).map_err(map_sqlite_error)?;
-            transaction.commit().map_err(map_sqlite_error)?;
+            transaction.execute("UPDATE bootstrap_proofs SET status='consumed',consumed_at=?1,updated_at=?1 WHERE proof_id=?2 AND status='active'", params![input.now,input.proof_id])?;
+            transaction.execute("INSERT INTO credential_idempotency(idempotency_digest,installation_id,operation,request_digest,proof_id,credential_id,status,created_at,updated_at) VALUES(?1,?2,'bootstrap_consume',?3,?4,?5,'committed',?6,?6)", params![input.idempotency_digest.as_slice(),proof.0,input.request_digest.as_slice(),input.proof_id,proof.2,input.now])?;
+            transaction.execute("INSERT INTO access_security_events VALUES(?1,?2,'proof','allow','consumed',?3,NULL,'{}')",params![ulid::Ulid::new().to_string(),input.now,input.proof_digest.as_slice()])?;
+            transaction.commit()?;
             Ok(MutationOutcome::Created)
         }).await
     }
@@ -388,15 +381,15 @@ impl AccessStore {
     ) -> AccessStoreResult<i64> {
         validate_id(&proof_id)?;
         self.with_connection(move |connection| {
-            let transaction=connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(map_sqlite_error)?;
-            let row=transaction.query_row("SELECT proof_digest,status,expires_at,semantic_attempts FROM bootstrap_proofs WHERE proof_id=?1",[proof_id.as_str()],|row|Ok((row.get::<_,Vec<u8>>(0)?,row.get::<_,String>(1)?,row.get::<_,i64>(2)?,row.get::<_,i64>(3)?))).optional().map_err(map_sqlite_error)?.ok_or(AccessStoreError::NotAuthorized)?;
+            let transaction=connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let row=transaction.query_row("SELECT proof_digest,status,expires_at,semantic_attempts FROM bootstrap_proofs WHERE proof_id=?1",[proof_id.as_str()],|row|Ok((row.get::<_,Vec<u8>>(0)?,row.get::<_,String>(1)?,row.get::<_,i64>(2)?,row.get::<_,i64>(3)?))).optional()?.ok_or(AccessStoreError::NotAuthorized)?;
             // Authentication precedes accounting: a public proof ID paired
             // with the wrong secret must never consume semantic attempts.
             if !ct_digest(&row.0,&proof_digest) { return Err(AccessStoreError::NotAuthorized); }
             if row.1 != "active" || row.2 <= now || row.3 >= 8 { return Err(AccessStoreError::NotAuthorized); }
             let attempts=row.3+1;
-            transaction.execute("UPDATE bootstrap_proofs SET semantic_attempts=?1,status=CASE WHEN ?1>=8 THEN 'expired' ELSE status END,updated_at=?2 WHERE proof_id=?3 AND status='active' AND semantic_attempts=?4",params![attempts,now,proof_id,row.3]).map_err(map_sqlite_error)?;
-            transaction.commit().map_err(map_sqlite_error)?;
+            transaction.execute("UPDATE bootstrap_proofs SET semantic_attempts=?1,status=CASE WHEN ?1>=8 THEN 'expired' ELSE status END,updated_at=?2 WHERE proof_id=?3 AND status='active' AND semantic_attempts=?4",params![attempts,now,proof_id,row.3])?;
+            transaction.commit()?;
             Ok(attempts)
         }).await
     }
@@ -407,11 +400,11 @@ impl AccessStore {
     ) -> AccessStoreResult<MutationOutcome> {
         validate_issue(&input)?;
         self.with_connection(move |connection| {
-            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(map_sqlite_error)?;
+            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let actor = credential_by_authenticated_actor(&transaction,&input.actor_credential_id,input.actor_credential_generation,input.issued_at)?.ok_or(AccessStoreError::NotAuthorized)?;
             if idempotency_committed(&transaction,&input.idempotency_digest,&input.request_digest)? {
-                transaction.execute("INSERT INTO access_security_events VALUES(?1,?2,'credential_issue','allow','idempotent_replay',?3,NULL,'{}')",params![ulid::Ulid::new().to_string(),input.issued_at,input.credential_digest.as_slice()]).map_err(map_sqlite_error)?;
-                transaction.commit().map_err(map_sqlite_error)?;
+                transaction.execute("INSERT INTO access_security_events VALUES(?1,?2,'credential_issue','allow','idempotent_replay',?3,NULL,'{}')",params![ulid::Ulid::new().to_string(),input.issued_at,input.credential_digest.as_slice()])?;
+                transaction.commit()?;
                 return Ok(MutationOutcome::AlreadyApplied);
             }
             if artifact_tombstoned(&transaction,"credential",&input.credential_id,&input.credential_digest)? { return Err(AccessStoreError::NotAuthorized); }
@@ -420,14 +413,14 @@ impl AccessStore {
             {
                 return Err(AccessStoreError::NotAuthorized);
             }
-            let authority:Option<(String,i64,i64,i64,String,i64)>=transaction.query_row("SELECT m.role,m.updated_at,o.policy_epoch,p.project_policy_epoch,l.loadout_name,l.updated_at FROM project_memberships m JOIN organizations o ON o.organization_id=m.organization_id JOIN projects p ON p.organization_id=m.organization_id AND p.project_id=m.project_id JOIN project_loadouts l ON l.organization_id=m.organization_id AND l.project_id=m.project_id WHERE m.organization_id=?1 AND m.project_id=?2 AND m.principal_id=?3 AND m.status='active' AND o.status='active' AND p.status='active'",params![actor.organization_id,actor.project_id,actor.principal_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional().map_err(map_sqlite_error)?;
+            let authority:Option<(String,i64,i64,i64,String,i64)>=transaction.query_row("SELECT m.role,m.updated_at,o.policy_epoch,p.project_policy_epoch,l.loadout_name,l.updated_at FROM project_memberships m JOIN organizations o ON o.organization_id=m.organization_id JOIN projects p ON p.organization_id=m.organization_id AND p.project_id=m.project_id JOIN project_loadouts l ON l.organization_id=m.organization_id AND l.project_id=m.project_id WHERE m.organization_id=?1 AND m.project_id=?2 AND m.principal_id=?3 AND m.status='active' AND o.status='active' AND p.status='active'",params![actor.organization_id,actor.project_id,actor.principal_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?;
             let Some((role,membership_generation,organization_epoch,project_epoch,loadout_id,assignment_generation))=authority else{return Err(AccessStoreError::NotAuthorized)};
             if !matches!(role.as_str(),"owner"|"admin") || membership_generation!=actor.membership_generation || organization_epoch!=actor.organization_policy_epoch || project_epoch!=actor.project_policy_epoch || loadout_id!=actor.loadout_id || assignment_generation!=actor.loadout_assignment_generation {return Err(AccessStoreError::NotAuthorized);}
-            transaction.execute("INSERT INTO project_credentials SELECT ?1,installation_id,installation_generation,?2,?3,canonical_issuer,subject,organization_id,principal_id,project_id,membership_generation,organization_policy_epoch,project_policy_epoch,loadout_id,loadout_generation,loadout_assignment_generation,catalog_generation,loadout_policy_fingerprint,route_id,route_generation,resource,audience,?4,'active',?5,?6,NULL,0,?5 FROM project_credentials WHERE credential_id=?7", params![input.credential_id,input.credential_digest.as_slice(),input.credential_generation,input.scopes_json,input.issued_at,input.expires_at,input.actor_credential_id]).map_err(map_sqlite_error)?;
-            transaction.execute("INSERT INTO principal_links(link_id,principal_id,link_kind,issuer,subject,credential_id,status,verification_generation,link_generation,created_at,updated_at) VALUES(?1,?2,'local_credential',NULL,NULL,?3,'active',1,1,?4,?4)", params![format!("credential-link:{}",input.credential_id),actor.principal_id,input.credential_id,input.issued_at]).map_err(map_sqlite_error)?;
-            transaction.execute("INSERT INTO credential_idempotency(idempotency_digest,installation_id,operation,request_digest,proof_id,credential_id,status,created_at,updated_at) VALUES(?1,?2,'issue',?3,NULL,?4,'committed',?5,?5)", params![input.idempotency_digest.as_slice(),actor.installation_id,input.request_digest.as_slice(),input.credential_id,input.issued_at]).map_err(map_sqlite_error)?;
-            transaction.execute("INSERT INTO access_security_events VALUES(?1,?2,'credential_issue','allow','issued',?3,NULL,'{}')",params![ulid::Ulid::new().to_string(),input.issued_at,input.credential_digest.as_slice()]).map_err(map_sqlite_error)?;
-            transaction.commit().map_err(map_sqlite_error)?;
+            transaction.execute("INSERT INTO project_credentials SELECT ?1,installation_id,installation_generation,?2,?3,canonical_issuer,subject,organization_id,principal_id,project_id,membership_generation,organization_policy_epoch,project_policy_epoch,loadout_id,loadout_generation,loadout_assignment_generation,catalog_generation,loadout_policy_fingerprint,route_id,route_generation,resource,audience,?4,'active',?5,?6,NULL,0,?5 FROM project_credentials WHERE credential_id=?7", params![input.credential_id,input.credential_digest.as_slice(),input.credential_generation,input.scopes_json,input.issued_at,input.expires_at,input.actor_credential_id])?;
+            transaction.execute("INSERT INTO principal_links(link_id,principal_id,link_kind,issuer,subject,credential_id,status,verification_generation,link_generation,created_at,updated_at) VALUES(?1,?2,'local_credential',NULL,NULL,?3,'active',1,1,?4,?4)", params![format!("credential-link:{}",input.credential_id),actor.principal_id,input.credential_id,input.issued_at])?;
+            transaction.execute("INSERT INTO credential_idempotency(idempotency_digest,installation_id,operation,request_digest,proof_id,credential_id,status,created_at,updated_at) VALUES(?1,?2,'issue',?3,NULL,?4,'committed',?5,?5)", params![input.idempotency_digest.as_slice(),actor.installation_id,input.request_digest.as_slice(),input.credential_id,input.issued_at])?;
+            transaction.execute("INSERT INTO access_security_events VALUES(?1,?2,'credential_issue','allow','issued',?3,NULL,'{}')",params![ulid::Ulid::new().to_string(),input.issued_at,input.credential_digest.as_slice()])?;
+            transaction.commit()?;
             Ok(MutationOutcome::Created)
         }).await
     }
@@ -460,22 +453,22 @@ impl AccessStore {
         validate_id(&actor_id)?;
         validate_id(&target_id)?;
         self.with_connection(move |connection| {
-            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(map_sqlite_error)?;
+            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let actor = credential_by_authenticated_actor(&transaction,&actor_id,actor_generation,now)?.ok_or(AccessStoreError::NotAuthorized)?;
-            let target: Option<(String,String,String,Vec<u8>)> = transaction.query_row("SELECT organization_id,project_id,principal_id,credential_digest FROM project_credentials WHERE credential_id=?1",[&target_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(map_sqlite_error)?;
-            let Some(target)=target else { transaction.commit().map_err(map_sqlite_error)?; return Ok(MutationOutcome::AlreadyApplied); };
+            let target: Option<(String,String,String,Vec<u8>)> = transaction.query_row("SELECT organization_id,project_id,principal_id,credential_digest FROM project_credentials WHERE credential_id=?1",[&target_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
+            let Some(target)=target else { transaction.commit()?; return Ok(MutationOutcome::AlreadyApplied); };
             let self_revoke=actor_id==target_id;
             if !self_revoke {
-                let role:Option<String>=transaction.query_row("SELECT role FROM project_memberships WHERE organization_id=?1 AND project_id=?2 AND principal_id=?3 AND status='active'",params![actor.organization_id,actor.project_id,actor.principal_id],|r|r.get(0)).optional().map_err(map_sqlite_error)?;
+                let role:Option<String>=transaction.query_row("SELECT role FROM project_memberships WHERE organization_id=?1 AND project_id=?2 AND principal_id=?3 AND status='active'",params![actor.organization_id,actor.project_id,actor.principal_id],|r|r.get(0)).optional()?;
                 if target.0!=actor.organization_id || target.1!=actor.project_id || !matches!(role.as_deref(),Some("owner"|"admin")){
-                    transaction.commit().map_err(map_sqlite_error)?;
+                    transaction.commit()?;
                     return Ok(MutationOutcome::AlreadyApplied);
                 }
             }
-            let changed=transaction.execute("UPDATE project_credentials SET status='revoked',revoked_at=?1,revocation_generation=revocation_generation+1,updated_at=?1 WHERE credential_id=?2 AND status='active'",params![now,target_id]).map_err(map_sqlite_error)?;
-            transaction.execute("UPDATE principal_links SET status='revoked',link_generation=link_generation+1,updated_at=?1 WHERE credential_id=?2",params![now,target_id]).map_err(map_sqlite_error)?;
-            transaction.execute("INSERT INTO access_security_events VALUES(?1,?2,'credential_revoke','allow',?3,?4,NULL,'{}')",params![ulid::Ulid::new().to_string(),now,if changed==0{"idempotent_replay"}else{"revoked"},target.3]).map_err(map_sqlite_error)?;
-            transaction.commit().map_err(map_sqlite_error)?;
+            let changed=transaction.execute("UPDATE project_credentials SET status='revoked',revoked_at=?1,revocation_generation=revocation_generation+1,updated_at=?1 WHERE credential_id=?2 AND status='active'",params![now,target_id])?;
+            transaction.execute("UPDATE principal_links SET status='revoked',link_generation=link_generation+1,updated_at=?1 WHERE credential_id=?2",params![now,target_id])?;
+            transaction.execute("INSERT INTO access_security_events VALUES(?1,?2,'credential_revoke','allow',?3,?4,NULL,'{}')",params![ulid::Ulid::new().to_string(),now,if changed==0{"idempotent_replay"}else{"revoked"},target.3])?;
+            transaction.commit()?;
             Ok(if changed==0{MutationOutcome::AlreadyApplied}else{MutationOutcome::Created})
         }).await
     }
@@ -502,20 +495,20 @@ impl AccessStore {
             return Err(AccessStoreError::InvalidBootstrapInput);
         }
         self.with_connection(move|connection|{
-            let transaction=connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(map_sqlite_error)?;
+            let transaction=connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let mut any_changed = false;
             for (kind, public_id, digest, generation) in artifacts {
-                let changed=transaction.execute("INSERT INTO access_tombstones(tombstone_id,installation_id,artifact_kind,public_id,canonical_digest,artifact_generation,reason_code,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(installation_id,artifact_kind,public_id) DO NOTHING",params![format!("tombstone:{kind}:{public_id}:{generation}"),installation_id,kind,public_id,digest.as_slice(),generation,reason,now]).map_err(map_sqlite_error)?;
-                if kind=="proof"{transaction.execute("UPDATE bootstrap_proofs SET status='tombstoned',revoked_at=?1,updated_at=?1 WHERE proof_id=?2 AND status!='consumed'",params![now,public_id]).map_err(map_sqlite_error)?;}
-                if kind=="credential"{transaction.execute("UPDATE project_credentials SET status='tombstoned',revoked_at=?1,revocation_generation=revocation_generation+1,updated_at=?1 WHERE credential_id=?2 AND status!='tombstoned'",params![now,public_id]).map_err(map_sqlite_error)?;}
+                let changed=transaction.execute("INSERT INTO access_tombstones(tombstone_id,installation_id,artifact_kind,public_id,canonical_digest,artifact_generation,reason_code,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(installation_id,artifact_kind,public_id) DO NOTHING",params![format!("tombstone:{kind}:{public_id}:{generation}"),installation_id,kind,public_id,digest.as_slice(),generation,reason,now])?;
+                if kind=="proof"{transaction.execute("UPDATE bootstrap_proofs SET status='tombstoned',revoked_at=?1,updated_at=?1 WHERE proof_id=?2 AND status!='consumed'",params![now,public_id])?;}
+                if kind=="credential"{transaction.execute("UPDATE project_credentials SET status='tombstoned',revoked_at=?1,revocation_generation=revocation_generation+1,updated_at=?1 WHERE credential_id=?2 AND status!='tombstoned'",params![now,public_id])?;}
                 if changed==0 {
-                    let exact:bool=transaction.query_row("SELECT artifact_generation=?4 AND reason_code=?5 AND canonical_digest=?6 FROM access_tombstones WHERE installation_id=?1 AND artifact_kind=?2 AND public_id=?3",params![installation_id,kind,public_id,generation,reason,digest.as_slice()],|r|r.get(0)).map_err(map_sqlite_error)?;
+                    let exact:bool=transaction.query_row("SELECT artifact_generation=?4 AND reason_code=?5 AND canonical_digest=?6 FROM access_tombstones WHERE installation_id=?1 AND artifact_kind=?2 AND public_id=?3",params![installation_id,kind,public_id,generation,reason,digest.as_slice()],|r|r.get(0))?;
                     if !exact{return Err(AccessStoreError::BootstrapConflict)}
                 } else {
                     any_changed = true;
                 }
             }
-            transaction.commit().map_err(map_sqlite_error)?;
+            transaction.commit()?;
             Ok(if any_changed{MutationOutcome::Created}else{MutationOutcome::AlreadyApplied})
         }).await
     }
@@ -533,11 +526,10 @@ fn reconcile_policy(
             [project_id],
             |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?)),
         )
-        .optional()
-        .map_err(map_sqlite_error)?;
+        .optional()?;
     match current {
         None => {
-            transaction.execute("INSERT INTO project_policy_publications(project_id,policy_fingerprint,policy_epoch,updated_at) VALUES(?1,?2,1,?3)", params![project_id, fingerprint.as_slice(), now]).map_err(map_sqlite_error)?;
+            transaction.execute("INSERT INTO project_policy_publications(project_id,policy_fingerprint,policy_epoch,updated_at) VALUES(?1,?2,1,?3)", params![project_id, fingerprint.as_slice(), now])?;
             Ok(1)
         }
         Some((stored, epoch)) if stored.as_slice() == fingerprint => Ok(epoch),
@@ -545,14 +537,14 @@ fn reconcile_policy(
             let next = epoch
                 .checked_add(1)
                 .ok_or(AccessStoreError::ProjectAccessUnavailable)?;
-            transaction.execute("UPDATE project_policy_publications SET policy_fingerprint=?1,policy_epoch=?2,updated_at=?3 WHERE project_id=?4 AND policy_epoch=?5", params![fingerprint.as_slice(),next,now,project_id,epoch]).map_err(map_sqlite_error)?;
+            transaction.execute("UPDATE project_policy_publications SET policy_fingerprint=?1,policy_epoch=?2,updated_at=?3 WHERE project_id=?4 AND policy_epoch=?5", params![fingerprint.as_slice(),next,now,project_id,epoch])?;
             Ok(next)
         }
     }
 }
 
 fn ensure_pristine(transaction: &Transaction<'_>) -> AccessStoreResult<()> {
-    let state:bool=transaction.query_row("SELECT bootstrap_generation=0 AND bootstrap_identity_fingerprint IS NULL AND NOT EXISTS(SELECT 1 FROM organizations) AND NOT EXISTS(SELECT 1 FROM principals) AND NOT EXISTS(SELECT 1 FROM projects) FROM access_metadata WHERE singleton=1",[],|r|r.get(0)).map_err(map_sqlite_error)?;
+    let state:bool=transaction.query_row("SELECT bootstrap_generation=0 AND bootstrap_identity_fingerprint IS NULL AND NOT EXISTS(SELECT 1 FROM organizations) AND NOT EXISTS(SELECT 1 FROM principals) AND NOT EXISTS(SELECT 1 FROM projects) FROM access_metadata WHERE singleton=1",[],|r|r.get(0))?;
     if state {
         Ok(())
     } else {
@@ -565,11 +557,11 @@ fn bind_installation(
     generation: i64,
     now: i64,
 ) -> AccessStoreResult<()> {
-    let changed=tx.execute("INSERT INTO access_installations(singleton,installation_id,installation_generation,created_at,updated_at) VALUES(1,?1,?2,?3,?3) ON CONFLICT(singleton) DO NOTHING",params![id,generation,now]).map_err(map_sqlite_error)?;
+    let changed=tx.execute("INSERT INTO access_installations(singleton,installation_id,installation_generation,created_at,updated_at) VALUES(1,?1,?2,?3,?3) ON CONFLICT(singleton) DO NOTHING",params![id,generation,now])?;
     if changed == 1 {
         return Ok(());
     }
-    let exact:bool=tx.query_row("SELECT installation_id=?1 AND installation_generation=?2 FROM access_installations WHERE singleton=1",params![id,generation],|r|r.get(0)).map_err(map_sqlite_error)?;
+    let exact:bool=tx.query_row("SELECT installation_id=?1 AND installation_generation=?2 FROM access_installations WHERE singleton=1",params![id,generation],|r|r.get(0))?;
     if exact {
         Ok(())
     } else {
@@ -587,8 +579,7 @@ fn idempotency_committed(
             [id.as_slice()],
             |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?)),
         )
-        .optional()
-        .map_err(map_sqlite_error)?;
+        .optional()?;
     match row {
         None => Ok(false),
         Some((stored, status)) if ct_digest(&stored, request) && status == "committed" => Ok(true),
@@ -612,7 +603,7 @@ fn insert_credential(
         Vec<u8>,
     ),
 ) -> AccessStoreResult<()> {
-    tx.execute("INSERT INTO project_credentials(credential_id,installation_id,installation_generation,credential_digest,credential_generation,canonical_issuer,subject,organization_id,principal_id,project_id,membership_generation,organization_policy_epoch,project_policy_epoch,loadout_id,loadout_generation,loadout_assignment_generation,catalog_generation,loadout_policy_fingerprint,route_id,route_generation,resource,audience,scopes_json,status,issued_at,expires_at,revoked_at,revocation_generation,updated_at) VALUES(?1,?2,?3,?4,1,?5,?6,?7,?8,?9,?19,0,0,?10,?11,?19,?12,?13,?14,?15,?16,?17,?18,'active',?19,?20,NULL,0,?19)",params![proof.2,proof.0,proof.1,proof.3,input.canonical_issuer,input.subject,ORGANIZATION_ID,PRINCIPAL_ID,PROJECT_ID,input.loadout_id,input.loadout_generation,input.catalog_generation,input.loadout_policy_fingerprint.as_slice(),input.route_id,input.route_generation,input.resource,input.audience,input.scopes_json,input.now,input.credential_expires_at]).map_err(map_sqlite_error)?;
+    tx.execute("INSERT INTO project_credentials(credential_id,installation_id,installation_generation,credential_digest,credential_generation,canonical_issuer,subject,organization_id,principal_id,project_id,membership_generation,organization_policy_epoch,project_policy_epoch,loadout_id,loadout_generation,loadout_assignment_generation,catalog_generation,loadout_policy_fingerprint,route_id,route_generation,resource,audience,scopes_json,status,issued_at,expires_at,revoked_at,revocation_generation,updated_at) VALUES(?1,?2,?3,?4,1,?5,?6,?7,?8,?9,?19,0,0,?10,?11,?19,?12,?13,?14,?15,?16,?17,?18,'active',?19,?20,NULL,0,?19)",params![proof.2,proof.0,proof.1,proof.3,input.canonical_issuer,input.subject,ORGANIZATION_ID,PRINCIPAL_ID,PROJECT_ID,input.loadout_id,input.loadout_generation,input.catalog_generation,input.loadout_policy_fingerprint.as_slice(),input.route_id,input.route_generation,input.resource,input.audience,input.scopes_json,input.now,input.credential_expires_at])?;
     Ok(())
 }
 fn credential_by_secret(
@@ -621,14 +612,14 @@ fn credential_by_secret(
     digest: &[u8; 32],
     now: i64,
 ) -> AccessStoreResult<Option<CredentialSnapshot>> {
-    let row=connection.query_row("SELECT credential_digest,credential_id,installation_id,canonical_issuer,subject,organization_id,principal_id,project_id,loadout_id,route_id,resource,audience,scopes_json,credential_generation,membership_generation,organization_policy_epoch,project_policy_epoch,loadout_assignment_generation,expires_at,revocation_generation FROM project_credentials WHERE credential_id=?1 AND status='active' AND expires_at>?2",params![id,now],|r|Ok((r.get::<_,Vec<u8>>(0)?,CredentialSnapshot{credential_id:r.get(1)?,installation_id:r.get(2)?,canonical_issuer:r.get(3)?,subject:r.get(4)?,organization_id:r.get(5)?,principal_id:r.get(6)?,project_id:r.get(7)?,loadout_id:r.get(8)?,route_id:r.get(9)?,resource:r.get(10)?,audience:r.get(11)?,scopes_json:r.get(12)?,credential_generation:r.get(13)?,membership_generation:r.get(14)?,organization_policy_epoch:r.get(15)?,project_policy_epoch:r.get(16)?,loadout_assignment_generation:r.get(17)?,expires_at:r.get(18)?,revocation_generation:r.get(19)?}))).optional().map_err(map_sqlite_error)?;
+    let row=connection.query_row("SELECT credential_digest,credential_id,installation_id,canonical_issuer,subject,organization_id,principal_id,project_id,loadout_id,route_id,resource,audience,scopes_json,credential_generation,membership_generation,organization_policy_epoch,project_policy_epoch,loadout_assignment_generation,expires_at,revocation_generation FROM project_credentials WHERE credential_id=?1 AND status='active' AND expires_at>?2",params![id,now],|r|Ok((r.get::<_,Vec<u8>>(0)?,CredentialSnapshot{credential_id:r.get(1)?,installation_id:r.get(2)?,canonical_issuer:r.get(3)?,subject:r.get(4)?,organization_id:r.get(5)?,principal_id:r.get(6)?,project_id:r.get(7)?,loadout_id:r.get(8)?,route_id:r.get(9)?,resource:r.get(10)?,audience:r.get(11)?,scopes_json:r.get(12)?,credential_generation:r.get(13)?,membership_generation:r.get(14)?,organization_policy_epoch:r.get(15)?,project_policy_epoch:r.get(16)?,loadout_assignment_generation:r.get(17)?,expires_at:r.get(18)?,revocation_generation:r.get(19)?}))).optional()?;
     let Some((stored, snapshot)) = row else {
         return Ok(None);
     };
     if !ct_digest(&stored, digest) {
         return Ok(None);
     }
-    let tombstoned=connection.query_row("SELECT EXISTS(SELECT 1 FROM access_tombstones WHERE artifact_kind='credential' AND (public_id=?1 OR canonical_digest=?2))",params![id,digest.as_slice()],|r|r.get::<_,bool>(0)).map_err(map_sqlite_error)?;
+    let tombstoned=connection.query_row("SELECT EXISTS(SELECT 1 FROM access_tombstones WHERE artifact_kind='credential' AND (public_id=?1 OR canonical_digest=?2))",params![id,digest.as_slice()],|r|r.get::<_,bool>(0))?;
     Ok((!tombstoned).then_some(snapshot))
 }
 fn credential_by_authenticated_actor(
@@ -648,8 +639,7 @@ fn credential_by_authenticated_actor(
             params![id, generation, now],
             |row| row.get::<_, Vec<u8>>(0),
         )
-        .optional()
-        .map_err(map_sqlite_error)?;
+        .optional()?;
     let Some(digest) = digest.and_then(|digest| digest.try_into().ok()) else {
         return Ok(None);
     };

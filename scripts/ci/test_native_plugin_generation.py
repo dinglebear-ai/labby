@@ -5,6 +5,8 @@ import importlib.util
 import json
 import pathlib
 import re
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -30,8 +32,18 @@ class NativePluginGenerationTest(unittest.TestCase):
             (scripts / "__pycache__").mkdir()
             (scripts / "__pycache__/helper.cpython-314.pyc").write_bytes(b"cache")
             (scripts / "legacy.pyc").write_bytes(b"cache")
-            with patch.object(generator, "SOURCE", source):
-                generator.build("openclaw", root / "output")
+
+            # Stand in for APM: install the staged source the way it would.
+            def install(_command, cwd, **_options):
+                staged = pathlib.Path(cwd).parent / "source/.apm/skills"
+                shutil.copytree(staged, pathlib.Path(cwd) / ".agents/skills")
+                return subprocess.CompletedProcess([], 0)
+
+            with (
+                patch.object(generator, "SOURCE", source),
+                patch.object(generator.subprocess, "run", install),
+            ):
+                generator.build("codex", root / "output")
             for package in [root / "output/skills", root / "output/.agents/skills"]:
                 self.assertEqual((package / "example/SKILL.md").read_text(), "# Example\n")
                 self.assertEqual((package / "example/scripts/helper.py").read_text(), "print('example')\n")

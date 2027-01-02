@@ -89,8 +89,7 @@ impl SqliteStore {
     ) -> Result<(), AuthError> {
         let email = normalize_email(email);
         self.with_conn(move |conn| {
-            conn.execute("DELETE FROM allowed_users WHERE email = ?1", params![email])
-                .map_err(sqlite_error)?;
+            conn.execute("DELETE FROM allowed_users WHERE email = ?1", params![email])?;
             Ok(())
         })
         .await
@@ -112,86 +111,66 @@ impl SqliteStore {
         self.with_conn(move |conn| {
             let transaction = write_transaction(conn)?;
             let subjects = {
-                let mut statement = transaction
-                    .prepare(
-                        "SELECT subject FROM browser_sessions WHERE email = ?1 COLLATE NOCASE
+                let mut statement = transaction.prepare(
+                    "SELECT subject FROM browser_sessions WHERE email = ?1 COLLATE NOCASE
                          UNION SELECT subject FROM google_provider_credentials
                          WHERE email = ?1 COLLATE NOCASE
                          UNION SELECT subject FROM inbound_verified_identities
                          WHERE email = ?1 COLLATE NOCASE",
-                    )
-                    .map_err(sqlite_error)?;
+                )?;
                 statement
-                    .query_map(params![email], |row| row.get::<_, String>(0))
-                    .map_err(sqlite_error)?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(sqlite_error)?
+                    .query_map(params![email], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
             };
             let encoded_subjects = serde_json::to_string(&subjects).map_err(|error| {
                 AuthError::Storage(format!("failed to encode revocation subjects: {error}"))
             })?;
-            let revoked_refresh_tokens = transaction
-                .execute(
-                    "DELETE FROM refresh_tokens WHERE subject IN
+            let revoked_refresh_tokens = transaction.execute(
+                "DELETE FROM refresh_tokens WHERE subject IN
                      (SELECT value FROM json_each(?1))",
-                    params![encoded_subjects],
-                )
-                .map_err(sqlite_error)?;
-            let revoked_authorization_codes = transaction
-                .execute(
-                    "DELETE FROM authorization_codes WHERE subject IN
+                params![encoded_subjects],
+            )?;
+            let revoked_authorization_codes = transaction.execute(
+                "DELETE FROM authorization_codes WHERE subject IN
                      (SELECT value FROM json_each(?1))",
-                    params![encoded_subjects],
-                )
-                .map_err(sqlite_error)?;
-            let revoked_provider_credentials = transaction
-                .execute(
-                    "DELETE FROM google_provider_credentials WHERE subject IN
+                params![encoded_subjects],
+            )?;
+            let revoked_provider_credentials = transaction.execute(
+                "DELETE FROM google_provider_credentials WHERE subject IN
                      (SELECT value FROM json_each(?1))",
-                    params![encoded_subjects],
-                )
-                .map_err(sqlite_error)?;
-            transaction
-                .execute(
-                    "DELETE FROM inbound_verified_identities WHERE subject IN
+                params![encoded_subjects],
+            )?;
+            transaction.execute(
+                "DELETE FROM inbound_verified_identities WHERE subject IN
                      (SELECT value FROM json_each(?1))",
-                    params![encoded_subjects],
-                )
-                .map_err(sqlite_error)?;
+                params![encoded_subjects],
+            )?;
             for subject in &subjects {
-                transaction
-                    .execute(
-                        "INSERT INTO google_provider_revocations (subject, epoch, updated_at)
+                transaction.execute(
+                    "INSERT INTO google_provider_revocations (subject, epoch, updated_at)
                      VALUES (?1, 1, ?2) ON CONFLICT(subject) DO UPDATE SET
                      epoch = google_provider_revocations.epoch + 1,
                      updated_at = excluded.updated_at",
-                        params![subject, now_unix()],
-                    )
-                    .map_err(sqlite_error)?;
+                    params![subject, now_unix()],
+                )?;
             }
             if !subjects.is_empty() {
-                transaction
-                    .execute(
-                        "INSERT INTO google_provider_revocations (subject, epoch, updated_at)
+                transaction.execute(
+                    "INSERT INTO google_provider_revocations (subject, epoch, updated_at)
                      VALUES ('*', 1, ?1) ON CONFLICT(subject) DO UPDATE SET
                      epoch = google_provider_revocations.epoch + 1,
                      updated_at = excluded.updated_at",
-                        params![now_unix()],
-                    )
-                    .map_err(sqlite_error)?;
+                    params![now_unix()],
+                )?;
             }
-            let revoked_sessions = transaction
-                .execute(
-                    "DELETE FROM browser_sessions
+            let revoked_sessions = transaction.execute(
+                "DELETE FROM browser_sessions
                      WHERE email = ?1 COLLATE NOCASE
                         OR subject IN (SELECT value FROM json_each(?2))",
-                    params![email, encoded_subjects],
-                )
-                .map_err(sqlite_error)?;
-            transaction
-                .execute("DELETE FROM allowed_users WHERE email = ?1", params![email])
-                .map_err(sqlite_error)?;
-            transaction.commit().map_err(sqlite_error)?;
+                params![email, encoded_subjects],
+            )?;
+            transaction.execute("DELETE FROM allowed_users WHERE email = ?1", params![email])?;
+            transaction.commit()?;
             Ok(crate::types::AllowedUserRevocation {
                 subjects,
                 revoked_sessions: revoked_sessions as u64,
@@ -206,18 +185,14 @@ impl SqliteStore {
     /// Return all allowlist rows ordered by `created_at ASC`.
     pub async fn list_allowed_users(&self) -> Result<Vec<AllowedUserRow>, AuthError> {
         self.with_conn(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT email, added_by, created_at, role
+            let mut stmt = conn.prepare(
+                "SELECT email, added_by, created_at, role
                      FROM allowed_users
                      ORDER BY created_at ASC",
-                )
-                .map_err(sqlite_error)?;
+            )?;
             let rows = stmt
-                .query_map([], row_to_allowed_user)
-                .map_err(sqlite_error)?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(sqlite_error)?;
+                .query_map([], row_to_allowed_user)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(rows)
         })
         .await

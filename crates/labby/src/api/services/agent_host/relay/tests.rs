@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use labby_agent_host::accounts::{Accounts, CLAUDE_TOKEN_ENV, SecretSealer};
+use labby_agent_host::approvals::Approvals;
 use labby_agent_host::host::Host;
 use labby_agent_host::map::AcpMapper;
 use labby_agent_host::provider::{AcpProviderRuntime, ProviderConfig};
@@ -53,6 +54,7 @@ struct Labby {
     config: std::path::PathBuf,
     /// Whose settings it says it takes.
     followed: Arc<std::sync::Mutex<Option<String>>>,
+    approvals: Approvals,
 }
 
 impl Labby {
@@ -106,8 +108,13 @@ impl Labby {
         let config = folder.path().join(format!("{name}.toml"));
         let followed = Arc::<std::sync::Mutex<Option<String>>>::default();
         let says = Arc::clone(&followed);
+        let approvals = Approvals::new(
+            folder.path().join(format!("{name}-approvals.sqlite3")),
+            folder.path().to_owned(),
+        );
         let relay = Relay::new(Setup {
             settings: SharedSettings::new(config.clone(), Arc::new(|_| {}))
+                .with_approvals(approvals.clone())
                 .with_followed(Arc::new(move |labby| *says.lock().unwrap() = labby)),
             accounts: Arc::clone(&accounts),
             installation: format!("installation-{name}"),
@@ -126,6 +133,7 @@ impl Labby {
             open_usage,
             config,
             followed,
+            approvals,
         }
     }
 
@@ -197,6 +205,7 @@ impl Labby {
             links: agent_host::peers::Links::new(None, "", None),
             caller: agent_host::usage::UsageCaller::default(),
             devices: Err(ToolError::internal_message("no devices here")),
+            approvals: Ok(self.approvals.clone()),
             host,
         };
         agent_host::dispatch(&context, &format!("agent_host.{action}"), params).await
@@ -1472,4 +1481,83 @@ async fn settings_never_go_in_a_circle_and_a_broken_file_keeps_no_account_away()
         .until("told of the problem", |status| !problem(status).is_null())
         .await;
     assert_eq!(laptop.token(None).await.unwrap(), TOKEN);
+}
+
+/// A person's rules hold on the Labbys that follow their main one, as long as
+/// they follow it. The folders they trust are each machine's own.
+#[tokio::test]
+async fn approval_rules_go_where_the_settings_do_and_folders_stay() {
+    let (folder, main, _server, laptop, _work) = two().await;
+    // Not in the folder with Labby's own data, which nobody can trust.
+    let other = tempfile::tempdir().unwrap();
+    let app = other.path().join("app");
+    std::fs::create_dir(&app).unwrap();
+    let rule = |action: &str| json!({"tool": "Bash", "match": action, "made_in": "made-up app"});
+    main.ask("approvals.add", rule("git status")).await;
+    main.ask("approvals.add", json!({"folder": app})).await;
+    laptop.ask("approvals.add", rule("git log")).await;
+    let named = |list: &Value| -> Vec<String> {
+        let rules = list["rules"].as_array().unwrap().iter();
+        let mut named: Vec<_> =
+            (rules.map(|rule| rule["match"].as_str().unwrap().into())).collect();
+        named.sort();
+        named
+    };
+    let has = async |want: &[&str]| {
+        for _ in 0..400 {
+            let list = laptop.ask("approvals.list", json!({})).await;
+            if named(&list) == want {
+                return list;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("never had {want:?}");
+    };
+    laptop.ask("relay.retry", json!({})).await;
+    has(&["git log"]).await;
+
+    laptop.ask("relay.follow_settings", json!({})).await;
+    let list = has(&["git log", "git status"]).await;
+    assert_eq!(list["folders"], json!([]));
+    assert_eq!(list["from"], "main");
+    let from_main = list["rules"].as_array().unwrap();
+    let from_main = from_main
+        .iter()
+        .find(|rule| rule["followed"] == true)
+        .unwrap();
+    assert_eq!(from_main["match"], "git status");
+    let change = laptop
+        .act("approvals.remove", json!({"id": from_main["id"]}))
+        .await;
+    assert_eq!(change.unwrap_err().kind(), "not_found");
+
+    // A change goes out at once.
+    main.ask("approvals.add", rule("git diff")).await;
+    has(&["git diff", "git log", "git status"]).await;
+    let id = from_main["id"].clone();
+    main.ask("approvals.set", json!({"id": id, "on": false}))
+        .await;
+    has(&["git diff", "git log"]).await;
+
+    laptop
+        .ask("relay.follow_settings", json!({"follow": false}))
+        .await;
+    has(&["git log"]).await;
+    laptop.ask("relay.follow_settings", json!({})).await;
+    has(&["git diff", "git log"]).await;
+    main.ask("relay.remove", json!({"machine": "laptop"})).await;
+    has(&["git log"]).await;
+
+    // Labby stopped before they were gone.
+    let rules = main.approvals.to_followers(&main.owner).await.unwrap();
+    laptop
+        .approvals
+        .follow(&laptop.owner, rules, ())
+        .await
+        .unwrap();
+    let list = laptop.ask("approvals.list", json!({})).await;
+    assert_eq!(named(&list), ["git diff", "git log"]);
+    let again = Labby::start(&folder, "laptop");
+    again.relay.connect_joined().await.unwrap();
+    has(&["git log"]).await;
 }

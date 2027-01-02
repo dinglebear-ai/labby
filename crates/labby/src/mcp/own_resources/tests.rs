@@ -146,21 +146,12 @@ mod gateway {
             route_scope: McpRouteScope,
         ) -> LabMcpServer {
             LabMcpServer {
-                installation_id: None,
                 registry: Arc::new(crate::registry::ToolRegistry::new()),
-                access_runtime: Arc::new(crate::access::AccessRuntime::blocked_unavailable()),
-                file_stash_runtime: Arc::new(crate::file_stash::FileStashRuntime::blocked()),
                 gateway_manager: Some(Arc::clone(&self.manager)),
-                peers: Default::default(),
-                code_mode_app_state: Default::default(),
-                last_listed_tool_contract: Default::default(),
-                route_runtime: Default::default(),
-                client_registry: Default::default(),
                 transport_label,
                 route_scope,
                 relay_session_id: 7,
-                noted_caller: Default::default(),
-                code_mode_widget_callbacks_enabled_for_test: false,
+                ..LabMcpServer::for_test()
             }
         }
 
@@ -517,15 +508,11 @@ mod gateway {
     }
 
     fn signed_in(scopes: &[&str]) -> AuthContext {
-        AuthContext {
-            sub: "someone".to_owned(),
-            actor_key: None,
-            scopes: scopes.iter().map(|scope| (*scope).to_owned()).collect(),
-            issuer: "https://lab.example.com".to_owned(),
-            via_session: false,
-            csrf_token: None,
-            email: None,
-        }
+        AuthContext::new(
+            "someone",
+            scopes.iter().map(|scope| (*scope).to_owned()).collect(),
+            "https://lab.example.com",
+        )
     }
 
     fn context(peer: rmcp::Peer<RoleServer>, scopes: &[&str]) -> RequestContext<RoleServer> {

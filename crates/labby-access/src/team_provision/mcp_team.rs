@@ -5,9 +5,7 @@ use super::{AllowlistAdmission, TeamMemberProvisionOutcome, unix_now};
 use crate::{
     bootstrap,
     error::{AccessStoreError, AccessStoreResult},
-    identity_move,
-    store::map_sqlite_error,
-    team,
+    identity_move, team,
 };
 use labby_auth::{AllowedUserRole, Authenticator, PrincipalLink, VerifiedIdentity};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -61,9 +59,7 @@ pub(crate) fn provision(
         return Err(AccessStoreError::NotAuthorized);
     };
     let now = unix_now()?;
-    let tx = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(map_sqlite_error)?;
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // No admission into another organization, suspended/deleted Team, or an
     // elevated inherited Project role. Re-check inside the same transaction.
     let organization = bootstrap::ORGANIZATION_ID;
@@ -74,14 +70,14 @@ pub(crate) fn provision(
          AND NOT EXISTS(SELECT 1 FROM team_project_assignments
          WHERE team_id=?1 AND organization_id=?2 AND status='active' AND role IN ('owner','admin'))",
         params![team_id, organization], |row| row.get(0),
-    ).map_err(map_sqlite_error)?;
+    )?;
     if !team_available {
         return Err(AccessStoreError::NotAuthorized);
     }
     let existing: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM principal_links WHERE link_kind='external' AND issuer=?1 AND subject=?2)",
         params![issuer, subject], |row| row.get(0),
-    ).map_err(map_sqlite_error)?;
+    )?;
     if existing {
         // Even a suspended/revoked or manually linked account remains untouched.
         return Err(AccessStoreError::NotAuthorized);
@@ -104,16 +100,16 @@ pub(crate) fn provision(
     tx.execute(
         "INSERT INTO principals(principal_id,organization_id,kind,status,display_name,created_at,updated_at) VALUES(?1,?2,'user','active',NULL,?3,?3)",
         params![principal,organization,now],
-    ).map_err(map_sqlite_error)?;
+    )?;
     tx.execute(
         "INSERT INTO principal_links(link_id,principal_id,link_kind,issuer,subject,credential_id,status,verification_generation,link_generation,created_at,updated_at) VALUES(?1,?2,'external',?3,?4,NULL,'active',1,1,?5,?5)",
         params![link,principal,issuer,subject,now],
-    ).map_err(map_sqlite_error)?;
+    )?;
     tx.execute(
         "INSERT INTO team_memberships(membership_id,organization_id,team_id,principal_id,role,status,membership_epoch,created_by,created_at,updated_at,revoked_at)
          VALUES(?1,?2,?3,?4,'member','active',1,?4,?5,?5,NULL)",
         params![membership_id(organization,team_id,&principal),organization,team_id,principal,now],
-    ).map_err(map_sqlite_error)?;
+    )?;
     identity_move::remember_admitted_address(&tx, identity, email)?;
     record_change(
         &tx,
@@ -124,7 +120,7 @@ pub(crate) fn provision(
         "access.mcp_team_onboarding.provision",
         admitted_by.audit_metadata(AllowedUserRole::Member),
     )?;
-    tx.commit().map_err(map_sqlite_error)?;
+    tx.commit()?;
     Ok(TeamMemberProvisionOutcome::Created)
 }
 
@@ -146,8 +142,7 @@ pub(crate) fn revoke(
             params![organization, principal],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .optional()
-        .map_err(map_sqlite_error)?;
+        .optional()?;
     let Some((id, team_id)) = candidate else {
         return Ok(false);
     };
@@ -158,7 +153,7 @@ pub(crate) fn revoke(
         "UPDATE team_memberships SET status='revoked',membership_epoch=membership_epoch+1,updated_at=?1,revoked_at=?1
          WHERE membership_id=?2 AND organization_id=?3 AND principal_id=?4 AND role='member' AND status!='revoked'",
         params![now,id,organization,principal],
-    ).map_err(map_sqlite_error)?;
+    )?;
     if changed != 1 {
         return Err(AccessStoreError::NotAuthorized);
     }
@@ -192,7 +187,7 @@ fn record_change(
         "INSERT INTO access_audit(event_id,occurred_at,correlation_id,actor_principal_id,organization_id,project_id,action,target_kind,target_fingerprint,decision,reason_code,policy_epoch,metadata_json)
          VALUES(?1,?2,NULL,?3,?4,NULL,?5,'team_membership',?6,'allow','host_selected_mcp_team',?7,?8)",
         params![format!("mcp-team-onboarding-{revision}-{}",&target[..16]), now, principal,organization,action,target,i64::try_from(epoch).map_err(|_|AccessStoreError::MalformedVocabulary)?,metadata.to_string()],
-    ).map_err(map_sqlite_error)?;
+    )?;
     Ok(())
 }
 

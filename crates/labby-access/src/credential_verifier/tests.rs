@@ -576,15 +576,13 @@ async fn invalid_raw_credentials_are_throttled_after_sixteen_attempts() {
                             "SELECT attempts FROM access_admission_buckets WHERE admission_class='credential_peer'",
                             [],
                             |row| row.get(0),
-                        )
-                        .map_err(super::super::store::map_sqlite_error)?,
+                        )?,
                     connection
                         .query_row(
                             "SELECT count(*) FROM access_security_events WHERE event_kind='credential_verify' AND reason_code='rate_limited'",
                             [],
                             |row| row.get(0),
-                        )
-                        .map_err(super::super::store::map_sqlite_error)?,
+                        )?,
                 ))
             })
             .await

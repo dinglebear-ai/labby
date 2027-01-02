@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Removed the ready-made packages for every client except Claude and Codex. Other clients can still connect to Labby over MCP.
 - Split the guided installer skill and MCP connection into the separate `install-labby` plugin; this plugin now contains usage skills only.
 
 ### Added

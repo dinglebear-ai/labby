@@ -33,6 +33,8 @@ pub(super) struct Child {
     title: Option<String>,
     description: Option<String>,
     cwd: Option<String>,
+    /// The permission mode it works in, once the agent said.
+    pub(super) mode: Option<Value>,
     additional: Option<Vec<String>>,
     /// The agent takes a `session/cancel` for it.
     cancel: bool,
@@ -171,6 +173,7 @@ impl Children {
             title: None,
             description: None,
             cwd: None,
+            mode: None,
             additional: None,
             cancel: false,
             state: Value::Null,

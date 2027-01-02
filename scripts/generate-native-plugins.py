@@ -15,17 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "plugins/labby"
 SOURCE = PACKAGE / ".apm/skills"
 INSTALL_SKILL = ROOT / "plugins/install-labby/skills/install-labby"
-TARGETS = (
-    "claude", "codex", "copilot", "cursor", "gemini", "antigravity",
-    "opencode", "windsurf", "kiro", "hermes", "grok-build",
-    "intellij", "agent-skills",
-)
-EXPERIMENTAL = ("copilot-cowork", "copilot-app", "grok-cloud", "openclaw")
-NO_MCP = {"grok-build", "agent-skills", "grok-cloud", "openclaw"}
-NATIVE_SKILL_PATH = {
-    "grok-cloud": ".grok/skills",
-    "openclaw": ".agents/skills",
-}
+TARGETS = ("claude", "codex")
 
 
 def python_cache(name: str) -> bool:
@@ -55,17 +45,16 @@ def build(target: str, output: Path) -> None:
         "license": "AGPL-3.0-only",
     }
     write_json(output / "plugin.json", manifest)
-    if target not in NO_MCP:
-        write_json(output / "mcp.json", {
-            "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
-            "mcpServers": {"labby": {
-                "type": "stdio", "command": "npx",
-                "args": ["-y", "@dinglebear/labby", "mcp"],
-                # This plugin installs the same skills locally; keep them out of
-                # the MCP skills listing so clients do not load them twice.
-                "env": {"LABBY_MCP_NO_BUNDLED_SKILLS": "1"},
-            }},
-        })
+    write_json(output / "mcp.json", {
+        "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+        "mcpServers": {"labby": {
+            "type": "stdio", "command": "npx",
+            "args": ["-y", "@dinglebear/labby", "mcp"],
+            # This plugin installs the same skills locally; keep them out of
+            # the MCP skills listing so clients do not load them twice.
+            "env": {"LABBY_MCP_NO_BUNDLED_SKILLS": "1"},
+        }},
+    })
 
     if target == "claude":
         claude = json.loads((PACKAGE / ".claude-plugin/plugin.json").read_text())
@@ -88,48 +77,36 @@ def build(target: str, output: Path) -> None:
         "`python3 scripts/generate-native-plugins.py`.\n"
     )
 
-    if target in EXPERIMENTAL:
-        if target in NATIVE_SKILL_PATH:
-            shutil.copytree(SOURCE, output / NATIVE_SKILL_PATH[target], ignore=ignore_python_caches)
-        return
-
-    projection_target = "copilot" if target == "intellij" else target
     with tempfile.TemporaryDirectory(prefix=f"labby-{target}-") as scratch:
         source = Path(scratch) / "source"
         source.mkdir()
         shutil.copytree(SOURCE, source / ".apm/skills", ignore=ignore_python_caches)
-        mcp = "" if target in NO_MCP else (
+        mcp = (
             "  mcp:\n    - name: labby\n      registry: false\n"
             "      transport: stdio\n      command: npx\n"
             "      args: ['-y', '@dinglebear/labby', 'mcp']\n"
             "      env:\n        LABBY_MCP_NO_BUNDLED_SKILLS: '1'\n"
         )
         (source / "apm.yml").write_text(
-            f"name: labby\nversion: 0.1.0\ntargets: [{projection_target}]\n"
+            f"name: labby\nversion: 0.1.0\ntargets: [{target}]\n"
             f"includes: auto\ndependencies:\n  apm: []\n{mcp}"
         )
         workspace = Path(scratch) / "consumer"
         workspace.mkdir()
         (workspace / "apm.yml").write_text(
             f"name: labby-native-preview\nversion: 0.1.0\n"
-            f"targets: [{projection_target}]\ndependencies:\n  apm:\n    - {source}\n"
+            f"targets: [{target}]\ndependencies:\n  apm:\n    - {source}\n"
         )
         result = subprocess.run(
-            ["apm", "install", "--target", projection_target], cwd=workspace,
+            ["apm", "install", "--target", target], cwd=workspace,
             capture_output=True, text=True, timeout=120,
         )
         if result.returncode:
             raise RuntimeError(f"APM projection failed for {target}:\n{result.stdout}\n{result.stderr}")
-        for native in (".agents", ".claude", ".codex", ".github", ".cursor",
-                       ".gemini", ".opencode", ".windsurf", ".kiro", ".grok"):
+        for native in (".agents", ".claude", ".codex"):
             source = workspace / native
             if source.is_dir():
                 shutil.copytree(source, output / native, dirs_exist_ok=True)
-        for native in ("opencode.json", "config.yaml", "mcp_config.json", ".mcp.json"):
-            source_file = workspace / native
-            destination = output / native
-            if source_file.is_file() and not destination.exists():
-                shutil.copy2(source_file, destination)
 
 
 def tree_files(path: Path) -> dict[str, bytes]:
@@ -146,11 +123,11 @@ def main() -> int:
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="labby-native-plugins-") as scratch:
         staged = Path(scratch)
-        for target in (*TARGETS, *EXPERIMENTAL):
+        for target in TARGETS:
             build(target, staged / target)
         if args.check:
-            actual = {name: tree_files(PACKAGE / name) for name in (*TARGETS, *EXPERIMENTAL)}
-            expected = {name: tree_files(staged / name) for name in (*TARGETS, *EXPERIMENTAL)}
+            actual = {name: tree_files(PACKAGE / name) for name in TARGETS}
+            expected = {name: tree_files(staged / name) for name in TARGETS}
             stale = [name for name in expected if actual[name] != expected[name]]
             if tree_files(INSTALL_SKILL) != tree_files(SOURCE / "install-labby"):
                 stale.append("install-labby")
@@ -159,7 +136,7 @@ def main() -> int:
                 return 1
             print("native packages match canonical skills and APM projections")
             return 0
-        for target in (*TARGETS, *EXPERIMENTAL):
+        for target in TARGETS:
             dest = PACKAGE / target
             if dest.exists():
                 shutil.rmtree(dest)

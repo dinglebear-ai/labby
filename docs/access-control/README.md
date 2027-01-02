@@ -14,9 +14,8 @@ status: "mixed-current-and-design"
 > and offline proof), Teams, invitations, platform administration, Project
 > memberships, and the v1 contract in
 > [MULTI_USER_AUTHORITY.md](./MULTI_USER_AUTHORITY.md). Operator behavior is in
-> [services/ACCESS.md](../services/ACCESS.md). [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md)
-> and [PROGRESS.md](./PROGRESS.md) are historical. Treat other sections as design
-> unless code confirms them.
+> [services/ACCESS.md](../services/ACCESS.md). Treat other
+> sections as design unless code confirms them.
 
 This folder is the canonical design packet for first-class multi-user authorization in Labby. It defines how organizations, departments/teams, projects, users, service accounts, Loadouts, Artifacts, and runtime MCP capabilities compose into an effective workspace.
 
@@ -42,8 +41,6 @@ The goal is not merely to add roles. Labby must be able to answer, consistently 
 - [ARTIFACT_DISTRIBUTION.md](./ARTIFACT_DISTRIBUTION.md) defines Add to My Labby, managed mirrors, pin/follow/fork/export/reshare semantics, and revocation.
 - [THREAT_MODEL.md](./THREAT_MODEL.md) defines security boundaries, abuse cases, and mandatory adversarial tests.
 - [ENGINEERING_REVIEW.md](./ENGINEERING_REVIEW.md) records the pre-implementation architecture, simplicity, security, performance, failure-mode, and deferral review.
-- [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) defines the TDD implementation sequence and required verification gates.
-- [PROGRESS.md](./PROGRESS.md) tracks decisions, implementation status, tests, migrations, and documentation follow-through.
 - [MULTI_USER_AUTHORITY.md](./MULTI_USER_AUTHORITY.md) freezes the v1 multi-user/Team authority, ownership, migration, recovery, and audit contract.
 - [authority-matrix-v1.json](./authority-matrix-v1.json) is the checked role/capability/resource/service classification registry.
 - [MIGRATION.md](./MIGRATION.md) defines the production-shaped ownership migration rehearsal, activation boundary, backup/restore set, quarantine, and rollback proof.

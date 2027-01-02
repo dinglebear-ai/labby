@@ -47,21 +47,10 @@ async fn atomic_gateway_save_mcp_rejects_selected_team_before_effects() {
         .await
         .unwrap();
     let server = LabMcpServer {
-        installation_id: None,
-        registry: Arc::new(crate::registry::build_default_registry()),
         access_runtime,
-        file_stash_runtime: Arc::new(crate::file_stash::FileStashRuntime::blocked()),
         gateway_manager: Some(manager.clone()),
-        peers: Default::default(),
-        code_mode_app_state: Default::default(),
-        last_listed_tool_contract: Default::default(),
-        route_runtime: Default::default(),
-        client_registry: Default::default(),
         transport_label: "http",
-        route_scope: crate::mcp::route_scope::McpRouteScope::Root,
-        relay_session_id: 0,
-        noted_caller: Default::default(),
-        code_mode_widget_callbacks_enabled_for_test: false,
+        ..LabMcpServer::for_test()
     };
     let (transport, _client_transport) = tokio::io::duplex(256 * 1024);
     let running =
@@ -74,15 +63,11 @@ async fn atomic_gateway_save_mcp_rejects_selected_team_before_effects() {
         .into_parts()
         .0;
     parts.extensions.insert(identity);
-    parts.extensions.insert(AuthContext {
-        sub: "atomic-save-owner".into(),
-        actor_key: None,
-        scopes: vec!["lab:admin".into()],
-        issuer: "test".into(),
-        via_session: false,
-        csrf_token: None,
-        email: None,
-    });
+    parts.extensions.insert(AuthContext::new(
+        "atomic-save-owner",
+        vec!["lab:admin".into()],
+        "test",
+    ));
     context.extensions.insert(parts);
     let result = Box::pin(running.service().call_tool_impl(
         CallToolRequestParams::new("gateway").with_arguments(serde_json::Map::from_iter([

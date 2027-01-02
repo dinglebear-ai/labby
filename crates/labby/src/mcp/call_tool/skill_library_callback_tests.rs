@@ -262,23 +262,8 @@ async fn actual_http_adapter_rejects_hostile_callback_transports_with_safe_corre
     use crate::mcp::server::LabMcpServer;
 
     let server = LabMcpServer {
-        installation_id: None,
-        registry: Arc::new(crate::registry::build_default_registry()),
-        access_runtime: Arc::new(crate::access::AccessRuntime::blocked_unavailable()),
-        file_stash_runtime: Arc::new(crate::file_stash::FileStashRuntime::blocked()),
-        #[cfg(feature = "gateway")]
-        gateway_manager: None,
-        peers: Default::default(),
-        code_mode_app_state: Default::default(),
-        last_listed_tool_contract: Default::default(),
-        route_runtime: Default::default(),
-        #[cfg(feature = "gateway")]
-        client_registry: Default::default(),
         transport_label: "http",
-        route_scope: crate::mcp::route_scope::McpRouteScope::Root,
-        relay_session_id: 0,
-        noted_caller: Default::default(),
-        code_mode_widget_callbacks_enabled_for_test: false,
+        ..LabMcpServer::for_test()
     };
     let (transport, _client_transport) = tokio::io::duplex(256 * 1024);
     let running =
@@ -504,23 +489,9 @@ async fn authenticated_http_call_tool_reaches_process_library_for_read_and_mutat
     );
 
     let server = LabMcpServer {
-        installation_id: None,
-        registry: Arc::new(crate::registry::build_default_registry()),
         access_runtime: Arc::clone(&access_runtime),
-        file_stash_runtime: Arc::new(crate::file_stash::FileStashRuntime::blocked()),
-        #[cfg(feature = "gateway")]
-        gateway_manager: None,
-        peers: Default::default(),
-        code_mode_app_state: Default::default(),
-        last_listed_tool_contract: Default::default(),
-        route_runtime: Default::default(),
-        #[cfg(feature = "gateway")]
-        client_registry: Default::default(),
         transport_label: "http",
-        route_scope: crate::mcp::route_scope::McpRouteScope::Root,
-        relay_session_id: 0,
-        noted_caller: Default::default(),
-        code_mode_widget_callbacks_enabled_for_test: false,
+        ..LabMcpServer::for_test()
     };
     let (transport, _client_transport) = tokio::io::duplex(256 * 1024);
     let running =
@@ -536,15 +507,11 @@ async fn authenticated_http_call_tool_reaches_process_library_for_read_and_mutat
             .into_parts()
             .0;
         request.extensions.insert(verified.clone());
-        request.extensions.insert(AuthContext {
-            sub: "untrusted-raw-sub".to_owned(),
-            actor_key: None,
-            scopes: vec!["lab:admin".to_owned()],
-            issuer: "untrusted-raw-issuer".to_owned(),
-            via_session: false,
-            csrf_token: None,
-            email: None,
-        });
+        request.extensions.insert(AuthContext::new(
+            "untrusted-raw-sub",
+            vec!["lab:admin".to_owned()],
+            "untrusted-raw-issuer",
+        ));
         context.extensions.insert(request);
         context
     };

@@ -318,6 +318,8 @@ pub(super) fn scope_of(action_type: &str) -> Option<Kind> {
 /// State a client action is checked against.
 pub(super) struct Env<'a> {
     pub(super) client_id: &'a str,
+    /// The client may allow a kind of call for good.
+    pub(super) keeps_rules: bool,
     /// What runs the channel. For a chat beside its session's first this is not
     /// the `session` clients see.
     pub(super) agent: Option<&'a SessionState>,
@@ -689,6 +691,12 @@ fn is_start_time(started_at: &str) -> bool {
         .is_ok_and(|start| start.checked_add(CENTURY).is_ok())
 }
 
+/// Whether an action's `_meta` claims what the host alone writes.
+fn says_a_rule_did(meta: Option<&ahp_types::common::JsonObject>) -> bool {
+    meta.and_then(|meta| meta.get("labby"))
+        .is_some_and(|labby| labby.get("approvedBy").is_some())
+}
+
 /// The chat's last turn, when it ended with an error it can be resumed from.
 pub(super) fn resumable_turn(chat: &ChatState) -> Option<&str> {
     chat.turns
@@ -779,6 +787,10 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
                 Some(ToolCallState::PendingConfirmation(_)) if confirm.user_suggestion.is_some() => {
                     Some("the agent takes no suggestion with an answer; send it as a message".to_owned())
                 }
+                // Only a rule says so, and only the host knows that one did.
+                Some(ToolCallState::PendingConfirmation(_)) if says_a_rule_did(confirm.meta.as_ref()) => {
+                    Some("only the host says that an approval rule allowed a call".to_owned())
+                }
                 Some(ToolCallState::PendingConfirmation(call)) => {
                     let wanted = if confirm.approved {
                         ConfirmationOptionKind::Approve
@@ -790,6 +802,9 @@ fn validate_chat(env: &Env<'_>, chat: &ChatState, action: &StateAction) -> Optio
                             "an approval of this call has to name the option it picks in selectedOptionId".to_owned()
                         });
                     };
+                    if confirm.approved && !env.keeps_rules && crate::map::makes_rule(call, picked) {
+                        return Some("only a person who signed in to the Labby that this chat runs on can allow something for good; allow it for this time, or open that Labby".to_owned());
+                    }
                     let mut offered = call.options.iter().flatten();
                     (!offered.any(|option| option.id == *picked && option.kind == wanted))
                         .then(|| format!("the agent offers no such answer {picked:?}"))
@@ -1192,6 +1207,7 @@ mod tests {
         };
         let env = Env {
             client_id: "c",
+            keeps_rules: false,
             root: &root,
             session: None,
             agent: None,
@@ -1241,6 +1257,7 @@ mod tests {
         .unwrap();
         let env = Env {
             client_id: "c",
+            keeps_rules: false,
             root: &root,
             session: None,
             agent: None,
@@ -1295,6 +1312,7 @@ mod tests {
         .unwrap();
         let env = Env {
             client_id: "c",
+            keeps_rules: false,
             root: &root,
             session: None,
             agent: None,

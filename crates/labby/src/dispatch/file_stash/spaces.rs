@@ -7,12 +7,11 @@ use crate::file_stash::AGENTS_FOLDER;
 #[cfg(feature = "gateway")]
 pub(crate) const AGENTS_SECONDS: u64 = 30 * 24 * 60 * 60;
 
-pub(super) const SPACE_PARAM: ParamSpec = ParamSpec {
-    name: "space",
-    ty: "agents|yours",
-    required: false,
-    description: "agents: only the agents folder, where what agents make goes by itself; yours: everything else",
-};
+pub(super) const SPACE_PARAM: ParamSpec = ParamSpec::optional(
+    "space",
+    "agents|yours",
+    "agents: only the agents folder, where what agents make goes by itself; yours: everything else",
+);
 
 /// Read `space`: whether only the agents' part is asked for, or only the rest.
 pub(crate) fn in_agents_space(space: Option<&str>) -> Result<Option<bool>, ToolError> {

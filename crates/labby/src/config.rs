@@ -180,7 +180,6 @@ pub(crate) fn code_mode_widget_callbacks_enabled() -> bool {
 // mirroring the existing `PROCESS_CODE_MODE_ENABLED` pattern above. Plain
 // atomics/mutexes (not `OnceLock`) so tests can freely re-resolve.
 
-static RESOLVED_SHOW_ALL: AtomicBool = AtomicBool::new(false);
 static RESOLVED_DEV_MODE: AtomicBool = AtomicBool::new(false);
 static RESOLVED_WIDGET_CALLBACKS: AtomicBool = AtomicBool::new(false);
 static RESOLVED_INSTALL_ANDROID_SDK: AtomicBool = AtomicBool::new(false);
@@ -204,10 +203,6 @@ pub(crate) fn install_resolved_preferences(config: &LabConfig) {
     ));
     // Nobody was listed anything yet, so there is no change to tell.
     let _ = labby_runtime::mcp_extensions::take_listing_change();
-    RESOLVED_SHOW_ALL.store(
-        env_flag_enabled("LABBY_SHOW_ALL") || config.mcp.show_all.unwrap_or(false),
-        Ordering::Release,
-    );
     RESOLVED_DEV_MODE.store(
         std::env::var("LABBY_DEV_MODE").as_deref() == Ok("1")
             || config.api.dev_mode.unwrap_or(false),
@@ -248,10 +243,6 @@ pub(crate) fn install_resolved_preferences(config: &LabConfig) {
     *resolved_catalog_notification_timeout_cell()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = catalog_notification_timeout_ms;
-}
-
-pub(crate) fn resolved_show_all() -> bool {
-    RESOLVED_SHOW_ALL.load(Ordering::Acquire)
 }
 
 pub(crate) fn resolved_dev_mode() -> bool {
@@ -1132,8 +1123,8 @@ pub struct McpPreferences {
     /// Additional allowed hosts for DNS rebinding protection.
     #[serde(default)]
     pub allowed_hosts: Option<Vec<String>>,
-    /// Show the full service catalog regardless of env-var presence.
-    /// Overridden by `LABBY_SHOW_ALL` env var.
+    /// Has no effect: every service is always listed. Kept so that config
+    /// files that set it still load.
     #[serde(default)]
     pub show_all: Option<bool>,
     /// Maximum time to wait for one MCP peer catalog-change notification.
@@ -4061,7 +4052,6 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
             .lock()
             .unwrap();
         let mut config = LabConfig::default();
-        config.mcp.show_all = Some(true);
         config.api.dev_mode = Some(true);
         config.api.protected_mcp_connect_timeout_secs = Some(42);
         config.mcp.catalog_notification_timeout_ms = Some(2_500);
@@ -4070,7 +4060,6 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
 
         install_resolved_preferences(&config);
 
-        assert!(resolved_show_all(), "mcp.show_all should resolve true");
         assert!(resolved_dev_mode(), "api.dev_mode should resolve true");
         assert!(
             resolved_widget_callbacks_enabled(),
@@ -4090,7 +4079,6 @@ oauth = { mode = "authorization_code_pkce", registration = { strategy = "dynamic
         // test the process/thread runs next (matches the existing
         // process_code_mode_enabled restore-after-test convention below).
         install_resolved_preferences(&LabConfig::default());
-        assert!(!resolved_show_all());
         assert!(!resolved_dev_mode());
         assert!(!resolved_widget_callbacks_enabled());
         assert_eq!(labby_output::theme::configured_symbols(), None);
