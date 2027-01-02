@@ -25,8 +25,8 @@ use crate::mcp::call_tool_upstream::request_cancellation_token;
 use crate::mcp::catalog::{CODE_MODE_READ_TOOL_NAME, CODE_MODE_TOOL_NAME, CODE_MODE_UI_TOOL_NAME};
 use crate::mcp::codemode_native::PastInterceptors;
 use crate::mcp::logging::{DispatchLogOutcome, LoggingLevel};
-use crate::mcp::permanent_tools::is_reserved_non_upstream_tool_name;
 use crate::mcp::server::LabMcpServer;
+use crate::tool_names::is_reserved_non_upstream_tool_name;
 
 /// WORK, unless the caller gives up first. Dropping it also tells the
 /// interceptor's server to stop and frees its place there.

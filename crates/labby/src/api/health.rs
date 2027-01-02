@@ -373,8 +373,8 @@ mod tests {
     async fn ready_returns_503_when_gateway_pool_absent() {
         use std::sync::Arc;
 
-        use crate::dispatch::gateway::config_store::test_gateway_manager;
         use crate::dispatch::gateway::manager::GatewayRuntimeHandle;
+        use crate::mcp::codemode_native::test_gateway_manager;
 
         let runtime = GatewayRuntimeHandle::default();
         let directory = tempfile::tempdir().expect("tempdir");

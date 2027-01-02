@@ -269,25 +269,6 @@ const PERMANENT_TOOLS: [PermanentToolEntry; 2] = [
     },
 ];
 
-/// Conservatively reserve every Labby-owned non-upstream Tool identity.
-///
-/// This is visibility-independent: a hidden product Tool still cannot be
-/// impersonated by a regular upstream route.
-#[cfg(feature = "gateway")]
-pub(crate) fn is_reserved_non_upstream_tool_name(name: &str) -> bool {
-    matches!(
-        name,
-        CODE_MODE_TOOL_NAME
-            | CODE_MODE_READ_TOOL_NAME
-            | CODE_MODE_UI_TOOL_NAME
-            | MCP_APP_TOOL_NAME
-            | ADD_SERVER_TOOL_NAME
-            | GATEWAY_STATUS_TOOL_NAME
-            | SETTINGS_TOOL_NAME
-            | super::session_messages::TOOL_NAME
-    ) || super::openai::is_tool(name)
-}
-
 /// Keep proxy aggregation's names identical on the wire and in the peer contract.
 #[cfg(feature = "gateway")]
 pub(crate) fn proxy_upstream_descriptor(
@@ -412,31 +393,6 @@ fn settings_annotations() -> ToolAnnotations {
         .destructive(true)
         .idempotent(false)
         .open_world(false)
-}
-
-#[allow(dead_code)] // Atomic-only mode is retained for staged host rollout.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum ToolProjectionMode {
-    #[default]
-    Router,
-    #[allow(
-        dead_code,
-        reason = "atomic-only rollout is reserved while both modes coexist"
-    )]
-    Atomic,
-    Both,
-}
-
-impl ToolProjectionMode {
-    #[must_use]
-    pub(crate) const fn includes_router(self) -> bool {
-        matches!(self, Self::Router | Self::Both)
-    }
-
-    #[must_use]
-    pub(crate) const fn includes_atomic(self) -> bool {
-        matches!(self, Self::Atomic | Self::Both)
-    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -797,10 +753,8 @@ impl PermanentToolRegistry {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(feature = "gateway")]
-    use super::is_reserved_non_upstream_tool_name;
     use super::{
-        PermanentToolId, PermanentToolRegistry, SkillLibraryDescriptorMode, ToolProjectionMode,
+        PermanentToolId, PermanentToolRegistry, SkillLibraryDescriptorMode,
         atomic_action_input_schema, atomic_action_tool_name, dispatch_envelope_output_schema,
         with_labby_security,
     };
@@ -815,6 +769,9 @@ mod tests {
         CODE_MODE_READ_TOOL_NAME, CODE_MODE_TOOL_NAME, SERVER_LOGS_TOOL_NAME,
     };
     use crate::registry::RegisteredService;
+    use crate::registry::ToolProjectionMode;
+    #[cfg(feature = "gateway")]
+    use crate::tool_names::is_reserved_non_upstream_tool_name;
     use rmcp::model::Tool;
     use serde_json::Value;
 

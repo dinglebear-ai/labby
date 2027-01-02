@@ -164,6 +164,7 @@ async fn exercise_session(setup: bool) {
             ExternalClient::Codex,
             origin.clone(),
             binary.clone(),
+            crate::mcp::client_bridge::verify,
         )
         .await
         .unwrap();
@@ -175,6 +176,7 @@ async fn exercise_session(setup: bool) {
             origin.clone(),
             binary,
             plan.config_version,
+            crate::mcp::client_bridge::verify,
         )
         .await
         .unwrap();
@@ -201,7 +203,7 @@ async fn exercise_session(setup: bool) {
         use rmcp::ServiceExt as _;
         let (client_io, bridge_io) = tokio::io::duplex(256 * 1024);
         let (read, write) = tokio::io::split(bridge_io);
-        bridge = Some(tokio::spawn(crate::dispatch::setup::client_bridge::run_io(
+        bridge = Some(tokio::spawn(crate::mcp::client_bridge::run_io(
             root.root().to_path_buf(),
             origin.clone(),
             read,

@@ -253,12 +253,10 @@ async fn code_mode_manager(
     enabled: bool,
 ) -> Arc<crate::dispatch::gateway::manager::GatewayManager> {
     let runtime = crate::dispatch::gateway::manager::GatewayRuntimeHandle::default();
-    let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
-            std::path::PathBuf::from("config.toml"),
-            runtime,
-        ),
-    );
+    let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+        std::path::PathBuf::from("config.toml"),
+        runtime,
+    ));
     manager
         .seed_config_unchecked_for_tests(
             crate::config::LabConfig {
@@ -293,7 +291,7 @@ async fn code_mode_manager_with_test_runner(
         runtime.swap(Some(pool)).await;
     }
     let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
+        crate::mcp::codemode_native::test_gateway_manager(
             std::path::PathBuf::from("config.toml"),
             runtime,
         )
@@ -349,12 +347,10 @@ async fn code_mode_manager_with_pool_and_upstreams(
 ) -> Arc<crate::dispatch::gateway::manager::GatewayManager> {
     let runtime = crate::dispatch::gateway::manager::GatewayRuntimeHandle::default();
     runtime.swap(Some(pool)).await;
-    let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
-            std::path::PathBuf::from("config.toml"),
-            runtime,
-        ),
-    );
+    let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+        std::path::PathBuf::from("config.toml"),
+        runtime,
+    ));
     manager
         .seed_config_unchecked_for_tests(
             crate::config::LabConfig {
@@ -600,7 +596,7 @@ async fn service_tool_params_must_be_an_object_or_absent() {
         actions: ECHO_ACTIONS,
         dispatch: echo_dispatch,
     });
-    registry.set_tool_projection_mode(crate::mcp::permanent_tools::ToolProjectionMode::Both);
+    registry.set_tool_projection_mode(crate::registry::ToolProjectionMode::Both);
     let server = test_server(registry, None, crate::mcp::route_scope::McpRouteScope::Root);
     let (transport, _client) = tokio::io::duplex(64 * 1024);
     let running = rmcp::service::serve_directly::<rmcp::RoleServer, _, _, std::io::Error, _>(
@@ -1027,7 +1023,7 @@ async fn call_tool_blocks_destructive_builtin_when_elicitation_is_not_supported(
 #[tokio::test]
 async fn denied_destructive_router_and_atomic_calls_return_without_elicitation() {
     let mut registry = destructive_test_registry(noop_dispatch);
-    registry.set_tool_projection_mode(crate::mcp::permanent_tools::ToolProjectionMode::Both);
+    registry.set_tool_projection_mode(crate::registry::ToolProjectionMode::Both);
     assert!(
         registry
             .resolve_atomic_action("danger.danger.delete")
@@ -6935,12 +6931,10 @@ async fn protected_scope_denies_direct_code_mode_calls_when_hidden() {
 #[tokio::test]
 async fn server_reads_current_pool_from_gateway_manager() {
     let runtime = crate::dispatch::gateway::manager::GatewayRuntimeHandle::default();
-    let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
-            std::path::PathBuf::from("config.toml"),
-            runtime.clone(),
-        ),
-    );
+    let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+        std::path::PathBuf::from("config.toml"),
+        runtime.clone(),
+    ));
     let notifier = crate::mcp::peers::PeerNotifier::default();
     let server = LabMcpServer {
         registry: Arc::new(ToolRegistry::new()),
@@ -6966,12 +6960,10 @@ async fn gateway_add_through_mcp_protected_route_suppresses_hidden_enrichment_su
     let runtime = crate::dispatch::gateway::manager::GatewayRuntimeHandle::default();
     let pool = Arc::new(UpstreamPool::new());
     runtime.swap(Some(Arc::clone(&pool))).await;
-    let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
-            dir.path().join("config.toml"),
-            runtime,
-        ),
-    );
+    let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+        dir.path().join("config.toml"),
+        runtime,
+    ));
     manager
         .seed_config_unchecked_for_tests(
             crate::config::LabConfig {
@@ -7066,12 +7058,10 @@ async fn gateway_pending_import_approve_through_mcp_protected_route_suppresses_h
  {
     let dir = tempfile::tempdir().expect("tempdir");
     let runtime = crate::dispatch::gateway::manager::GatewayRuntimeHandle::default();
-    let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
-            dir.path().join("config.toml"),
-            runtime,
-        ),
-    );
+    let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+        dir.path().join("config.toml"),
+        runtime,
+    ));
     let mut pending = fixture_upstream_config("paperless");
     pending.enabled = false;
     let mut import_source =
@@ -7972,7 +7962,7 @@ async fn personal_oauth_authorize_enforces_mcp_execute_scope() {
     let managers = Arc::new(dashmap::DashMap::new());
     managers.insert("personal".into(), oauth);
     let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
+        crate::mcp::codemode_native::test_gateway_manager(
             dir.path().join("lab.toml"),
             Default::default(),
         )
@@ -8283,7 +8273,7 @@ async fn codemode_call_to_disabled_upstream_reports_unavailable() {
 #[tokio::test]
 async fn code_mode_stash_native_discovery_matches_retained_contract_and_dispatch() {
     let mut registry = crate::registry::build_default_registry();
-    registry.set_tool_projection_mode(crate::mcp::permanent_tools::ToolProjectionMode::Both);
+    registry.set_tool_projection_mode(crate::registry::ToolProjectionMode::Both);
     let stash = registry
         .services()
         .iter()
@@ -8296,8 +8286,7 @@ async fn code_mode_stash_native_discovery_matches_retained_contract_and_dispatch
         .unwrap();
     let atomic_name = format!("{}.{}", stash.name, action.name);
     assert!(
-        registry
-            .permanent_tools()
+        crate::mcp::permanent_tools::PermanentToolRegistry::new()
             .atomic_action_tool(stash, action)
             .is_none(),
         "caller-bound Stash has no atomic output-schema contract"
@@ -8658,7 +8647,7 @@ async fn gateway_mcp_fences_revocation_during_discovery() {
     );
     let managers = Arc::new(dashmap::DashMap::new());
     managers.insert("personal".to_owned(), oauth);
-    let manager = crate::dispatch::gateway::config_store::test_gateway_manager(
+    let manager = crate::mcp::codemode_native::test_gateway_manager(
         dir.path().join("lab.toml"),
         Default::default(),
     )
@@ -8763,12 +8752,10 @@ async fn gateway_mcp_fences_revocation_during_discovery() {
 async fn synthetic_gateway_create_retains_authorized_admin_success() {
     let directory = tempfile::tempdir().unwrap();
     let config_path = directory.path().join("config.toml");
-    let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
-            config_path.clone(),
-            Default::default(),
-        ),
-    );
+    let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+        config_path.clone(),
+        Default::default(),
+    ));
     manager
         .seed_config_unchecked_for_tests(
             crate::config::LabConfig {
@@ -8842,7 +8829,7 @@ async fn synthetic_gateway_test_fences_revocation_during_probe() {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     }
-    let manager = crate::dispatch::gateway::config_store::test_gateway_manager(
+    let manager = crate::mcp::codemode_native::test_gateway_manager(
         dir.path().join("config.toml"),
         Default::default(),
     );
@@ -9412,12 +9399,10 @@ async fn gateway_call_as(
     params: Value,
     dir: &std::path::Path,
 ) -> (bool, Value) {
-    let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
-            dir.join("config.toml"),
-            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-        ),
-    );
+    let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+        dir.join("config.toml"),
+        crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+    ));
     manager
         .seed_config_unchecked_for_tests(
             crate::config::LabConfig {

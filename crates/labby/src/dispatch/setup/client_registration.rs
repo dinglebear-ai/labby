@@ -5,6 +5,7 @@ use crate::config::host_write::{HostConfigLock, read_config_snapshot};
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -149,28 +150,41 @@ pub async fn verified_register(
         .await?
 }
 
-pub async fn saved_plan(
+/// Plan a client's connection over the saved command-line credentials. VERIFY
+/// makes one round trip over the bridge the client will launch
+/// (`crate::mcp::client_bridge::verify`).
+pub async fn saved_plan<F, V>(
     home: PathBuf,
     root: PathBuf,
     client: ExternalClient,
     gateway: String,
     binary: PathBuf,
-) -> Result<RegistrationPlan> {
-    super::client_bridge::verify(root.clone(), gateway.clone()).await?;
+    verify: F,
+) -> Result<RegistrationPlan>
+where
+    F: Fn(PathBuf, String) -> V,
+    V: Future<Output = Result<usize>>,
+{
+    verify(root.clone(), gateway.clone()).await?;
     let bridge = super::client_bridge::descriptor_for_client(&root, &gateway, &binary, client)?;
     tokio::task::spawn_blocking(move || plan_connection(&home, client, &gateway, Some(bridge)))
         .await?
 }
 
-pub async fn saved_register(
+pub async fn saved_register<F, V>(
     home: PathBuf,
     root: PathBuf,
     client: ExternalClient,
     gateway: String,
     binary: PathBuf,
     expected_version: String,
-) -> Result<RegistrationResult> {
-    super::client_bridge::verify(root.clone(), gateway.clone()).await?;
+    verify: F,
+) -> Result<RegistrationResult>
+where
+    F: Fn(PathBuf, String) -> V,
+    V: Future<Output = Result<usize>>,
+{
+    verify(root.clone(), gateway.clone()).await?;
     let bridge = super::client_bridge::descriptor_for_client(&root, &gateway, &binary, client)?;
     tokio::task::spawn_blocking(move || {
         register_connection(&home, client, &gateway, &expected_version, Some(bridge))
@@ -178,13 +192,18 @@ pub async fn saved_register(
     .await?
 }
 
-pub async fn register_saved_clients(
+pub async fn register_saved_clients<F, V>(
     home: PathBuf,
     root: PathBuf,
     gateway: String,
     clients: Vec<ExternalClient>,
     binary: PathBuf,
-) -> Vec<serde_json::Value> {
+    verify: F,
+) -> Vec<serde_json::Value>
+where
+    F: Fn(PathBuf, String) -> V,
+    V: Future<Output = Result<usize>>,
+{
     if let Err(error) = super::client_bridge::prepare_sessions(&root, &gateway, &clients).await {
         return clients.into_iter().map(|client|serde_json::json!({"client":client,"status":"needs_attention","connected":false,"message":error.to_string()})).collect();
     }
@@ -197,6 +216,7 @@ pub async fn register_saved_clients(
                 client,
                 gateway.clone(),
                 binary.clone(),
+                &verify,
             )
             .await?;
             saved_register(
@@ -206,6 +226,7 @@ pub async fn register_saved_clients(
                 gateway.clone(),
                 binary.clone(),
                 proposed.config_version,
+                &verify,
             )
             .await
         }

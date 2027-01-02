@@ -14,7 +14,7 @@ use rmcp::model::Tool;
 use crate::mcp::catalog::{
     CodeModeAppState, CodeModeVisibility, SERVER_LOGS_TOOL_NAME, ToolCatalogSnapshot,
 };
-use crate::mcp::permanent_tools::SkillLibraryDescriptorMode;
+use crate::mcp::permanent_tools::{PermanentToolRegistry, SkillLibraryDescriptorMode};
 use crate::mcp::route_scope::McpRouteScope;
 use crate::registry::ToolRegistry;
 
@@ -732,7 +732,7 @@ impl PeerContract {
         let mut advertised_names = HashSet::new();
         #[cfg(feature = "gateway")]
         if self.audience.session_messages_visible {
-            descriptors.push(self.registry.permanent_tools().session_messages_tool());
+            descriptors.push(PermanentToolRegistry::new().session_messages_tool());
             advertised_names.insert(super::session_messages::TOOL_NAME.to_owned());
         }
         let server_logs_app_visible = {
@@ -785,7 +785,7 @@ impl PeerContract {
                         },
                     ) {
                         advertised_names.insert(service.name.to_string());
-                        descriptors.push(self.registry.permanent_tools().builtin_service_tool(
+                        descriptors.push(PermanentToolRegistry::new().builtin_service_tool(
                             service,
                             server_logs_app_visible,
                             skill_library_mode,
@@ -794,10 +794,8 @@ impl PeerContract {
                 }
                 if tool_projection_mode.includes_atomic() {
                     for action in service.actions {
-                        let Some(tool) = self
-                            .registry
-                            .permanent_tools()
-                            .atomic_action_tool(service, action)
+                        let Some(tool) =
+                            PermanentToolRegistry::new().atomic_action_tool(service, action)
                         else {
                             continue;
                         };
@@ -821,10 +819,7 @@ impl PeerContract {
                 self.code_mode_upstreams_for_description().await,
             );
             if self.audience.code_mode_read_allowed && code_mode_read_tool_enabled {
-                let tool = self
-                    .registry
-                    .permanent_tools()
-                    .code_mode_read_descriptor(&upstreams);
+                let tool = PermanentToolRegistry::new().code_mode_read_descriptor(&upstreams);
                 advertised_names.insert(CODE_MODE_READ_TOOL_NAME.to_string());
                 descriptors.push(tool);
             }
@@ -833,18 +828,12 @@ impl PeerContract {
                 // `codemode` is permanently text-only; the MCP App metadata lives on
                 // the optional `codemode_ui` twin so disabling the app cannot remove
                 // the execution entry point. Mirrors handlers_tools::list_tools.
-                let tool = self
-                    .registry
-                    .permanent_tools()
-                    .code_mode_descriptor(&upstreams);
+                let tool = PermanentToolRegistry::new().code_mode_descriptor(&upstreams);
                 advertised_names.insert(tool.name.as_ref().to_string());
                 descriptors.push(tool);
 
                 if code_mode_app_enabled {
-                    let tool = self
-                        .registry
-                        .permanent_tools()
-                        .code_mode_ui_tool(&upstreams);
+                    let tool = PermanentToolRegistry::new().code_mode_ui_tool(&upstreams);
                     advertised_names.insert(CODE_MODE_UI_TOOL_NAME.to_string());
                     descriptors.push(tool);
                 }
@@ -860,9 +849,7 @@ impl PeerContract {
                 && !matches!(project_shadow, ProjectDiscoveryShadow::Bound(_))
                 && (model_visible || callback_visible)
             {
-                let tool = self
-                    .registry
-                    .permanent_tools()
+                let tool = PermanentToolRegistry::new()
                     .mcp_app_tool(mcp_apps_config.manager && model_visible, model_visible);
                 advertised_names.insert(MCP_APP_TOOL_NAME.to_string());
                 descriptors.push(tool);
@@ -876,7 +863,7 @@ impl PeerContract {
                 || project_shadow.allows_builtin_service("gateway", project_started_at)
                     == Some(true))
         {
-            let tool = self.registry.permanent_tools().add_server_tool();
+            let tool = PermanentToolRegistry::new().add_server_tool();
             advertised_names.insert(ADD_SERVER_TOOL_NAME.to_string());
             descriptors.push(tool);
         }
@@ -888,7 +875,7 @@ impl PeerContract {
                 || project_shadow.allows_builtin_service("gateway", project_started_at)
                     == Some(true))
         {
-            let tool = self.registry.permanent_tools().gateway_status_tool();
+            let tool = PermanentToolRegistry::new().gateway_status_tool();
             advertised_names.insert(GATEWAY_STATUS_TOOL_NAME.to_string());
             descriptors.push(tool);
         }
@@ -902,14 +889,14 @@ impl PeerContract {
             && (!matches!(project_shadow, ProjectDiscoveryShadow::Bound(_))
                 || project_shadow.allows_builtin_service("setup", SystemTime::now()) == Some(true))
         {
-            let tool = self.registry.permanent_tools().settings_tool();
+            let tool = PermanentToolRegistry::new().settings_tool();
             advertised_names.insert(SETTINGS_TOOL_NAME.to_string());
             descriptors.push(tool);
         }
 
         #[cfg(feature = "gateway")]
         if self.openai_tools_visible() {
-            for tool in self.registry.permanent_tools().openai_tools() {
+            for tool in PermanentToolRegistry::new().openai_tools() {
                 advertised_names.insert(tool.name.to_string());
                 descriptors.push(tool);
             }
@@ -994,7 +981,7 @@ impl PeerContract {
                 {
                     continue;
                 }
-                if crate::mcp::permanent_tools::is_reserved_non_upstream_tool_name(name)
+                if crate::tool_names::is_reserved_non_upstream_tool_name(name)
                     || builtin_names.contains(name)
                     || !advertised_names.insert(name.to_string())
                 {
@@ -1024,7 +1011,7 @@ impl PeerContract {
                         let name = tool.name.as_ref();
                         if (!self.audience.code_mode_execute_allowed
                             && !crate::mcp::context::upstream_tool_is_read_only(&tool))
-                            || crate::mcp::permanent_tools::is_reserved_non_upstream_tool_name(name)
+                            || crate::tool_names::is_reserved_non_upstream_tool_name(name)
                             || builtin_names.contains(name)
                             || !advertised_names.insert(name.to_string())
                         {
@@ -1258,12 +1245,10 @@ mod tests {
         let pool = Arc::new(crate::dispatch::upstream::pool::UpstreamPool::new());
         let runtime = crate::dispatch::gateway::manager::GatewayRuntimeHandle::default();
         runtime.swap(Some(pool)).await;
-        let manager = Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                std::path::PathBuf::from("config.toml"),
-                runtime,
-            ),
-        );
+        let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            std::path::PathBuf::from("config.toml"),
+            runtime,
+        ));
         manager
             .seed_config_unchecked_for_tests(
                 crate::config::LabConfig {

@@ -85,12 +85,10 @@ async fn server(
     pool.insert_tool_routes_for_tests("cad", vec![search]).await;
     let runtime = GatewayRuntimeHandle::default();
     runtime.swap(Some(pool)).await;
-    let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
-            std::path::PathBuf::from("config.toml"),
-            runtime,
-        ),
-    );
+    let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+        std::path::PathBuf::from("config.toml"),
+        runtime,
+    ));
     let config = crate::config::LabConfig {
         code_mode: crate::config::CodeModeConfig {
             enabled: code_mode,

@@ -24,8 +24,8 @@ use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
 use nix::unistd::{Gid, Uid, chown};
 use tokio::net::{UnixListener, UnixStream};
 
-use crate::api::oauth::AuthContext;
 use crate::config::McpPreferences;
+use labby_auth::auth_context::AuthContext;
 
 const DEFAULT_SOCKET_MODE: u32 = 0o660;
 const CREATED_PARENT_MODE: u32 = 0o755;
