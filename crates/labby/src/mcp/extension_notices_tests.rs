@@ -334,12 +334,9 @@ async fn fixture(with: With) -> Fixture {
     let runtime = GatewayRuntimeHandle::default();
     runtime.swap(Some(pool)).await;
     let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
-            dir.path().join("config.toml"),
-            runtime,
-        )
-        .with_upstream_oauth_managers(managers)
-        .with_oauth_client_cache(cache),
+        crate::mcp::codemode_native::test_gateway_manager(dir.path().join("config.toml"), runtime)
+            .with_upstream_oauth_managers(managers)
+            .with_oauth_client_cache(cache),
     );
     let fixture = Fixture {
         _dir: dir,

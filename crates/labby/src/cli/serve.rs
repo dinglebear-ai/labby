@@ -4957,12 +4957,10 @@ mod tests {
         }
 
         let tempdir = tempfile::tempdir().expect("tempdir");
-        let manager = std::sync::Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                tempdir.path().join("gateway.toml"),
-                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-            ),
-        );
+        let manager = std::sync::Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            tempdir.path().join("gateway.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ));
         manager
             .seed_config_unchecked_for_tests(
                 LabConfig {
@@ -5196,12 +5194,10 @@ mod tests {
     #[tokio::test]
     async fn protected_gateway_subset_builder_mounts_scoped_mcp_service() {
         let tempdir = tempfile::tempdir().expect("tempdir");
-        let manager = std::sync::Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                tempdir.path().join("gateway.toml"),
-                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-            ),
-        );
+        let manager = std::sync::Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            tempdir.path().join("gateway.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ));
         let config = LabConfig {
             protected_mcp_routes: vec![crate::config::ProtectedMcpRouteConfig {
                 name: "ops".to_string(),
@@ -5271,12 +5267,10 @@ mod tests {
     #[tokio::test]
     async fn a_protected_route_takes_put_only_for_the_files_relay() {
         let tempdir = tempfile::tempdir().expect("tempdir");
-        let manager = std::sync::Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                tempdir.path().join("gateway.toml"),
-                crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-            ),
-        );
+        let manager = std::sync::Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            tempdir.path().join("gateway.toml"),
+            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+        ));
         let config = LabConfig {
             protected_mcp_routes: vec![
                 serde_json::from_value(serde_json::json!({

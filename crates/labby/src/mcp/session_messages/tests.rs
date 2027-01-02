@@ -23,12 +23,10 @@ fn router(
     oauth: Option<labby_auth::state::AuthState>,
     enabled: bool,
 ) -> Router {
-    let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
-            root.join("gateway.toml"),
-            Default::default(),
-        ),
-    );
+    let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+        root.join("gateway.toml"),
+        Default::default(),
+    ));
     let mut state = crate::api::AppState::new().with_gateway_manager(manager);
     state.agent_notifications = NoticeStore::open_at(root).unwrap();
     if enabled {

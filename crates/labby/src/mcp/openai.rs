@@ -42,17 +42,18 @@ use crate::mcp::handlers_resources::{
     openai_app_resource, openai_app_uri,
 };
 use crate::mcp::native_metadata::tool_icon;
-use crate::mcp::permanent_tools::is_reserved_non_upstream_tool_name;
 use crate::mcp::route_scope::McpRouteScope;
 use crate::mcp::server::LabMcpServer;
 use crate::registry::ToolRegistry;
+use crate::tool_names::is_reserved_non_upstream_tool_name;
 
 /// The plugin page of a server, which names the tools that read and change it.
 const SETTINGS_EXTENSION_ID: &str = "openai/settings";
 
-pub(crate) const HOME_TOOL: &str = "labby_home";
-pub(crate) const OPEN_FILE_TOOL: &str = "labby_open_file";
-pub(crate) const MENTIONS_TOOL: &str = "labby_mentions";
+pub(crate) use crate::tool_names::{
+    OPENAI_HOME_TOOL as HOME_TOOL, OPENAI_MENTIONS_TOOL as MENTIONS_TOOL,
+    OPENAI_OPEN_FILE_TOOL as OPEN_FILE_TOOL, is_openai_tool as is_tool,
+};
 
 /// File types the viewer shows better than plain text would.
 const VIEWED_EXTENSIONS: &[&str] = &[
@@ -85,11 +86,6 @@ const UPSTREAM_MENTION_TIMEOUT: Duration = Duration::from_secs(2);
 const MENTION_SEARCHES: usize = 16;
 /// How long an answer waits for servers that are still connecting.
 const MENTION_WARM_TIMEOUT: Duration = Duration::from_millis(500);
-
-/// Whether `name` is one of this extension's tools.
-pub(crate) fn is_tool(name: &str) -> bool {
-    matches!(name, HOME_TOOL | OPEN_FILE_TOOL | MENTIONS_TOOL)
-}
 
 /// Whether this route serves the extension. The page and the mentions are made
 /// of resources, so a route that withholds those serves none of it.

@@ -340,7 +340,7 @@ async fn labby_with(
     let runtime = GatewayRuntimeHandle::default();
     runtime.swap(Some(pool)).await;
     let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
+        crate::mcp::codemode_native::test_gateway_manager(
             std::path::PathBuf::from("config.toml"),
             runtime,
         )

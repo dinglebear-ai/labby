@@ -95,7 +95,7 @@ pub async fn run(args: ClientsArgs, format: OutputFormat) -> Result<()> {
             state_root,
             client,
         } => {
-            crate::dispatch::setup::client_bridge::run_stdio(
+            crate::composition::client_bridge::run_stdio(
                 state_root,
                 gateway_url,
                 client.map(Into::into),
@@ -121,6 +121,7 @@ pub async fn run(args: ClientsArgs, format: OutputFormat) -> Result<()> {
                         gateway,
                         clients,
                         std::env::current_exe()?,
+                        crate::composition::client_bridge::verify,
                     )
                     .await
                 }
@@ -166,6 +167,7 @@ pub async fn run(args: ClientsArgs, format: OutputFormat) -> Result<()> {
                         client.into(),
                         gateway_url,
                         std::env::current_exe()?,
+                        crate::composition::client_bridge::verify,
                     )
                     .await?
                 }
@@ -192,6 +194,7 @@ pub async fn run(args: ClientsArgs, format: OutputFormat) -> Result<()> {
                         gateway_url,
                         std::env::current_exe()?,
                         expected_version,
+                        crate::composition::client_bridge::verify,
                     )
                     .await?
                 }

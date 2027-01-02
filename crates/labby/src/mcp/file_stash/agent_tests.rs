@@ -70,7 +70,7 @@ async fn build_fixture(
             .await
             .with_public_url(public_url),
     );
-    let manager = crate::dispatch::gateway::config_store::test_gateway_manager(
+    let manager = crate::mcp::codemode_native::test_gateway_manager(
         directory.path().join("config.toml"),
         crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
     );

@@ -7,12 +7,10 @@ async fn protected_route_app(
     backend_uri: &str,
     tempdir: &tempfile::TempDir,
 ) -> (Router, String) {
-    let manager = Arc::new(
-        crate::dispatch::gateway::config_store::test_gateway_manager(
-            tempdir.path().join("gateway.toml"),
-            crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
-        ),
-    );
+    let manager = Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+        tempdir.path().join("gateway.toml"),
+        crate::dispatch::gateway::manager::GatewayRuntimeHandle::default(),
+    ));
     let config = protected_route_config(name, "mcp.example.com", &format!("/{name}"), backend_uri);
     manager
         .seed_config_unchecked_for_tests(config.to_gateway_config())

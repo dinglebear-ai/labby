@@ -479,12 +479,10 @@ mod tests {
         let directory = crate::dispatch::codemode_notices::test_root();
         let store =
             crate::dispatch::codemode_notices::NoticeStore::open_at(directory.path()).unwrap();
-        let manager = std::sync::Arc::new(
-            crate::dispatch::gateway::config_store::test_gateway_manager(
-                directory.path().join("gateway.toml"),
-                Default::default(),
-            ),
-        );
+        let manager = std::sync::Arc::new(crate::mcp::codemode_native::test_gateway_manager(
+            directory.path().join("gateway.toml"),
+            Default::default(),
+        ));
         let mut state = crate::api::AppState::new().with_gateway_manager(manager);
         state.agent_notifications = store.clone();
         let token = ulid::Ulid::new().to_string();
