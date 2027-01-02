@@ -178,7 +178,7 @@ Scope and caveats:
   `content`, `structuredContent` and `_meta` unchanged and gain only Labby's
   contract under `_meta["ai.dinglebear.labby/error"]`. In both, resource blocks
   name their resource by the URI that reads it through Labby (see
-  [URI Namespacing](../services/UPSTREAM.md#uri-namespacing)). An upstream JSON-RPC
+  [URI Namespacing](../services/UPSTREAM.md#addresses-of-resources)). An upstream JSON-RPC
   error goes back as the same JSON-RPC error (see
   [ERRORS.md](../dev/ERRORS.md#proxied-upstream-errors)).
   Documentation strings inside those
