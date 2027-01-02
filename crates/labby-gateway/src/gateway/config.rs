@@ -834,6 +834,11 @@ pub(crate) fn validate_config(cfg: &GatewayConfig) -> Result<(), ToolError> {
             param: param.to_string(),
         }
     })?;
+    labby_runtime::gateway_config::validate_upstream_max_tools(cfg.gateway.upstream_max_tools)
+        .map_err(|error| ToolError::InvalidParam {
+            message: error.to_string(),
+            param: "gateway.upstream_max_tools".to_string(),
+        })?;
     cfg.interceptors
         .validate()
         .map_err(|(param, message)| ToolError::InvalidParam {

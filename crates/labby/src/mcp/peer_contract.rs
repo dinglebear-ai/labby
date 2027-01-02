@@ -40,7 +40,7 @@ use crate::dispatch::gateway::SHARED_GATEWAY_OAUTH_SUBJECT;
 #[cfg(feature = "gateway")]
 use crate::dispatch::gateway::manager::GatewayManager;
 #[cfg(feature = "gateway")]
-use crate::dispatch::upstream::pool::MAX_UPSTREAM_TOOLS;
+use crate::dispatch::upstream::pool::MAX_FLEET_TOOL_ROUTES;
 #[cfg(feature = "gateway")]
 use crate::dispatch::upstream::pool::UpstreamPool;
 #[cfg(feature = "gateway")]
@@ -935,7 +935,7 @@ impl PeerContract {
                         self.route_scope.allowed_upstreams(),
                         &oauth_configs,
                         oauth_subject,
-                        MAX_UPSTREAM_TOOLS,
+                        MAX_FLEET_TOOL_ROUTES,
                     )
                     .await
                     .into_iter()
@@ -1008,7 +1008,7 @@ impl PeerContract {
                     .cached_subject_scoped_tools_bounded(
                         &oauth_configs,
                         subject,
-                        MAX_UPSTREAM_TOOLS,
+                        MAX_FLEET_TOOL_ROUTES,
                     )
                     .await
                 {

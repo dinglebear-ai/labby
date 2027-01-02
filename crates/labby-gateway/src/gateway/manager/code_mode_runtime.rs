@@ -89,7 +89,7 @@ fn merge_visible_catalog_tools(
     }
     // No global cap: the Code Mode catalog never enters model context, and a
     // global cap silently hid every upstream sorting after the cutoff. Each
-    // upstream is already bounded by `MAX_UPSTREAM_TOOLS` at discovery.
+    // upstream is already bounded by its configured tool limit at discovery.
     by_identity.into_values().collect()
 }
 
@@ -1337,7 +1337,7 @@ impl GatewayManager {
                     &cfg.upstream,
                     subject,
                     allowed_upstreams,
-                    crate::upstream::pool::MAX_UPSTREAM_TOOLS,
+                    crate::upstream::pool::MAX_FLEET_TOOL_ROUTES,
                     CODE_MODE_SUBJECT_ENUMERATION_BUDGET,
                 )
                 .await,

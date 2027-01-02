@@ -102,3 +102,14 @@ fn every_skill_named_is_bundled() {
         assert!(crate::skills::is_bundled_skill_uri(&uri), "{uri}");
     }
 }
+
+#[test]
+fn schema_guidance_only_appears_for_code_mode_callers() {
+    for context in every_context() {
+        let text = server_instructions(&context);
+        assert_eq!(
+            text.contains("codemode.describe(path)"),
+            context.code_mode.is_some()
+        );
+    }
+}

@@ -2359,6 +2359,12 @@ pub enum ConfigError {
         /// Rejected TEI URL.
         value: String,
     },
+    #[error("gateway.upstream_max_tools={value} is invalid — expected 1..=4096")]
+    /// Upstream tool count is outside the supported range.
+    InvalidUpstreamMaxTools {
+        /// Rejected tool limit.
+        value: usize,
+    },
     #[error("gateway upstream_request_timeout_ms={value} is invalid — expected 1..=300000")]
     /// Upstream request timeout falls outside the supported range.
     InvalidUpstreamRequestTimeout {
@@ -2737,6 +2743,11 @@ pub struct GatewayPreferences {
     /// Overridden by `LABBY_UPSTREAM_MAX_RESPONSE_BYTES` env var.
     #[serde(default)]
     pub upstream_max_response_bytes: Option<usize>,
+    /// Maximum discovered tools per upstream (default 2048, range 1–4096).
+    /// Overridden by `LABBY_UPSTREAM_MAX_TOOLS` at process start.
+    #[serde(default)]
+    #[schemars(range(min = 1, max = 4096))]
+    pub upstream_max_tools: Option<usize>,
     /// Timeout in milliseconds for the MCP runtime catalog warm-cache path.
     /// Overridden by `LABBY_GATEWAY_MCP_LIST_WARM_TIMEOUT_MS` env var. Default: 5000.
     #[serde(default)]
@@ -2826,6 +2837,21 @@ pub const MAX_UPSTREAM_REQUEST_TIMEOUT_MS: u64 = 300_000;
 /// the request ceiling because a relayed call can wait on a human answering an
 /// elicitation.
 pub const MAX_UPSTREAM_RELAY_TIMEOUT_MS: u64 = 1_800_000;
+
+/// Default maximum tools discovered from one upstream.
+pub const DEFAULT_UPSTREAM_TOOL_LIMIT: usize = 2_048;
+/// Absolute maximum configurable upstream tool count.
+pub const MAX_CONFIGURABLE_UPSTREAM_TOOLS: usize = 4_096;
+
+/// Validate the configured upstream tool-count ceiling on startup and reload.
+pub fn validate_upstream_max_tools(limit: Option<usize>) -> Result<(), ConfigError> {
+    if let Some(value) = limit
+        && !(1..=MAX_CONFIGURABLE_UPSTREAM_TOOLS).contains(&value)
+    {
+        return Err(ConfigError::InvalidUpstreamMaxTools { value });
+    }
+    Ok(())
+}
 
 /// Range-check the top-level upstream timeouts.
 ///
@@ -3033,6 +3059,9 @@ fn normalize_string_list(
     *values = normalized;
     Ok(())
 }
+
+#[cfg(test)]
+mod upstream_tool_limit_tests;
 
 #[cfg(test)]
 #[path = "gateway_config/prompt_menu_tests.rs"]

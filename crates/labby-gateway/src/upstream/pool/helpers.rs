@@ -293,6 +293,68 @@ fn configured_response_bytes() -> Option<usize> {
     }
 }
 
+// The process environment takes precedence over the hot-reloaded TOML value,
+// just as it does for the independent upstream response byte budget.
+static EXPLICIT_UPSTREAM_TOOL_LIMIT: OnceLock<Option<usize>> = OnceLock::new();
+static UPSTREAM_TOOL_LIMIT_CONFIG_DEFAULT: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn install_upstream_tool_limit_default(value: Option<usize>) {
+    UPSTREAM_TOOL_LIMIT_CONFIG_DEFAULT.store(value.unwrap_or(0), Ordering::Relaxed);
+}
+
+pub(crate) fn published_upstream_tool_limit_default() -> Option<usize> {
+    match UPSTREAM_TOOL_LIMIT_CONFIG_DEFAULT.load(Ordering::Relaxed) {
+        0 => None,
+        value => Some(value),
+    }
+}
+
+fn parse_upstream_tool_limit(raw: &str) -> Result<usize, &'static str> {
+    let value = raw
+        .parse::<usize>()
+        .map_err(|_| "expected positive integer")?;
+    labby_runtime::gateway_config::validate_upstream_max_tools(Some(value))
+        .map_err(|_| "expected 1..=4096")?;
+    Ok(value)
+}
+
+/// The effective per-upstream discovery and exposure count. Invalid explicit
+/// environment inputs fail closed at one tool instead of silently broadening
+/// discovery; config.toml is validated before it is published.
+pub fn upstream_tool_limit() -> usize {
+    let explicit = *EXPLICIT_UPSTREAM_TOOL_LIMIT.get_or_init(|| {
+        let raw = std::env::var_os("LABBY_UPSTREAM_MAX_TOOLS")?;
+        match raw
+            .to_str()
+            .ok_or("expected positive integer")
+            .and_then(parse_upstream_tool_limit)
+        {
+            Ok(value) => Some(value),
+            Err(reason) => {
+                tracing::error!(
+                    variable = "LABBY_UPSTREAM_MAX_TOOLS",
+                    reason,
+                    "invalid upstream tool limit; failing closed at one tool"
+                );
+                Some(1)
+            }
+        }
+    });
+    explicit
+        .or_else(published_upstream_tool_limit_default)
+        .unwrap_or(labby_runtime::gateway_config::DEFAULT_UPSTREAM_TOOL_LIMIT)
+}
+
+/// The operator limit applies only to configured external upstreams. The
+/// reserved built-in peers retain the previous default cap.
+pub(super) fn tool_limit_for_upstream(name: &str) -> usize {
+    if name.starts_with(labby_runtime::gateway_config::IN_PROCESS_UPSTREAM_PREFIX) {
+        labby_runtime::gateway_config::DEFAULT_UPSTREAM_TOOL_LIMIT
+    } else {
+        upstream_tool_limit()
+    }
+}
+
 /// Return the max upstream response size.
 ///
 /// Priority: `LABBY_UPSTREAM_MAX_RESPONSE_BYTES` env var > `config.toml`
@@ -769,6 +831,9 @@ pub(crate) fn cached_upstream_tool(
         },
     )
 }
+
+#[cfg(test)]
+mod upstream_tool_limit_tests;
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods)] // test fixtures construct upstream Tool values directly

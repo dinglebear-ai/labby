@@ -19,13 +19,13 @@ use super::capability_call::{
 };
 use super::catalog_pagination;
 use super::entries::resolve_request_exposure_policy;
+use super::helpers::upstream_tool_limit;
 use super::helpers::{
     DISCOVERY_TIMEOUT, estimate_call_tool_response_size, estimate_response_size, upstream_transport,
 };
 use super::logging::{UpstreamRequestLog, log_upstream_request_error, log_upstream_request_start};
 use super::resource_links::ResourceLinks;
 use super::tool_call_cancel::call_tool_cancel_aware;
-use super::tools::MAX_UPSTREAM_TOOLS;
 
 /// Fail-closed `expose_tools` check for the OAuth subject-scoped call paths.
 ///
@@ -255,7 +255,7 @@ pub(super) async fn refresh_tool_header_cache_raw(
             return Ok(None);
         }
         on_list();
-        let tools = catalog_pagination::list_tools(peer, timeout, MAX_UPSTREAM_TOOLS).await?;
+        let tools = catalog_pagination::list_tools(peer, timeout, upstream_tool_limit()).await?;
         if let Some(generation) = generation.as_deref_mut() {
             *generation = Some(Instant::now());
         }
