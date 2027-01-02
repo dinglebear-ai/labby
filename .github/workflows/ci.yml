@@ -993,6 +993,8 @@ jobs:
         run: cargo check -p labby-gateway --all-targets --locked
       - name: labby-access
         run: cargo check -p labby-access --all-targets --locked
+      - name: labby-output
+        run: cargo check -p labby-output --all-targets --locked
       - name: labby-runtime
         run: cargo check -p labby-runtime --no-default-features --all-targets --locked
       - name: labby-web

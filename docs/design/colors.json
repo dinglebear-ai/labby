@@ -129,7 +129,7 @@
     }
   ],
   "terminal": {
-    "file": "crates/labby/src/output/theme.rs",
+    "file": "crates/labby-output/src/theme.rs",
     "names": {
       "TEXT_PRIMARY": "text-primary",
       "TEXT_MUTED": "text-muted",

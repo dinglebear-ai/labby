@@ -22,7 +22,7 @@ Related documents:
 
 - [CLI](../surfaces/CLI.md)
 - [SERIALIZATION](./SERIALIZATION.md)
-- Implementation: `crates/labby/src/output/` and `crates/labby/src/cli/style.rs`
+- Implementation: `crates/labby-output/src/` and `crates/labby/src/cli/style.rs`
 - [Labby Design System Contract](./design-system-contract.md)
 
 ## Product Direction
@@ -119,10 +119,7 @@ Commands must use semantic tokens rather than raw ANSI values or ad hoc `red/gre
 ### Truecolor Values
 
 These come from [colors.json](colors.json). Change a color there and run
-`python3 scripts/colors.py`, which also writes `crates/labby/src/output/theme.rs`.
-
-These come from [colors.json](colors.json). Change a color there and run
-`python3 scripts/colors.py`, which also writes `crates/labby/src/output/theme.rs`.
+`python3 scripts/colors.py`, which also writes `crates/labby-output/src/theme.rs`.
 
 - `cli.bg.page: #0d1c2f`
 - `cli.bg.panel: #172b42`

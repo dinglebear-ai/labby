@@ -2408,7 +2408,6 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "indicatif",
  "jiff 0.2.24",
  "jsonschema",
  "jsonwebtoken 10.3.0",
@@ -2420,6 +2419,7 @@ dependencies = [
  "labby-gateway",
  "labby-model",
  "labby-openapi",
+ "labby-output",
  "labby-primitives",
  "labby-runtime",
  "labby-web",
@@ -2725,6 +2725,19 @@ dependencies = [
  "tracing",
  "url",
  "wiremock",
+]
+
+[[package]]
+name = "labby-output"
+version = "2.11.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "indicatif",
+ "serde",
+ "serde_json",
+ "strip-ansi-escapes",
+ "thiserror 2.0.18",
 ]
 
 [[package]]

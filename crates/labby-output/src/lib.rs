@@ -1,4 +1,5 @@
-//! Output formatting for CLI commands.
+//! How Labby's command line writes: results to standard output, colors, symbols,
+//! tables and progress.
 
 pub mod progress;
 pub mod render;
