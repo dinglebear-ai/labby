@@ -56,7 +56,7 @@ export async function safeFanout<TItem, TValue>(
   concurrency = 4,
 ): Promise<Array<SafeFanoutResult<TItem, TValue>>> {
   if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
-    throw new RangeError('Fanout concurrency must be a positive integer')
+    throw new RangeError('The number of calls at once has to be 1 or more')
   }
   const results: Array<SafeFanoutResult<TItem, TValue>> = new Array(items.length)
   let nextIndex = 0
@@ -135,11 +135,11 @@ export async function performServiceAction<T, TError extends ServiceActionError>
         throw error
       }
       if (issuedUnder !== getBrowserSessionContextIdentity()) {
-        throw new DOMException('Authority or project context changed', 'AbortError')
+        throw new DOMException('You switched account or project', 'AbortError')
       }
       const message = error instanceof Error ? error.message : 'unknown network error'
       throw createError(
-        `${serviceLabel} backend action \`${action}\` failed before a response was received: ${message}`,
+        `${serviceLabel} did not answer \`${action}\`: ${message}`,
         502,
         'backend_unreachable',
       )
@@ -150,12 +150,12 @@ export async function performServiceAction<T, TError extends ServiceActionError>
       result = await parseActionResponse<T, TError>(response, createError)
     } catch (error) {
       if (issuedUnder !== getBrowserSessionContextIdentity()) {
-        throw new DOMException('Authority or project context changed', 'AbortError')
+        throw new DOMException('You switched account or project', 'AbortError')
       }
       throw error
     }
     if (issuedUnder !== getBrowserSessionContextIdentity()) {
-      throw new DOMException('Authority or project context changed', 'AbortError')
+      throw new DOMException('You switched account or project', 'AbortError')
     }
     return result
   }
@@ -178,7 +178,7 @@ export async function performServiceAction<T, TError extends ServiceActionError>
     }
 
     if (!initialContextIsCurrent()) {
-      throw new DOMException('Authority or project context changed', 'AbortError')
+      throw new DOMException('You switched account or project', 'AbortError')
     }
 
     const currentSession = getBrowserSessionState()
@@ -194,7 +194,7 @@ export async function performServiceAction<T, TError extends ServiceActionError>
       throw error
     }
     if (!initialContextIsCurrent()) {
-      throw new DOMException('Authority or project context changed', 'AbortError')
+      throw new DOMException('You switched account or project', 'AbortError')
     }
 
     return request()

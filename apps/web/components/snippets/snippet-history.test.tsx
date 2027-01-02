@@ -69,7 +69,7 @@ test('history clears retained receipts on authority changes and cannot republish
   const view = await renderClient(<SnippetHistory name="pulse" revision={0} />)
   try {
     await act(async () => { await loadBrowserSession() })
-    await waitFor(() => assert.match(view.container.textContent ?? '', /Persistent receipts are disabled/))
+    await waitFor(() => assert.match(view.container.textContent ?? '', /Keeping a record of runs is turned off/))
     await act(async () => release?.(new Response(JSON.stringify({ receipts: [receipt], next_cursor: null, receipt_status: 'persisted' }), { headers: { 'content-type': 'application/json' } })))
     assert.doesNotMatch(view.container.textContent ?? '', /run-1|source-digest/)
   } finally { await view.unmount() }

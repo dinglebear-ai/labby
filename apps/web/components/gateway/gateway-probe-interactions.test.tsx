@@ -126,7 +126,7 @@ test('detail gateway switches retire old probes without disturbing the new loadi
   } finally { await view.cleanup() }
 })
 
-for (const [state, label, discovered, exposed] of [ ['unknown', 'Not discovered', null, null], ['failed', 'Discovery failed', null, null], ['stale', '1/2 · stale', 2, 1], ['known', '0/0', 0, 0] ] as const) {
+for (const [state, label, discovered, exposed] of [ ['unknown', 'Not read yet', null, null], ['failed', 'Could not be read', null, null], ['stale', '1/2 · old', 2, 1], ['known', '0/0', 0, 0] ] as const) {
   test(`detail skills overview honors ${state} observations`, async () => {
     const unknown = { state: 'unknown' as const, discovered: null, exposed: null }
     const view = await mountProbeView('detail', { scope: 'credential', tools: unknown, resources: unknown, prompts: unknown, skills: { state, discovered, exposed } })

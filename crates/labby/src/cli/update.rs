@@ -10,22 +10,22 @@ use crate::output::{OutputFormat, print, write_line};
 
 #[derive(Debug, Args, Clone)]
 pub struct UpdateArgs {
-    /// Release channel. Defaults to the one saved with the installation, or stable for a new one.
+    /// Which releases to follow. The one saved when you installed it, or stable for a new one.
     #[arg(long, value_enum)]
     pub channel: Option<crate::self_update::UpdateChannel>,
-    /// Install a newer selected-channel release on this host only (macOS Apple Silicon).
+    /// Install a newer release on this machine only (macOS Apple Silicon).
     #[arg(long, conflicts_with_all = ["auto_update", "version", "install_dir"])]
     pub automatic: bool,
-    /// Enable, disable, or inspect daily native macOS updates.
+    /// Turn daily updates on macOS on or off, or look at them.
     #[arg(long, value_parser = ["enable", "disable", "status"], conflicts_with_all = ["automatic", "version", "install_dir"])]
     pub auto_update: Option<String>,
-    /// Release tag to install. Defaults to the latest selected-channel release with a Labby binary asset.
+    /// Release to install. The newest one unless you name it.
     #[arg(long, default_value = "latest")]
     pub version: String,
-    /// Install directory for the host binary.
+    /// Folder to install the program in.
     #[arg(long)]
     pub install_dir: Option<PathBuf>,
-    /// Look up the release and print what would be installed, without installing.
+    /// Show what would be installed without installing it.
     #[arg(long)]
     pub dry_run: bool,
 }

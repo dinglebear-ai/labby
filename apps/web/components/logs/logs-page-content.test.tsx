@@ -77,7 +77,7 @@ test('log stream retains pause and filter controls with accessible literal row d
     assert.equal(requests.at(-1)?.params.stop_after_limit, false)
     assert.equal(stream.getAttribute('aria-live'), 'off')
     assert.ok(view.container.querySelector('[title="Follow live tail"]'))
-    assert.match(view.container.textContent ?? '', /source list complete for this retained-file query within the 1 MiB scan budget/i)
+    assert.match(view.container.textContent ?? '', /all sources are listed/i)
   } finally {
     await view.unmount()
     globalThis.fetch = previousFetch
@@ -111,7 +111,7 @@ test('embedded logs scope exact upstream fields inside the bounded query sample'
     assert.equal(params.stop_after_limit, true)
     assert.match(view.container.textContent ?? '', /Exact upstream row/)
     assert.doesNotMatch(view.container.textContent ?? '', /Substring upstream row|Unrelated text mentions git/)
-    assert.match(view.container.textContent ?? '', /git · bounded sample/)
+    assert.match(view.container.textContent ?? '', /git · only the latest lines/)
     const input = view.container.querySelector('input[aria-label="Filter log lines"]')
     assert.ok(input)
     await act(async () => {

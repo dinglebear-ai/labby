@@ -131,7 +131,8 @@ for (const [name, theme] of Object.entries({ dark, light })) {
       ['--success-foreground', '--success'],
       ['--success-foreground', '--aurora-success'],
       ['--destructive-foreground', '--destructive'],
-      // .orbit-btn-primary, at rest and on hover
+      // The primary button on hover
+      ['--primary-foreground', '--aurora-action-hover'],
       ['--aurora-page-bg', '--aurora-accent-primary'],
       ['--aurora-page-bg', '--aurora-accent-strong'],
     ]
@@ -175,10 +176,12 @@ test('light: coloured text reads at 4.5:1 on hovered rows, navigation and badges
 
 test('the send icon in Phoenix reads on its fill in both themes', () => {
   const phoenix = read('./orbit/phoenix.css')
-  for (const [selector, theme] of [['.phoenix-send', dark], ['.light .phoenix-send', light]] as const) {
-    const ink = rule(phoenix, selector).match(/[^-]color: (#[0-9a-f]{6})/)?.[1]
-    const ratio = contrast(hex({ ink: ink! }, 'ink'), hex(theme, '--aurora-accent-pink'))
-    assert.ok(ratio >= 4.5, `${selector}: ${ratio.toFixed(2)}`)
+  const send = rule(phoenix, '.phoenix-send')
+  const ink = send.match(/[^-]color: var\((--[\w-]+)\)/)?.[1]
+  const fill = send.match(/background: var\((--[\w-]+)\)/)?.[1]
+  for (const [name, theme] of Object.entries({ dark, light })) {
+    const ratio = contrast(hex(theme, ink!), hex(theme, fill!))
+    assert.ok(ratio >= 4.5, `${name}: ${ratio.toFixed(2)}`)
   }
 })
 
@@ -333,7 +336,7 @@ test('default form controls retain a visible outline and switch thumb in light m
   assert.match(source, /data-\[state=checked\]:bg-primary-foreground/)
   for (const theme of [dark, light]) {
     assert.ok(contrast(hex(theme, '--aurora-control-outline'), hex(theme, '--aurora-control-surface')) >= 3)
-    assert.ok(contrast(hex(theme, '--primary-foreground'), hex(theme, '--aurora-accent-primary')) >= 3)
+    assert.ok(contrast(hex(theme, '--primary-foreground'), hex(theme, '--primary')) >= 3)
   }
 })
 

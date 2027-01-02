@@ -194,7 +194,7 @@ export function AgentMachinesCard({ onChanged, onMachines }: { onChanged: () => 
         <SettingsRow
           label={<span className="[overflow-wrap:anywhere]">{`Use ${joined.labby}’s settings`}</span>}
           htmlFor="agent-follow-settings"
-          description="ACP v2, when idle agents stop, Code Mode limits, MCP Apps and upstream timeouts come from there and replace the ones here, now and whenever they change. Your approval rules there are used here too. Trusted folders, paths, ports, sign-ins, servers and schedules stay this machine’s own."
+          description="ACP v2, when idle agents stop, Code Mode limits, MCP Apps and how long to wait for servers come from there and replace the ones here, now and whenever they change. Your approval rules there are used here too. Trusted folders, paths, ports, sign-ins, servers and schedules stay this machine’s own."
           meta={joined.settings.following && (joined.settings.problem || joined.settings.needs_restart.length) ? <p className="flex items-start gap-2 text-xs text-aurora-text-primary [overflow-wrap:anywhere]"><CircleAlert aria-hidden="true" className="size-4 shrink-0 text-aurora-error" />{joined.settings.problem ?? `Restart this Labby to use ${joined.settings.needs_restart.join(', ')} too.`}</p> : undefined}
           control={<Switch id="agent-follow-settings" checked={joined.settings.following} disabled={busy} onCheckedChange={(follow) => void run(() => followSettings(follow))} />}
         />

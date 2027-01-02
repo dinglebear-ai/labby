@@ -31,67 +31,70 @@ mod onboarding;
 
 #[derive(Debug, Args, Default)]
 pub struct SetupArgs {
-    /// Provision this Ubuntu 26.04 machine for the Labby gateway.
+    /// Prepare this Ubuntu 26.04 machine for Labby.
     #[arg(long)]
     pub provision: bool,
 
-    /// Print the provisioning plan and do not mutate anything.
+    /// Show the plan and change nothing.
     #[arg(long)]
     pub dry_run: bool,
 
-    /// Confirm provisioning without prompting.
+    /// Prepare it without asking.
     #[arg(short = 'y', long, alias = "no-confirm")]
     pub yes: bool,
 
-    /// Skip dependency installation offers for ChatGPT setup, or runtime installation when provisioning.
+    /// Do not offer to install what is missing.
     #[arg(long)]
     pub skip_deps: bool,
 
-    /// Configure server authentication or a client; server service installation requires --deployment.
+    /// Set up sign-in for a server, or set up this machine to use one; --deployment also installs
+    /// the service.
     #[arg(long, value_enum)]
     pub role: Option<SetupRoleArg>,
 
-    /// Connect ChatGPT to local Microsandbox sandboxes through Google OAuth and Tailscale Funnel.
+    /// Let ChatGPT use sandboxes on this machine, with Google sign-in and Tailscale Funnel.
     #[arg(long, conflicts_with_all = ["role", "deployment", "provision", "config_only", "clients", "apply_plan", "bootstrap_static_owner"])]
     pub chatgpt: bool,
 
-    /// Ask about deployment, listen address, port, and authentication instead of using local defaults.
+    /// Ask about everything instead of using the usual choices.
     #[arg(long)]
     pub advanced: bool,
 
-    /// Prepare server authentication, and a token-only server's owner, in LABBY_HOME without installing or starting a service.
+    /// Set up sign-in in LABBY_HOME, and the owner of a server with only a token, without starting
+    /// a service.
     #[arg(long, requires = "role", conflicts_with_all = ["provision", "deployment", "apply_plan", "bootstrap_static_owner"])]
     pub config_only: bool,
 
-    /// Install a managed server explicitly as a native service.
+    /// Install the server as a service of this machine.
     #[arg(long, value_enum, requires = "role")]
     pub deployment: Option<SetupDeploymentArg>,
 
-    /// Server listen address. Defaults to 127.0.0.1.
+    /// Address the server listens on. 127.0.0.1 unless you change it.
     #[arg(long)]
     pub host: Option<String>,
 
-    /// Server listen or published port. Fresh local setup uses 8765 when available, otherwise an available port.
+    /// Port of the server. A new setup uses 8765 when it is free, or else another free one.
     #[arg(long)]
     pub port: Option<u16>,
 
-    /// Explicit Labby server URL for client mode.
+    /// Address of the Labby this machine will use.
     #[arg(long)]
     pub server_url: Option<String>,
 
-    /// Public browser/OAuth URL for the server.
+    /// Labby's public address, for browsers and sign-in.
     #[arg(long)]
     pub public_url: Option<String>,
 
-    /// Server authentication topology. Existing server invocations that pass --oauth google|authelia without --auth keep their historical OAuth + bearer break-glass behavior.
+    /// How people sign in to the server. With --oauth google|authelia and without --auth, both a
+    /// login and an access token work, as before.
     #[arg(long, value_enum)]
     pub auth: Option<SetupAuthArg>,
 
-    /// OAuth identity provider to configure during setup. Selects exactly one inbound provider.
+    /// Where people sign in. Choose one.
     #[arg(long, value_enum)]
     pub oauth: Option<SetupOauthArg>,
 
-    /// Register selected installed MCP clients through Labby's protected local bridge.
+    /// Connect the apps you choose to Labby, through a safe link on this machine.
     #[arg(long, value_enum, value_delimiter = ',')]
     pub clients: Vec<client_registration::ClientArg>,
 
@@ -153,11 +156,11 @@ pub enum SetupOauthArg {
 
 #[derive(Debug, Subcommand)]
 pub enum SetupCommand {
-    /// Detect or safely register selected external MCP clients on this computer.
+    /// Find apps on this computer, and connect them to Labby safely.
     Clients(client_registration::ClientsArgs),
-    /// Show the redacted setup and draft snapshot without changing configuration.
+    /// Show the setup so far, with secrets hidden. Nothing changes.
     State,
-    /// Manage the local setup draft.
+    /// Manage the draft of the setup.
     #[command(skip)]
     Draft(DraftArgs),
     /// Prepare and operate the local project-credential bootstrap flow.
@@ -172,9 +175,9 @@ pub enum SetupCommand {
     /// Manage the systemd Labby gateway service.
     #[command(skip)]
     HostService(HostServiceArgs),
-    /// Check local setup prerequisites without mutating the filesystem.
+    /// Check what the setup needs without changing files.
     Check,
-    /// Repair missing local setup prerequisites without contacting external services.
+    /// Add what is missing on this machine, without going online.
     Repair,
     /// Configure defaults for the ephemeral stdio MCP proxy.
     #[command(skip)]
@@ -195,7 +198,7 @@ pub struct IdentityMoveArgs {
     /// differs. Repeat for each person.
     #[arg(long = "person", value_name = "PRINCIPAL=EMAIL", value_parser = parse_person)]
     pub people: Vec<(String, String)>,
-    /// Leave this principal behind; the person starts with a new account.
+    /// Leave this account behind. The person starts with a new one.
     #[arg(long = "skip", value_name = "PRINCIPAL")]
     pub skipped: Vec<String>,
 }
@@ -213,7 +216,7 @@ fn parse_person(value: &str) -> Result<(String, String), String> {
 
 #[derive(Debug, Args)]
 pub struct OwnerLinkPrepareArgs {
-    /// Protected JSON approval manifest binding the verified identity and existing project.
+    /// The protected JSON file that says which login belongs to which project.
     #[arg(long)]
     pub approval_file: PathBuf,
 }
@@ -226,7 +229,7 @@ pub struct AccessBootstrapArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum AccessBootstrapCommand {
-    /// Securely create a one-time proof bundle and client credential.
+    /// Make a one-time proof and a key, stored safely.
     Prepare {
         #[arg(long)]
         proof_file: PathBuf,
@@ -249,17 +252,17 @@ pub enum AccessBootstrapCommand {
         #[arg(long, default_value_t = 600)]
         ttl: u64,
     },
-    /// Submit the prepared request to the running daemon without local mutation.
+    /// Send the prepared request to the running Labby. Nothing changes on this machine.
     Consume {
         #[arg(long)]
         prepare_id: String,
     },
-    /// Ask the running daemon for authoritative prepare status.
+    /// Ask the running Labby how the request stands.
     Status {
         #[arg(long)]
         prepare_id: String,
     },
-    /// Verify a prepare and report its current recovery state.
+    /// Check a prepared request and say what to do next.
     Recover {
         #[arg(long)]
         prepare_id: String,
@@ -268,7 +271,7 @@ pub enum AccessBootstrapCommand {
         #[arg(long, conflicts_with = "complete")]
         revoke: bool,
     },
-    /// Offline cleanup; requires the daemon to be stopped and durable tombstones.
+    /// Clean up while Labby is stopped. Only for requests that are marked as finished.
     Cleanup {
         #[arg(long)]
         prepare_id: String,
@@ -311,41 +314,41 @@ impl WaitArgs {
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
 pub enum HostServiceCommand {
-    /// Print the system unit that Labby would install.
+    /// Print the service file that Labby would install.
     Unit,
-    /// Install and start labby.service as a system unit.
+    /// Install labby.service and start it.
     Install {
-        /// Copy this labby binary into /usr/local/bin/labby before installing the service.
+        /// Copy this program to /usr/local/bin/labby before installing the service.
         #[arg(long)]
         install_self: bool,
-        /// Confirm installation and service start.
+        /// Confirm that you want to install and start it.
         #[arg(short = 'y', long, alias = "no-confirm")]
         yes: bool,
         #[command(flatten)]
         wait: WaitArgs,
     },
-    /// Read labby.service status.
+    /// Show how labby.service is doing.
     Status,
     /// Restart labby.service.
     Restart {
-        /// Copy this labby binary into /usr/local/bin/labby before restarting the service.
+        /// Copy this program to /usr/local/bin/labby before restarting the service.
         #[arg(long)]
         install_self: bool,
-        /// Confirm service restart.
+        /// Confirm that you want to restart it.
         #[arg(short = 'y', long, alias = "no-confirm")]
         yes: bool,
         #[command(flatten)]
         wait: WaitArgs,
     },
-    /// Restore the verified release retained by the last --install-self upgrade.
+    /// Go back to the version before the last --install-self.
     Rollback {
-        /// Confirm release rollback.
+        /// Confirm that you want to go back.
         #[arg(short = 'y', long, alias = "no-confirm")]
         yes: bool,
     },
-    /// Stop, disable, and remove labby.service and its optional watchdog units.
+    /// Stop labby.service and remove it, with the units that watch it.
     Uninstall {
-        /// Confirm service removal.
+        /// Confirm that you want to remove it.
         #[arg(short = 'y', long, alias = "no-confirm")]
         yes: bool,
     },
@@ -353,59 +356,59 @@ pub enum HostServiceCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum DraftCommand {
-    /// Delete ~/.labby/.env.draft without modifying ~/.labby/.env.
+    /// Delete ~/.labby/.env.draft and keep ~/.labby/.env.
     Discard(DraftDiscardArgs),
 }
 
 #[derive(Debug, Args)]
 pub struct DraftDiscardArgs {
-    /// Confirm discard without prompting.
+    /// Delete it without asking.
     #[arg(short = 'y', long, alias = "no-confirm")]
     pub yes: bool,
-    /// Print what would be dispatched without executing.
+    /// Show what would be done without doing it.
     #[arg(long)]
     pub dry_run: bool,
 }
 
 #[derive(Debug, Args)]
 pub struct SetupProxyArgs {
-    /// Exposure mode to persist.
+    /// Who can reach it.
     #[arg(long, value_enum)]
     pub exposure: Option<crate::proxy::config::ProxyExposure>,
-    /// Authentication mode to persist.
+    /// How people sign in.
     #[arg(long, value_enum)]
     pub auth: Option<crate::proxy::config::ProxyAuthMode>,
-    /// MCP HTTP path to persist.
+    /// Path of the MCP address.
     #[arg(long)]
     pub path: Option<String>,
     /// External Tailscale port, or `random`.
     #[arg(long)]
     pub port: Option<String>,
-    /// First candidate in the random external-port range.
+    /// First port to choose from, for `random`.
     #[arg(long)]
     pub port_range_start: Option<u16>,
-    /// Last candidate in the random external-port range.
+    /// Last port to choose from, for `random`.
     #[arg(long)]
     pub port_range_end: Option<u16>,
-    /// Environment key used for the proxy bearer secret.
+    /// Name of the variable that holds the access token.
     #[arg(long)]
     pub bearer_token_env: Option<String>,
-    /// OAuth scope to require; repeatable and replaces the configured list.
+    /// Permission (OAuth scope) a person needs; repeat for more. Replaces the saved list.
     #[arg(long = "oauth-scope")]
     pub oauth_scopes: Vec<String>,
-    /// Ambient environment variable inherited by child servers; repeatable.
+    /// Environment variable to pass on to the server; repeat for more.
     #[arg(long = "inherit-env")]
     pub inherit_env: Vec<String>,
-    /// Grace period before forced child shutdown, such as 500ms or 5s.
+    /// How long a server gets to stop by itself, such as 500ms or 5s.
     #[arg(long = "shutdown-grace", value_parser = crate::cli::duration::milliseconds)]
     pub shutdown_grace_ms: Option<u64>,
-    /// Read a bearer secret from stdin without echoing or persisting it in TOML.
+    /// Read the access token from standard input. It is not shown or stored in the settings file.
     #[arg(long)]
     pub bearer_token_stdin: bool,
-    /// Accept existing values and built-in defaults without prompting.
+    /// Use what is saved and the usual choices, without asking.
     #[arg(short = 'y', long, alias = "no-confirm")]
     pub yes: bool,
-    /// Preview exact file changes without mutating config or secret files.
+    /// Show the exact changes without changing any file.
     #[arg(long)]
     pub dry_run: bool,
 }
@@ -511,7 +514,7 @@ async fn run_provision(args: SetupArgs, format: OutputFormat) -> Result<ExitCode
         if !crate::cli::helpers::interactive_allowed() {
             return Err(crate::dispatch::error::ToolError::Sdk {
                 sdk_kind: "confirmation_required".into(),
-                message: "setup --provision requires --yes when interactive confirmation is disabled. Review the operation before confirming; no operation was executed.".into(),
+                message: "setup --provision needs --yes, because there is no terminal to ask you in. Check what it does first. Nothing was done.".into(),
             }.into());
         }
         eprint!("Proceed? [y/N] ");
@@ -535,7 +538,7 @@ async fn run_provision(args: SetupArgs, format: OutputFormat) -> Result<ExitCode
         print(&serde_json::to_value(outcome)?, format)?;
     } else if outcome.dry_run {
         for problem in &outcome.problems {
-            write_line(format_args!("cannot provision this machine: {problem}"))?;
+            write_line(format_args!("this machine can not be prepared: {problem}"))?;
         }
         write_line("dry-run complete; no changes made")?;
     } else {
@@ -666,7 +669,7 @@ async fn run_setup_proxy(args: SetupProxyArgs, format: OutputFormat) -> Result<(
     if !args.yes && !args.dry_run && !crate::cli::helpers::interactive_allowed() {
         return Err(crate::dispatch::error::ToolError::Sdk {
                 sdk_kind: "confirmation_required".into(),
-                message: "config proxy set requires --yes when interactive confirmation is disabled. Review the operation before confirming; no operation was executed.".into(),
+                message: "config proxy set needs --yes, because there is no terminal to ask you in. Check what it does first. Nothing was done.".into(),
             }.into());
     }
 
@@ -785,7 +788,7 @@ fn prompt_proxy_preferences(
     let exposure = prompt_value(
         input,
         output,
-        "Exposure (tailscale/funnel/local)",
+        "Who can reach it (tailscale/funnel/local)",
         match preferences.exposure {
             ProxyExposure::Tailscale => "tailscale",
             ProxyExposure::Funnel => "funnel",

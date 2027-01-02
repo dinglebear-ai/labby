@@ -118,7 +118,7 @@ test('AllowedUsersPanel asks for confirmation before removing a user', async () 
     // granted at first sign-in, not only the ability to sign in.
     assert.match(
       dialog.textContent ?? '',
-      /operator@example\.com will be signed out, can no longer sign in, and loses the Team, Project, and administrator access this entry granted\./,
+      /operator@example\.com will be signed out, can no longer sign in, and loses the teams, projects and admin rights they had through this list\./,
     )
     const confirmButton = [...dialog.querySelectorAll('button')]
       .find((button) => button.textContent?.trim() === 'Remove user')

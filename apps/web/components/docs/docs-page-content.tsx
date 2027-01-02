@@ -160,14 +160,14 @@ export function DocsPageContent() {
 
     fetch('/_docs/manifest.json', { signal: controller.signal })
       .then(async (response) => {
-        if (!response.ok) throw new Error('Documentation manifest returned ' + response.status)
+        if (!response.ok) throw new Error('The list of documents answered ' + response.status)
         const parsed = parseDocsManifest(await response.json())
-        if (!parsed) throw new Error('Documentation manifest has an unsupported format')
+        if (!parsed) throw new Error("The list of documents is in a form Labby can't read")
         setManifest(parsed)
       })
       .catch((error: unknown) => {
         if (error instanceof DOMException && error.name === 'AbortError') return
-        setManifestError(error instanceof Error ? error.message : 'Unable to load documentation manifest')
+        setManifestError(error instanceof Error ? error.message : 'The list of documents could not be loaded')
       })
 
     return () => controller.abort()
@@ -231,7 +231,7 @@ export function DocsPageContent() {
       />
       {manifestError ? (
         <Alert variant="error">
-          <AlertTitle>Documentation unavailable</AlertTitle>
+          <AlertTitle>The guide can’t be shown right now</AlertTitle>
           <AlertDescription>{manifestError}</AlertDescription>
         </Alert>
       ) : !manifest ? (
@@ -270,8 +270,7 @@ export function DocsPageContent() {
                     <Alert className="mb-5">
                       <AlertTitle>Historical implementation record</AlertTitle>
                       <AlertDescription>
-                        This document is labeled <code>{selectedDoc.status}</code>. Use the linked canonical
-                        service, runtime, or generated documentation for current product behavior.
+                        This document is labeled <code>{selectedDoc.status}</code>. For how Labby works today, use the linked pages.
                       </AlertDescription>
                     </Alert>
                   ) : null}

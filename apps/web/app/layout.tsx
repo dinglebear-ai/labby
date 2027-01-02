@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from 'next'
-import { Inter, Manrope } from 'next/font/google'
+import { Geist_Mono, IBM_Plex_Sans, Manrope } from 'next/font/google'
 import { ThemeProvider } from '@/components/theme-provider'
 import './globals.css'
 import './orbit/gateway.css'
@@ -11,10 +11,19 @@ import './orbit/logs-drawer.css'
 import './orbit/phoenix.css'
 import './orbit/palette.css'
 
-const inter = Inter({
+// No weight above 600: a heading asks for more in places, and gets the 600 one.
+const plex = IBM_Plex_Sans({
   subsets: ['latin'],
-  variable: '--font-inter',
+  weight: ['400', '500', '600'],
+  variable: '--font-plex',
 })
+
+const geistMono = Geist_Mono({
+  subsets: ['latin'],
+  variable: '--font-geist-mono',
+})
+
+// The wordmark only.
 
 const manrope = Manrope({
   subsets: ['latin'],
@@ -27,12 +36,9 @@ export const metadata: Metadata = {
   icons: {
     icon: [
       {
-        url: '/icon-light-32x32.png',
-        media: '(prefers-color-scheme: light)',
-      },
-      {
-        url: '/icon-dark-32x32.png',
-        media: '(prefers-color-scheme: dark)',
+        url: '/icon-32x32.png',
+        sizes: '32x32',
+        type: 'image/png',
       },
       {
         url: '/icon.svg',
@@ -65,7 +71,7 @@ export default function RootLayout({
     <html
       lang="en"
       suppressHydrationWarning
-      className={`${inter.variable} ${manrope.variable}`}
+      className={`${plex.variable} ${geistMono.variable} ${manrope.variable}`}
     >
       <body className="font-sans antialiased overflow-x-clip">
         <ThemeProvider

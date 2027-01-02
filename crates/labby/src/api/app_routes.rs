@@ -30,11 +30,15 @@ pub(super) async fn apps_manifest(
 }
 
 pub(super) async fn apps_launcher_page() -> Response {
-    no_store_html(crate::app_assets::APPS_LAUNCHER_HTML)
+    no_store_html(crate::app_assets::with_fonts(
+        crate::app_assets::APPS_LAUNCHER_HTML,
+    ))
 }
 
 pub(super) async fn server_logs_app_page() -> Response {
-    no_store_html(crate::app_assets::SERVER_LOGS_APP_HTML)
+    no_store_html(crate::app_assets::with_fonts(
+        crate::app_assets::SERVER_LOGS_APP_HTML,
+    ))
 }
 
 pub(super) fn no_store_html(body: impl IntoResponse) -> Response {

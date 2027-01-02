@@ -23,7 +23,7 @@ test('clicking a call card selects it, but its trace link keeps navigating inste
   try {
     const card = view.container.querySelector<HTMLElement>('[role="button"]')
     assert.ok(card, 'a selectable card is exposed as a button')
-    assert.equal(card.getAttribute('aria-label'), 'Inspect call github::search.search_issues')
+    assert.equal(card.getAttribute('aria-label'), 'Details of call github::search.search_issues')
     assert.equal(card.getAttribute('tabindex'), '0')
     const link = card.querySelector('a')
     assert.ok(link)
@@ -65,7 +65,7 @@ test('call cards present reliable connection scope instead of inferred agent ide
     <UsageCallCards calls={[{ ...call, agent_label: 'rmcp', agent_kind: 'client', subject_scoped: true }]} isLoading={false} error={undefined} onRetry={() => {}} />
   </AppRouterContext.Provider>)
   try {
-    assert.match(view.container.textContent ?? '', /ScopeOAuth subject/)
+    assert.match(view.container.textContent ?? '', /PermissionSigned-in account/)
     assert.doesNotMatch(view.container.textContent ?? '', /rmcp|Agent/)
   } finally {
     await view.unmount()

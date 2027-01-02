@@ -15,7 +15,7 @@ export function DesignSystemSettingsPage(): React.ReactElement {
       <SettingsPageHead />
       <SettingsCard title="Design system">
         <SettingsRow label="Design system" description="Labby Aurora: tokens, shell and components." control={<Link href="/design-system" className="orbit-btn orbit-btn-outline">Open</Link>} />
-        <SettingsRow label="Theme" description="Dark is canonical; light is a remap. System follows the OS preference." control={<ConsoleThemeControl theme={isConsoleTheme(theme) ? theme : undefined} onTheme={setTheme} />} />
+        <SettingsRow label="Theme" description="Dark or light. System follows your computer." control={<ConsoleThemeControl theme={isConsoleTheme(theme) ? theme : undefined} onTheme={setTheme} />} />
       </SettingsCard>
     </>
   )

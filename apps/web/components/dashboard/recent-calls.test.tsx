@@ -9,6 +9,6 @@ test('SurfaceTag labels core_runtime and unknown backend surfaces', () => {
   const core = renderToStaticMarkup(<SurfaceTag surface="core_runtime" />)
   const future = renderToStaticMarkup(<SurfaceTag surface="future_surface" />)
 
-  assert.match(core, /Core runtime/)
+  assert.match(core, /Labby itself/)
   assert.match(future, /future surface/)
 })

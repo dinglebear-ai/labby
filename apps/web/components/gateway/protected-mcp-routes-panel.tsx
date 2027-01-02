@@ -157,21 +157,21 @@ function protectedRouteDraftHints(
   const backendUrl = draft.backend_url.trim()
 
   if (name && routes.some((route) => route.name === name && route.name !== editingName)) {
-    hints.push(`A protected route named ${name} already exists.`)
+    hints.push(`A protected address named ${name} already exists.`)
   }
 
   if (publicHost && !isHostWithOptionalPort(publicHost)) {
-    hints.push('Public host should be a host with an optional port, without scheme, path, or user info.')
+    hints.push('Enter only the name, such as labby.example.com, without https:// or a path.')
   }
 
   if (publicPath && !publicPath.startsWith('/')) {
-    hints.push('Public path must start with /.')
+    hints.push('The path has to start with /.')
   } else if (publicPath === '/') {
-    hints.push('Public path needs a service segment, for example /tools.')
+    hints.push('The path needs a name, for example /tools.')
   } else if (publicPath.includes('?') || publicPath.includes('#')) {
-    hints.push('Public path should not include query strings or fragments.')
+    hints.push("The path can't have a ? or a # in it.")
   } else if (publicPath.includes('//') || /(^|\/)\.{1,2}(\/|$)/.test(publicPath) || /%2f|%5c|%2e/i.test(publicPath)) {
-    hints.push('Public path contains ambiguous or unsafe path segments.')
+    hints.push('The path has parts in it that are not safe.')
   }
 
   if (publicHost && publicPath && draft.enabled) {
@@ -183,7 +183,7 @@ function protectedRouteDraftHints(
         normalizedPath(route.public_path) === publicPath,
     )
     if (duplicate) {
-      hints.push(`Public route ${publicHost}${publicPath} is already used by ${duplicate.name}.`)
+      hints.push(`The public address ${publicHost}${publicPath} is already used by ${duplicate.name}.`)
     }
   }
 
@@ -192,7 +192,7 @@ function protectedRouteDraftHints(
       (prefix) => publicPath === prefix || publicPath.startsWith(`${prefix}/`),
     )
     if (reserved) {
-      hints.push(`Public path ${publicPath} conflicts with Lab's ${reserved} routes on this host.`)
+      hints.push(`Labby itself uses ${publicPath} (${reserved}). Choose another path.`)
     }
   }
 
@@ -200,13 +200,13 @@ function protectedRouteDraftHints(
     try {
       const parsed = new URL(backendUrl)
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        hints.push('Backend URL must use http:// or https://.')
+        hints.push('The address has to start with http:// or https://.')
       }
       if (parsed.pathname !== '/' || parsed.search || parsed.hash) {
-        hints.push('Backend URL should be only an origin; remove any path, query, or fragment.')
+        hints.push('Enter only the start of the address, such as https://example.com, with nothing after it.')
       }
     } catch {
-      hints.push('Backend URL must be a valid URL.')
+      hints.push('This is not a web address.')
     }
   }
 
@@ -314,7 +314,7 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
 
   const handleTest = async () => {
     if (!isRouteComplete(draft)) {
-      setFormError('Name, public host, public path, and a Loadout, server upstream, or backend URL are required before testing.')
+      setFormError('Before you test, fill in a name, a public address, a path, and what it leads to: a Loadout, a server or an address.')
       return
     }
 
@@ -324,9 +324,9 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
     try {
       const result = await testProtectedRoute(routeFromDraft(draft), controller.signal)
       setTestResult(result)
-      toast.success('Protected route validated')
+      toast.success('The address works')
     } catch (error) {
-      const message = getErrorMessage(error, 'Failed to validate protected route')
+      const message = getErrorMessage(error, 'The address could not be checked')
       setFormError(message)
       toast.error(message)
     } finally {
@@ -336,7 +336,7 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
 
   const handleSave = async () => {
     if (!isRouteComplete(draft)) {
-      setFormError('Name, public host, public path, and a Loadout, server upstream, or backend URL are required.')
+      setFormError('Fill in a name, a public address, a path, and what it leads to: a Loadout, a server or an address.')
       return
     }
 
@@ -361,9 +361,9 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
         toast.success(
           staged.restart_required
             ? isEditing
-              ? 'Protected route update saved. Restart Labby to apply it.'
-              : 'Protected route saved. Restart Labby to mount it.'
-            : 'Protected route desired state now matches the running route set.',
+              ? 'Protected address update saved. Restart Labby to apply it.'
+              : 'Protected address saved. Restart Labby to use it.'
+            : 'The address is already in use as saved.',
         )
       } else {
         const saved = isEditing && editingName
@@ -371,10 +371,10 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
           : await addProtectedRoute(route, controller.signal)
         setEditingName(saved.name)
         setDraft(draftFromRoute(saved))
-        toast.success(isEditing ? 'Protected route updated' : 'Protected route added')
+        toast.success(isEditing ? 'Protected address updated' : 'Protected address added')
       }
     } catch (error) {
-      const message = getErrorMessage(error, 'Failed to save protected route')
+      const message = getErrorMessage(error, 'The protected address could not be saved')
       setFormError(message)
       toast.error(message)
       refreshAfterRefusal()
@@ -385,7 +385,7 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
 
   const handleSmoke = async () => {
     if (!isSmokeRouteComplete(draft)) {
-      setFormError('Public host and public path are required before running the proxy smoke check.')
+      setFormError('Fill in the public name and path before you test.')
       return
     }
 
@@ -405,12 +405,12 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
       setSmokeResult(report)
       const blocked = report.findings.some((finding) => isBlockingDoctorSeverity(finding.severity))
       if (blocked) {
-        toast.error('Protected route proxy smoke failed')
+        toast.error('The live test failed')
       } else {
-        toast.success('Protected route proxy smoke passed')
+        toast.success('The live test passed')
       }
     } catch (error) {
-      const message = getErrorMessage(error, 'Failed to run protected route proxy smoke')
+      const message = getErrorMessage(error, 'The live test could not run')
       setFormError(message)
       toast.error(message)
     } finally {
@@ -446,22 +446,22 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
         toast.success(
           route.pending_operation === 'add'
             ? staged.restart_required
-              ? 'Staged protected route change cancelled. Other route changes still wait for a restart.'
-              : 'Staged protected route change cancelled; no restart is required.'
+              ? 'The saved change was taken back. Other address changes still wait for a restart.'
+              : 'The saved change was taken back; no restart is needed.'
             : staged.restart_required
-              ? 'Protected route removal saved. Restart Labby to apply it.'
-              : 'Protected route removed; no restart is required.',
+              ? 'Protected address removal saved. Restart Labby to apply it.'
+              : 'Protected address removed; no restart is needed.',
         )
       } else {
         await removeProtectedRoute(route.name, controller.signal)
-        toast.success('Protected route removed')
+        toast.success('Protected address removed')
       }
       if (editingName === route.name) {
         resetEditor()
       }
       setRemoveTarget(null)
     } catch (error) {
-      setRemoveError(getErrorMessage(error, 'Failed to remove protected route'))
+      setRemoveError(getErrorMessage(error, 'The protected address could not be removed'))
       refreshAfterRefusal()
     } finally {
       releaseAction(action)
@@ -473,16 +473,16 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
           <div className="flex items-center justify-between gap-3">
             <div>
               <h4 className="text-sm font-semibold text-aurora-text-primary">
-                {isEditing ? `Edit ${editingName}` : 'Add protected route'}
+                {isEditing ? `Edit ${editingName}` : 'Add protected address'}
               </h4>
               <p className="mt-1 text-xs text-aurora-text-muted">
-                Paths should be public prefixes such as /tools. Target a reusable Loadout, one server upstream, or a backend MCP URL.
+                A path is the end of the public address, such as /tools. It can lead to a Loadout, to one server, or to the address of another MCP server.
               </p>
             </div>
             <Switch
               checked={draft.enabled}
               onCheckedChange={(enabled) => updateDraft('enabled', enabled)}
-              aria-label="Protected route enabled"
+              aria-label="Protected address is on"
             />
           </div>
 
@@ -497,7 +497,7 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
               />
             </div>
             <div className="grid gap-1.5">
-              <Label htmlFor="protected-route-public-host">Public host</Label>
+              <Label htmlFor="protected-route-public-host">Public name</Label>
               <Input
                 id="protected-route-public-host"
                 value={draft.public_host}
@@ -531,7 +531,7 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
                   <SelectValue placeholder="Direct target" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="__direct">Direct upstream / backend</SelectItem>
+                  <SelectItem value="__direct">One server or address</SelectItem>
                   {loadouts.map((loadout) => (
                     <SelectItem key={loadout.name} value={loadout.name}>
                       {loadout.name}
@@ -540,11 +540,11 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
                 </SelectContent>
               </Select>
               <p className="text-xs text-aurora-text-muted">
-                A Loadout applies reusable upstream/service selections and capability gates, including Agent Skills.
+                A Loadout is a saved choice of servers, tools and skills.
               </p>
             </div>
             <div className="grid gap-1.5">
-              <Label htmlFor="protected-route-upstream">Server upstream</Label>
+              <Label htmlFor="protected-route-upstream">Server</Label>
               <Input
                 id="protected-route-upstream"
                 value={draft.upstream}
@@ -554,7 +554,7 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
               />
             </div>
             <div className="grid gap-1.5">
-              <Label htmlFor="protected-route-backend-url">Backend URL</Label>
+              <Label htmlFor="protected-route-backend-url">Private address</Label>
               <Input
                 id="protected-route-backend-url"
                 value={draft.backend_url}
@@ -565,7 +565,7 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="grid gap-1.5">
-                <Label htmlFor="protected-route-scopes">Scopes</Label>
+                <Label htmlFor="protected-route-scopes">Permissions</Label>
                 <Input
                   id="protected-route-scopes"
                   value={draft.scopes}
@@ -605,7 +605,7 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
             <div className="mt-3 rounded-lg border border-aurora-success/30 bg-aurora-success/10 px-3 py-2 text-sm">
               <div className="flex items-center gap-2 text-aurora-text-primary">
                 <CheckCircle2 className="size-4 text-aurora-success" />
-                <span className="font-medium">Route validated</span>
+                <span className="font-medium">The address works</span>
               </div>
               <p className="mt-1 break-all font-mono text-xs text-aurora-text-muted">{testResult.resource}</p>
               <p className="mt-1 break-all font-mono text-xs text-aurora-text-muted">{testResult.metadata_url}</p>
@@ -616,7 +616,7 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
             <div className="mt-3 rounded-lg border bg-aurora-page-bg px-3 py-2 text-sm">
               <div className="flex items-center gap-2 text-aurora-text-primary">
                 <Radar className="size-4 text-aurora-text-muted" />
-                <span className="font-medium">Proxy smoke results</span>
+                <span className="font-medium">Results of the live test</span>
               </div>
               <div className="mt-2 space-y-1">
                 {smokeResult.findings.map((finding) => (
@@ -656,7 +656,7 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
               ) : (
                 <Radar className="mr-2 size-4" />
               )}
-              Smoke
+              Live test
             </Button>
             <Button type="button" size="sm" onClick={handleSave} disabled={pendingAction !== null}>
               {pendingAction === 'save' ? (
@@ -664,13 +664,13 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
               ) : (
                 <Save className="mr-2 size-4" />
               )}
-              {isEditing ? 'Save route' : 'Add route'}
+              {isEditing ? 'Save address' : 'Add address'}
             </Button>
           </div>
         </div>
   )
 
-  const editorDialog = <Dialog open={editorOpen} onOpenChange={setEditorOpen}><DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>{isEditing ? 'Edit route' : 'Add route'}</DialogTitle><DialogDescription>{upstreamNames ? 'Configure a protected MCP route for this server.' : 'Configure a protected MCP route.'}</DialogDescription></DialogHeader>{routeEditor}</DialogContent></Dialog>
+  const editorDialog = <Dialog open={editorOpen} onOpenChange={setEditorOpen}><DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl"><DialogHeader><DialogTitle>{isEditing ? 'Edit address' : 'Add address'}</DialogTitle><DialogDescription>{upstreamNames ? 'Give this server a public address that asks people to sign in.' : 'Make a public address that asks people to sign in.'}</DialogDescription></DialogHeader>{routeEditor}</DialogContent></Dialog>
   const removing = removeTarget !== null && pendingAction === `remove:${removeTarget.name}`
   const removeRow = removing ? removeTarget : routes.find((route) => route.name === removeTarget?.name) ?? removeTarget
   const removeDialog = removeRow ? (
@@ -680,7 +680,7 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
       description={removeProtectedRouteDescription(removeRow.name, routeResource(removeRow), removalEffect(removeRow))}
       confirmLabel={REMOVE_PROTECTED_ROUTE_CONFIRM_LABEL}
       busy={removing}
-      error={removeError ? { title: 'The route was not removed.', detail: removeError } : undefined}
+      error={removeError ? { title: 'The address was not removed.', detail: removeError } : undefined}
       onOpenChange={(open) => { if (!open) setRemoveTarget(null) }}
       onConfirm={() => void handleRemove(removeRow)}
     />
@@ -699,43 +699,42 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <ShieldCheck className="size-4 text-aurora-text-muted" />
-            <h3 className="text-sm font-semibold text-aurora-text-primary">Protected MCP routes</h3>
+            <h3 className="text-sm font-semibold text-aurora-text-primary">Protected addresses</h3>
           </div>
           <p className="mt-1 text-sm text-aurora-text-muted">
-            Publish public MCP route prefixes through Lab OAuth, targeting a private backend, one upstream, or a reusable Gateway Loadout.
+            Give people a public address that asks them to sign in and leads to a Loadout, one server or a private address.
           </p>
         </div>
         <Button data-visible-label type="button" variant="outline" size="sm" onClick={startCreate}>
           <Plus className="mr-2 size-4" />
-          Add route
+          Add address
         </Button>
       </div>
 
       {pendingRestartCount > 0 ? (
         <div className="mt-4 rounded-lg border border-aurora-warn/35 bg-aurora-warn/10 px-3 py-2 text-sm text-aurora-text-primary">
-          {pendingRestartCount} protected route change{pendingRestartCount === 1 ? ' is' : 's are'} saved for restart.
-          The running process is still serving its startup-mounted gateway-subset routes.
+          {pendingRestartCount} protected address change{pendingRestartCount === 1 ? ' is' : 's are'} saved and waiting for a restart. Until then Labby uses the routes it started with.
         </div>
       ) : null}
 
       {error ? (
         <div className="mt-4 rounded-lg border border-aurora-error/30 bg-aurora-error/10 px-3 py-2 text-sm text-aurora-error">
-          {getErrorMessage(error, 'Failed to load protected routes')}
+          {getErrorMessage(error, 'The protected addresses could not be loaded')}
         </div>
       ) : null}
 
       <div className={upstreamNames ? "mt-3" : "mt-4 grid gap-4 xl:grid-cols-[minmax(22rem,0.7fr)_minmax(0,1fr)]"}>
         {upstreamNames ? <div className="space-y-3">
-          {isLoading ? <p className="p-4 text-xs text-aurora-text-muted">Loading protected routes…</p> : error ? null : sortedRoutes.length ? sortedRoutes.map((route) => <article key={route.name} className="overflow-hidden rounded-xl border border-aurora-border-default" style={{ background: 'var(--gw1-0_62)' }}>
-            <div className="flex items-center justify-between gap-3 border-b border-aurora-border-subtle px-4 py-3"><div className="flex items-center gap-2"><ShieldCheck size={14} className="text-aurora-accent-strong"/><strong className="text-[13px]">{route.name}</strong><span className="text-[10px] text-aurora-text-muted">{route.enabled ? 'Enabled' : 'Disabled'}{route.restart_required ? ' · restart required' : ''}</span></div><div className="flex gap-3 text-[11px]"><button type="button" disabled={route.pending_operation === 'remove'} aria-label={`Edit protected route ${route.name}`} onClick={() => startEdit(route)} className="disabled:opacity-50">Edit</button><button type="button" disabled={pendingAction !== null || route.pending_operation === 'remove'} aria-label={`Remove protected route ${route.name}`} onClick={() => requestRemove(route)} className="text-aurora-error disabled:opacity-50">Remove</button></div></div>
-            <dl className="grid grid-cols-2 gap-4 px-4 py-3 lg:grid-cols-4">{[['Public endpoint', routeResource(route)], ['Upstream', route.upstream ?? route.backend_url ?? '—'], ['Scopes', route.scopes.join(', ') || 'None'], ['Health path', route.health_path ?? 'Not configured']].map(([label, value]) => <div key={label}><dt className="mb-1 text-[9.5px] font-bold uppercase tracking-wider text-aurora-text-muted">{label}</dt><dd className="break-all font-mono text-[11px]">{value}</dd></div>)}</dl>
-          </article>) : <p className="rounded-xl border border-aurora-border-default p-8 text-center text-xs text-aurora-text-muted">No protected routes target this server.</p>}
+          {isLoading ? <p className="p-4 text-xs text-aurora-text-muted">Loading protected addresses…</p> : error ? null : sortedRoutes.length ? sortedRoutes.map((route) => <article key={route.name} className="overflow-hidden rounded-xl border border-aurora-border-default" style={{ background: 'var(--gw1-0_62)' }}>
+            <div className="flex items-center justify-between gap-3 border-b border-aurora-border-subtle px-4 py-3"><div className="flex items-center gap-2"><ShieldCheck size={14} className="text-aurora-accent-strong"/><strong className="text-[13px]">{route.name}</strong><span className="text-[10px] text-aurora-text-muted">{route.enabled ? 'On' : 'Off'}{route.restart_required ? ' · restart required' : ''}</span></div><div className="flex gap-3 text-[11px]"><button type="button" disabled={route.pending_operation === 'remove'} aria-label={`Edit protected address ${route.name}`} onClick={() => startEdit(route)} className="disabled:opacity-50">Edit</button><button type="button" disabled={pendingAction !== null || route.pending_operation === 'remove'} aria-label={`Remove protected address ${route.name}`} onClick={() => requestRemove(route)} className="text-aurora-error disabled:opacity-50">Remove</button></div></div>
+            <dl className="grid grid-cols-2 gap-4 px-4 py-3 lg:grid-cols-4">{[['Public address', routeResource(route)], ['Server', route.upstream ?? route.backend_url ?? '—'], ['Permissions', route.scopes.join(', ') || 'None'], ['Health path', route.health_path ?? 'Not set up']].map(([label, value]) => <div key={label}><dt className="mb-1 text-[9.5px] font-bold uppercase tracking-wider text-aurora-text-muted">{label}</dt><dd className="break-all font-mono text-[11px]">{value}</dd></div>)}</dl>
+          </article>) : <p className="rounded-xl border border-aurora-border-default p-8 text-center text-xs text-aurora-text-muted">No protected address leads to this server.</p>}
         </div> : (        <div className="order-2 overflow-hidden rounded-lg border xl:order-2">
           <Table>
             <TableHeader>
               <TableRow>
                 <TableHead>Route</TableHead>
-                <TableHead>Backend</TableHead>
+                <TableHead>Private address</TableHead>
                 <TableHead className="w-[8rem] text-right">State</TableHead>
               </TableRow>
             </TableHeader>
@@ -743,13 +742,13 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
               {isLoading ? (
                 <TableRow>
                   <TableCell colSpan={3} className="py-8 text-center text-aurora-text-muted">
-                    Loading protected routes...
+                    Loading protected addresses...
                   </TableCell>
                 </TableRow>
               ) : sortedRoutes.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={3} className="py-8 text-center text-aurora-text-muted">
-                    {error ? 'Protected routes could not be read.' : 'No protected routes configured'}
+                    {error ? 'Protected addresses could not be read.' : 'No protected addresses yet'}
                   </TableCell>
                 </TableRow>
               ) : (
@@ -770,7 +769,7 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
                           type="button"
                           className="text-left font-medium text-aurora-text-primary"
                           disabled={route.pending_operation === 'remove'}
-                          aria-label={`Edit protected route ${route.name}`}
+                          aria-label={`Edit protected address ${route.name}`}
                           onClick={(event) => {
                             event.stopPropagation()
                             startEdit(route)
@@ -803,7 +802,7 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
                     <TableCell className="align-top text-right">
                       <div className="flex justify-end gap-2">
                         <Badge variant={route.enabled ? 'default' : 'secondary'}>
-                          {route.enabled ? 'Enabled' : 'Disabled'}
+                          {route.enabled ? 'On' : 'Off'}
                         </Badge>
                         {route.restart_required ? (
                           <Badge variant="outline" className="border-aurora-warn/50 text-aurora-warn">
@@ -820,8 +819,8 @@ export function ProtectedMcpRoutesPanel({ upstreamNames, renderPage }: { upstrea
                             requestRemove(route)
                           }}
                           disabled={pendingAction === `remove:${route.name}` || route.pending_operation === 'remove'}
-                          aria-label={`Remove protected route ${route.name}`}
-                          title="Remove protected route"
+                          aria-label={`Remove protected address ${route.name}`}
+                          title="Remove protected address"
                         >
                           {pendingAction === `remove:${route.name}` ? (
                             <Loader2 className="size-3.5 animate-spin" />

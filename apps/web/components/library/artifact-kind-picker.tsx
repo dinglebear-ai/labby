@@ -11,9 +11,9 @@ const DESCRIPTIONS: Record<ArtifactKind, string> = {
   Command: 'A slash command with arguments.',
   Hook: 'Lifecycle guard around a session.',
   Prompt: 'A reusable, parameterized prompt.',
-  MCP: 'A server config and its scoped tools.',
-  Plugin: 'An editable plugin JSON document.',
-  Loadout: 'An editable loadout JSON document.',
+  MCP: 'A server’s settings and the tools you chose.',
+  Plugin: 'A plugin file (JSON) that you can edit.',
+  Loadout: 'A loadout file (JSON) that you can edit.',
 }
 
 export function ArtifactKindPicker({ value, onChange }: { value: ArtifactKind; onChange: (kind: ArtifactKind) => void }) {

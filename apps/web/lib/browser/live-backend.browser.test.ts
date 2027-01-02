@@ -80,7 +80,7 @@ async function exerciseSnippetReplayThroughUi(page: Page, csrfToken: string, nam
     await openSnippetRow()
     const history = page.getByRole('region', { name: `Run history for ${name}`, exact: true })
     await history.getByRole('button').filter({ hasText: seedId }).click()
-    await history.getByRole('button', { name: 'Preview replay', exact: true }).click()
+    await history.getByRole('button', { name: 'Run again…', exact: true }).click()
     const preview = page.getByRole('dialog', { name: `Replay preview · ${name}`, exact: true })
     const run = preview.getByRole('button', { name: 'Run now', exact: true })
     await run.waitFor({ state: 'visible', timeout: 10_000 })
@@ -171,27 +171,27 @@ async function stageProtectedRouteThroughUi(page: Page, name: string, loadout: s
   // Keep the selected Team in the live app session through client navigation.
   await page.getByRole('button', { name: 'Account menu', exact: true }).click()
   await page.locator('a[data-menurow]').filter({ hasText: 'Settings' }).click()
-  await page.getByRole('link', { name: 'Surfaces', exact: true }).click()
+  await page.getByRole('link', { name: 'Ways to connect', exact: true }).click()
   const panel = page.locator('[data-protected-routes-panel]')
   await panel.getByLabel('Name').fill(name)
-  await panel.getByLabel('Public host').fill('browser.invalid')
+  await panel.getByLabel('Public name').fill('browser.invalid')
   await panel.getByLabel('Public path').fill('/mcp')
   await panel.getByLabel('Loadout').click()
   await page.getByRole('option', { name: loadout, exact: true }).click()
   const mutation = page.waitForResponse(response => response.request().method() === 'POST'
     && response.request().postData()?.includes('gateway.protected_route.stage_add') === true)
-  await panel.getByRole('button', { name: 'Add route', exact: true }).last().click()
+  await panel.getByRole('button', { name: 'Add address', exact: true }).last().click()
   const response = await mutation
-  assert.equal(response.status(), 200, `Protected route staging returned ${response.status()}: ${await response.text()}`)
+  assert.equal(response.status(), 200, `Protected address staging returned ${response.status()}: ${await response.text()}`)
   await assert.doesNotReject(panel.getByText(name, { exact: true }).first().waitFor({ state: 'visible', timeout: 10_000 }))
   await assert.doesNotReject(panel.getByText(/saved for restart/i).waitFor({ state: 'visible', timeout: 10_000 }))
 }
 
 async function removeProtectedRouteThroughUi(page: Page, name: string) {
   const panel = page.locator('[data-protected-routes-panel]')
-  const removeButton = panel.getByRole('button', { name: `Remove protected route ${name}` })
+  const removeButton = panel.getByRole('button', { name: `Remove protected address ${name}` })
   await removeButton.click()
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Remove route', exact: true }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Remove address', exact: true }).click()
   // Removing a just-staged add cancels it outright; removing an already
   // mounted route instead leaves a restart-required tombstone.
   await assert.doesNotReject(removeButton.waitFor({ state: 'hidden', timeout: 10_000 }))
@@ -209,12 +209,12 @@ async function exerciseArtifactLibraryThroughUi(page: Page, csrfToken: string, n
   let mutation = page.waitForResponse(response => response.request().method() === 'POST'
     && new URL(response.url()).pathname === '/v1/artifacts'
     && response.request().postData()?.includes('artifacts.create') === true)
-  await page.getByRole('button', { name: 'Save immutable revision', exact: true }).click()
+  await page.getByRole('button', { name: 'Save version', exact: true }).click()
   let response = await mutation
   assert.equal(response.status(), 200, `Artifact create returned ${response.status()}: ${await response.text()}`)
   await assert.doesNotReject(page.getByRole('button', { name: new RegExp(`^${name}`) }).waitFor({ state: 'visible', timeout: 10_000 }))
 
-  await page.getByRole('button', { name: 'Activate latest revision', exact: true }).click()
+  await page.getByRole('button', { name: 'Turn on the latest version', exact: true }).click()
   await assert.doesNotReject(page.getByText('Published', { exact: true }).last().waitFor({ state: 'visible', timeout: 10_000 }))
 
   await page.getByRole('button', { name: 'Edit latest', exact: true }).click()
@@ -222,12 +222,12 @@ async function exerciseArtifactLibraryThroughUi(page: Page, csrfToken: string, n
   mutation = page.waitForResponse(response => response.request().method() === 'POST'
     && new URL(response.url()).pathname === '/v1/artifacts'
     && response.request().postData()?.includes('artifacts.save') === true)
-  await page.getByRole('button', { name: 'Save immutable revision', exact: true }).click()
+  await page.getByRole('button', { name: 'Save version', exact: true }).click()
   response = await mutation
   assert.equal(response.status(), 200, `Artifact save returned ${response.status()}: ${await response.text()}`)
   const afterSave = await action(page, csrfToken, 'artifacts', 'artifacts.list', { limit: 10 })
   progress(`artifact-after-save:${afterSave.status}:${JSON.stringify(afterSave.body).slice(0, 1000)}`)
-  const activate = page.getByRole('button', { name: 'Activate latest revision', exact: true })
+  const activate = page.getByRole('button', { name: 'Turn on the latest version', exact: true })
   await activate.waitFor({ state: 'visible', timeout: 10_000 })
   await activate.click({ timeout: 10_000 })
 
@@ -248,11 +248,11 @@ async function exerciseActionableImportFailure(page: Page) {
   await page.getByRole('button', { name: 'Import', exact: true }).click()
   await page.getByLabel('Import connection').fill('unconfigured-repository')
   await page.getByLabel('Import artifact ID').fill('missing-artifact')
-  await page.getByLabel('Import revision ID').fill(`sha256:${'a'.repeat(64)}`)
+  await page.getByLabel('Version ID to import').fill(`sha256:${'a'.repeat(64)}`)
   const mutation = page.waitForResponse(response => response.request().method() === 'POST'
     && new URL(response.url()).pathname === '/v1/artifacts'
     && response.request().postData()?.includes('artifacts.import') === true)
-  await page.getByRole('button', { name: 'Import exact revision', exact: true }).click()
+  await page.getByRole('button', { name: 'Import this version', exact: true }).click()
   const response = await mutation
   assert.equal(response.status(), 503)
   const body = await response.json()
@@ -307,7 +307,7 @@ async function exerciseStashThroughUi(page: Page, descriptor: Awaited<ReturnType
   await page.getByRole('status').filter({ hasText: `${name} uploaded.` }).waitFor({ state: 'attached', timeout: 15_000 })
   const row = page.getByRole('article').filter({ hasText: name })
   await row.waitFor({ state: 'visible', timeout: 10_000 })
-  const uri = await row.getByTitle('Copy canonical URI').locator('code').innerText()
+  const uri = await row.getByTitle('Copy link').locator('code').innerText()
   assert.match(uri, /^stash:\/\/me\/files\/[A-Z0-9]+$/)
   await assert.doesNotReject(page.locator('[data-stash-stat="files"][data-value="1"]').waitFor({ state: 'visible' }))
   await assert.doesNotReject(page.getByText(`${Buffer.byteLength(contents)} B`, { exact: true }).first().waitFor({ state: 'visible' }))
@@ -355,15 +355,15 @@ async function exerciseStashThroughUi(page: Page, descriptor: Awaited<ReturnType
   await row.waitFor({ state: 'detached', timeout: 10_000 })
   const renamed = page.getByRole('article').filter({ hasText: name })
   await renamed.waitFor({ state: 'visible', timeout: 10_000 })
-  assert.equal(await renamed.getByTitle('Copy canonical URI').locator('code').innerText(), uri)
+  assert.equal(await renamed.getByTitle('Copy link').locator('code').innerText(), uri)
   await assert.doesNotReject(page.getByText(previousName, { exact: true }).waitFor({ state: 'detached', timeout: 10_000 }))
 
   await stashFileActionThroughUi(page, name, 'Manage file')
   const shareDialog = page.getByRole('dialog', { name: `Manage ${name}` })
   await shareDialog.getByLabel('Find a recipient').fill('Browser Stash')
   await shareDialog.getByText('Browser Stash Recipient', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 })
-  await shareDialog.getByRole('button', { name: 'Grant access' }).click()
-  await page.getByRole('status').filter({ hasText: 'Access granted' }).waitFor({ state: 'attached', timeout: 10_000 })
+  await shareDialog.getByRole('button', { name: 'Share', exact: true }).click()
+  await page.getByRole('status').filter({ hasText: 'Shared with' }).waitFor({ state: 'attached', timeout: 10_000 })
 
   await writeFile(descriptor.restart_request_path, 'restart\n', { mode: 0o600, flag: 'wx' })
   await waitForFile(descriptor.restart_complete_path)

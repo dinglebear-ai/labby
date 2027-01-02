@@ -31,6 +31,7 @@ Aurora is designed dark-first. A light remap of the same token system is also su
 Rules:
 
 - the canonical visual reference is dark; design and review work happens against dark first
+- color values come from `docs/design/colors.json`; change them there and run `python3 scripts/colors.py`, which writes every copy, and never edit a copy
 - the light remap lives in `app/globals.css` under `.light` and overrides only the raw Aurora variables; semantic tokens in `:root` already resolve correctly
 - both modes must stay on the same semantic-token surface — do not branch on `dark:` selectors with one-off colors when the Aurora system already provides a token
 - any new Aurora token added to dark mode must be paired with a light-mode value in the same commit
@@ -47,7 +48,7 @@ Aurora should feel:
 - premium, but not glossy
 - modern, but not flashy
 - calm, but not dull
-- dense enough for operator workflows, but not daunting
+- full of information, but not daunting, also for someone who has never run a server
 
 Aurora should avoid:
 
@@ -59,23 +60,15 @@ Aurora should avoid:
 
 ## Typography
 
-Labby uses a split typography system.
+Labby uses three families, each with one job.
 
-- Display family: `Manrope`
-- Working UI family: `Inter`
+- Interface family: `IBM Plex Sans`, loaded at 400, 500 and 600. 600 is the heaviest weight that is drawn, also where a class asks for more.
+- Code family: `Geist Mono`
+- Wordmark family: `Manrope` (`--font-brand`), for the word "labby" in the shell and nothing else
 
-### `Manrope` Usage
+Use `IBM Plex Sans` for:
 
-Use `Manrope` for:
-
-- page titles
-- section headers
-- top-level metric numbers
-
-### `Inter` Usage
-
-Use `Inter` for:
-
+- page titles, section headers and top-level metric numbers
 - navigation labels
 - buttons and controls
 - forms
@@ -101,55 +94,55 @@ Allowed exceptions are metric numerals and badge/eyebrow labels where the line b
 
 #### Display 1
 
-- family: `Manrope`
+- family: `IBM Plex Sans`
 - size: `34px`
 - line-height: `--lh-display-tight` (`1.04`)
-- weight: `800`
+- weight: `600`
 - tracking: `-0.045em`
 - use: major page titles
 
 #### Display 2
 
-- family: `Manrope`
+- family: `IBM Plex Sans`
 - size: `19px`
 - line-height: `--lh-display` (`1.16`)
-- weight: `700`
+- weight: `600`
 - tracking: `-0.02em`
 - use: section headers
 
 #### Compact Title
 
 - token: `AURORA_COMPACT_TITLE`
-- family: `Manrope`
+- family: `IBM Plex Sans`
 - size: `17px`
 - line-height: `--lh-display` (`1.16`)
-- weight: `800`
+- weight: `600`
 - tracking: `-0.02em`
 - use: empty-state titles and compact panel headings that sit below Display 2
 
 #### Card Title
 
 - token: `AURORA_CARD_TITLE`
-- family: `Manrope`
+- family: `IBM Plex Sans`
 - size: `15px`
 - line-height: `--lh-display` (`1.16`)
-- weight: `800`
+- weight: `600`
 - tracking: `-0.02em`
 - use: dense catalog/list card titles
 
 #### Metric Display
 
-- family: `Manrope`
+- family: `IBM Plex Sans`
 - size: `28px`
 - line-height: `1`
-- weight: `800`
+- weight: `600`
 - tracking: `-0.04em`
 - use: top-level metric numbers
 - use tabular numerals when possible
 
 #### Body
 
-- family: `Inter`
+- family: `IBM Plex Sans`
 - size: `14px`
 - line-height: `--lh-body` (`1.55`)
 - weight: `400`
@@ -157,7 +150,7 @@ Allowed exceptions are metric numerals and badge/eyebrow labels where the line b
 
 #### Control
 
-- family: `Inter`
+- family: `IBM Plex Sans`
 - size: `13px`
 - line-height: `1.2`
 - weight: `500` to `600`
@@ -165,7 +158,7 @@ Allowed exceptions are metric numerals and badge/eyebrow labels where the line b
 
 #### Dense Data
 
-- family: `Inter` or mono where required
+- family: `IBM Plex Sans` or mono where required
 - size: `12px` to `13px`
 - line-height: `--lh-dense` (`1.4`)
 - use: tables, logs, inspectors
@@ -173,7 +166,7 @@ Allowed exceptions are metric numerals and badge/eyebrow labels where the line b
 #### Dense Metadata
 
 - token: `AURORA_DENSE_META`
-- family: `Inter`
+- family: `IBM Plex Sans`
 - size: `11px`
 - line-height: `--lh-dense` (`1.4`)
 - weight: `500`
@@ -181,22 +174,22 @@ Allowed exceptions are metric numerals and badge/eyebrow labels where the line b
 
 #### Eyebrow
 
-- family: `Inter`
+- family: `IBM Plex Sans`
 - size: `10px` to `11px`
 - line-height: `1`
-- weight: `700`
+- weight: `600`
 - tracking: `0.14em` to `0.18em`
 - use uppercase
 
-The single sanctioned Eyebrow implementation is `AURORA_MUTED_LABEL`. Do **not** hand-roll eyebrow styling with `text-xs uppercase tracking-*` — the 1px size delta, the 500-vs-700 weight gap, and the arbitrary tracking value all compound into visible inconsistency. A `text-xs uppercase tracking-[...]` combination in product code is a drift signal and must be migrated.
+The single sanctioned Eyebrow implementation is `AURORA_MUTED_LABEL`. Do **not** hand-roll eyebrow styling with `text-xs uppercase tracking-*` — the 1px size delta, the 500-vs-600 weight gap, and the arbitrary tracking value all compound into visible inconsistency. A `text-xs uppercase tracking-[...]` combination in product code is a drift signal and must be migrated.
 
 #### Badge Label
 
 - token: `AURORA_BADGE_LABEL`
-- family: `Inter`
+- family: `IBM Plex Sans`
 - size: `10px`
 - line-height: `1`
-- weight: `700`
+- weight: `600`
 - tracking: `0.14em`
 - use uppercase
 - use: compact status, category, active-filter, and count badges
@@ -209,30 +202,30 @@ All new page and component styling should use semantic Aurora tokens rather than
 
 ### Base Surfaces
 
-- `--aurora-page-bg: #07131c`
-- `--aurora-nav-bg: #07111a`
-- `--aurora-panel-medium: #102330`
-- `--aurora-panel-medium-top: rgba(20, 44, 60, 0.18)`
-- `--aurora-panel-strong: #13293a`
-- `--aurora-panel-strong-top: #173245`
-- `--aurora-control-surface: #0c1a24`
-- `--aurora-control-surface-top: rgba(18, 40, 56, 0.96)`
+- `--aurora-page-bg: #0d1c2f`
+- `--aurora-nav-bg: #0d1a2d`
+- `--aurora-panel-medium: #172b42`
+- `--aurora-panel-medium-top: rgba(27, 48, 76, 0.24)`
+- `--aurora-panel-strong: #1b304c`
+- `--aurora-panel-strong-top: #1f3857`
+- `--aurora-control-surface: #132336`
+- `--aurora-control-surface-top: rgba(27, 48, 76, 0.96)`
 
 ### Borders And Text
 
-- `--aurora-border-default: #1d3d4e`
-- `--aurora-border-strong: #24536c`
+- `--aurora-border-default: #2c4a69`
+- `--aurora-border-strong: #3a5f85`
 - `--aurora-border-subtle`: 70% of `--aurora-border-default`, for a line inside a panel that is quieter than the panel's own border
-- `--aurora-control-outline: #73a5c1` (light `#3f5c68`): the outline of an unticked checkbox or radio. It keeps at least 3:1 on every page, panel, control and hover surface, on an accent-tinted row, and in a row faded to 70% such as a tool that is not exposed. Use it for any control known only by its box; `--aurora-border-default` and `--aurora-border-strong` stay below 3:1 and only separate surfaces.
-- `--aurora-text-primary: #e6f4fb`
-- `--aurora-text-muted: #a9c6d8` — Labby's current consumer value, lifted from the original `#90a9b9` to clear WCAG AA (≥4.5:1) on `--aurora-panel-medium`. If the canonical Aurora registry carries a different shared value, reconcile that drift upstream-first rather than treating this local snapshot as a second authority.
+- `--aurora-control-outline: #85a7c9` (light `#415466`): the outline of an unticked checkbox or radio. It keeps at least 3:1 on every page, panel, control and hover surface, on an accent-tinted row, and in a row faded to 70% such as a tool that is not exposed. Use it for any control known only by its box; `--aurora-border-default` and `--aurora-border-strong` stay below 3:1 and only separate surfaces.
+- `--aurora-text-primary: #edf5fc`
+- `--aurora-text-muted: #bbcde0` — Labby's current consumer value, lifted from the original `#90a9b9` to clear WCAG AA (≥4.5:1) on `--aurora-panel-medium`. If the canonical Aurora registry carries a different shared value, reconcile that drift upstream-first rather than treating this local snapshot as a second authority.
 
 ### Accent Family
 
 - `--aurora-accent-primary: #29b6f6`
 - `--aurora-accent-strong: #67cbfa`
-- `--aurora-accent-deep: #1c7fac`
-- `--aurora-accent-text: #bfe7fb` (light: `--aurora-accent-strong`): text and icons on a faint accent fill, such as a primary action in the command palette
+- `--aurora-accent-deep: #2f7fb5`
+- `--aurora-accent-text: #d7ebfc` (light: `--aurora-accent-strong`): text and icons on a faint accent fill, such as a primary action in the command palette
 
 In light mode the accent, status, pink and protocol colours are dark enough to read at 4.5:1 on every surface, on `--aurora-hover-bg`, and on a badge tinted with up to 15% of the same colour. `apps/web/app/theme-contrast.test.ts` checks it. Text on a solid accent or status fill takes the matching `*-foreground` token: dark ink in dark mode, white in light mode.
 
@@ -253,8 +246,8 @@ Use these through `color-mix()` against the semantic color token, for example `c
 
 ### State Colors
 
-- `--aurora-warn: #c6a36b`
-- `--aurora-error: #c78490`
+- `--aurora-warn: #e8c66b`
+- `--aurora-error: #ff8f7a`
 - `--aurora-success: #7dd3c7` — muted teal in the accent family; used for success/connected/authorized states. Reads calm, not neon.
 - `--aurora-focus-ring: rgba(41, 182, 246, 0.34)`
 - `--aurora-focus-ring-strong`: 52% of `--aurora-accent-primary`, the ring colour of a field that is being edited. It is a colour, so write it inside a shadow: `shadow-[0_0_0_2px_var(--aurora-focus-ring-strong)]`
@@ -285,8 +278,8 @@ Do not use `--aurora-success` / `--aurora-error` for chart fills unless the char
 
 ### Interaction Helper Tokens
 
-- `--aurora-hover-bg: #17364b` — single source for hover backgrounds on outline/ghost controls. Use the `bg-aurora-hover-bg` utility, never the raw hex.
-- `--aurora-selected-bg`: 14% of `--aurora-accent-primary` in dark mode, 10% in light mode, over whatever is behind it — the chosen row, tab, option or view (`bg-aurora-selected-bg`). Accent-strong, primary and muted text read at 4.5:1 on it.
+- `--aurora-hover-bg: #1f3b5d` — single source for hover backgrounds on outline/ghost controls. Use the `bg-aurora-hover-bg` utility, never the raw hex.
+- `--aurora-selected-bg`: 13% of `--aurora-selected-tint` in dark mode, 10% in light mode, a neutral tint, over whatever is behind it — the chosen row, tab, option or view (`bg-aurora-selected-bg`). Accent-strong, primary and muted text read at 4.5:1 on it.
 
 ### Names By Role
 
@@ -309,9 +302,9 @@ A utility or variable that no theme defines paints nothing and raises no build e
 ### Status Guidance
 
 Artifact protocol identity uses `--aurora-protocol` (`#ff9645` dark,
-`#944a0c` light) for tints and `--aurora-protocol-strong` (`#ffb066` dark,
-`#8c4608` light) for foregrounds. This is the protocol orange for MCP-family
-kinds and must not be substituted for operational warning gold.
+`#8c4608` light) for tints and `--aurora-protocol-strong` (`#ffb066` dark,
+`#843f05` light) for foregrounds. This is the protocol orange for MCP-family
+kinds and must not be substituted for operational warning yellow.
 Artifact icon tiles use a 10% identity tint with a 30% border; foreground and
 tint tones are deliberately separate for blue capabilities and rose authored
 artifacts as well. These are identity treatments, not status indicators.
@@ -371,21 +364,21 @@ Aurora uses a token-backed radius scale exposed as both CSS variables and Tailwi
 
 | Token | Value | Tailwind utility | Use |
 |-------|-------|------------------|-----|
-| `--radius-1` | `14px` | `rounded-aurora-1` | dense controls, small buttons |
-| `--radius-2` | `18px` | `rounded-aurora-2` | inline cards, metadata blocks |
-| `--radius-3` | `22px` | `rounded-aurora-3` | major panels, toolbars, inspectors |
+| `--radius-1` | `9px` | `rounded-aurora-1` | dense controls, small buttons |
+| `--radius-2` | `13px` | `rounded-aurora-2` | inline cards, metadata blocks |
+| `--radius-3` | `13px` | `rounded-aurora-3` | major panels, toolbars, inspectors |
 | `--radius-pill` | `999px` | `rounded-full` | filter chips, compact state badges |
 
 Rules:
 
 - new code must reach for the tokens (`rounded-aurora-1/2/3`) before any arbitrary value
-- one remaining arbitrary radius is tolerated as a **legacy tuned variant**: `rounded-[1rem]` (16px) sits between Radius 1 and 2 with no clean home and may be migrated to `rounded-aurora-2` incrementally
+- one remaining arbitrary radius is tolerated as a **legacy tuned variant**: `rounded-[1rem]` (16px) is larger than every step of the scale and may be migrated to `rounded-aurora-2` incrementally
 - `Button` defaults to `rounded-md` (~8px) for compact dense controls — this is below Radius 1 by design and stays as-is
 - do not introduce new arbitrary radii outside the table above without updating this contract
 
 ## Spacing Contract
 
-Aurora uses a compact operator spacing system.
+Aurora uses a compact spacing system.
 
 Spacing is tokenized as CSS variables and Tailwind utilities:
 
@@ -562,7 +555,7 @@ Rules:
 
 ### Cards (`components/ui/card.tsx`)
 
-`CardTitle` defaults to `font-display tracking-[-0.02em]` so card headers automatically pick up Manrope and the Aurora display tracking. Sizing stays the caller's responsibility — compose `AURORA_DISPLAY_2` (or another ramp entry) when an explicit ramp slot is required.
+`CardTitle` defaults to `font-display tracking-[-0.02em]` so card headers automatically pick up the display family and the Aurora display tracking. Sizing stays the caller's responsibility — compose `AURORA_DISPLAY_2` (or another ramp entry) when an explicit ramp slot is required.
 
 `Card` exposes `variant="medium" | "strong"` mapped to Tier 1 / Tier 2. Use `variant="strong"` for the primary surface on a page; everything else stays on the medium default.
 
@@ -571,7 +564,8 @@ Rules:
 Rules:
 
 - these states must feel like part of the same product, not separate illustration cards
-- empty states should stay concise and operational
+- text follows the Words section of `docs/DESIGN.md`: plain English, with no operator or server jargon
+- empty states should stay short and say what to do first
 - a list is called empty, and a count shows zero, only after its source was read. Until then the page says that it is loading or that it could not be read, and shows no count. A page built from several sources, such as Needs attention, says that all is clear only once every one of them was read
 - loading states should be understated
 - success/warning/error states should communicate clearly without breaking palette discipline
@@ -784,7 +778,7 @@ A page is not considered aligned with the design system unless it satisfies all 
 - follows the typography split correctly
 - uses the approved elevation hierarchy
 - uses restrained active states
-- preserves operator-first density and readability
+- stays compact and easy to read, and its text follows the Words section of `docs/DESIGN.md`
 - does not introduce an incompatible component language
 - has dark and light `/design-system` evidence for shared components, status colors, charts, forms, and feedback primitives it adds or changes
 - uses shared primitives (`StatCard`, `TonedIconBox`, `Eyebrow`, `Field`, `SearchInput`, `Banner`, etc.) where the contract defines them

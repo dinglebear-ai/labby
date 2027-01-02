@@ -40,10 +40,10 @@ function RowShell({
 }
 
 const ACTOR_FACETS: Array<{ key: ActorKind; label: string; unit: string }> = [
-  { key: 'subject', label: 'Subjects', unit: 'subject' },
-  { key: 'client', label: 'Clients', unit: 'client' },
+  { key: 'subject', label: 'People', unit: 'person' },
+  { key: 'client', label: 'Apps', unit: 'client' },
   { key: 'agent', label: 'Agents', unit: 'agent' },
-  { key: 'unknown', label: 'Unknown', unit: 'unknown identity' },
+  { key: 'unknown', label: 'Unknown', unit: 'not known who' },
   { key: 'device', label: 'Devices', unit: 'device' },
   { key: 'ip', label: 'IPs', unit: 'IP' },
 ]
@@ -106,18 +106,18 @@ export function MostActivePanel({
 
   return (
     <DashboardPanel
-      title={actorKindsCollected ? `Most active ${meta.label.toLowerCase()}` : actors.unknown ? 'Most active unknown identities' : 'Most active subjects'}
+      title={actorKindsCollected ? `Most active ${meta.label.toLowerCase()}` : actors.unknown ? 'Most active, not known who' : 'Most active people'}
       iconTone="pink"
       icon={<Bot className="size-4" />}
       meta={overviewMode
         ? WINDOW_LABELS[window]
         : actorKindsCollected
           ? `${current.active} ${meta.unit}${current.active === 1 ? '' : 's'}`
-          : `${current.active} subject${current.active === 1 ? '' : 's'}`}
+          : `${current.active} ${current.active === 1 ? 'person' : 'people'}`}
     >
       {actorKindsCollected && !overviewMode ? <div
         role="tablist"
-        aria-label="Actor facet"
+        aria-label="Group by"
         className="inline-flex items-center gap-1 rounded-aurora-2 border border-aurora-border-strong bg-aurora-control-surface p-0.5"
       >
         {ACTOR_FACETS.filter(f => actors[f.key] && (actors.subject ? !['device', 'ip'].includes(f.key) : !['subject', 'client', 'unknown'].includes(f.key))).map((f) => {
@@ -180,8 +180,8 @@ export function LeastUsedPanel({
   onSelect?: (tool: string) => void
 }) {
   return (
-    <DashboardPanel title="Least used tools" iconTone="warn" icon={<TrendingDown className="size-4" />} meta={`of ${distinct} distinct`}>
-      <MetricBarList tone="warn" empty="No upstream calls in this window." items={tools.slice(0, 4).map(tool => ({
+    <DashboardPanel title="Least used tools" iconTone="warn" icon={<TrendingDown className="size-4" />} meta={`of ${distinct}`}>
+      <MetricBarList tone="warn" empty="No calls in this time." items={tools.slice(0, 4).map(tool => ({
         key: tool.id ?? tool.name, label: readableTarget(tool.label ?? tool.name), title: tool.name, value: tool.calls,
         display: `${formatCompactNumber(tool.calls)} calls`,
         onSelect: onSelect ? () => onSelect(tool.name) : undefined,

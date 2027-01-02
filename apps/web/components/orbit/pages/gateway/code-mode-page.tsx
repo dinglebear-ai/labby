@@ -51,7 +51,7 @@ export function CodeModePage() {
     const started = performance.now()
     try {
       const result = await snippetsApi.validate(trimmed, body)
-      setOutcome({ tone: result.valid ? 'success' : 'error', status: result.valid ? 'Valid' : 'Invalid', meta: `snippets.validate · ${Math.round(performance.now() - started)} ms`, output: JSON.stringify(result, null, 2) })
+      setOutcome({ tone: result.valid ? 'success' : 'error', status: result.valid ? 'Valid' : 'Not right', meta: `snippets.validate · ${Math.round(performance.now() - started)} ms`, output: JSON.stringify(result, null, 2) })
     } catch (cause) {
       setOutcome({ tone: 'error', status: 'Failed', meta: 'snippets.validate', output: getErrorMessage(cause, 'Validation failed') })
     } finally {
@@ -85,15 +85,15 @@ export function CodeModePage() {
         <OrbitPageHead
           eyebrow="Gateway"
           title="Code Mode"
-          sub="Script every server, skill and snippet from one sandbox. Save a good run as a snippet."
-          badge={config ? { tone: config.enabled ? 'success' : 'neutral', label: config.enabled ? 'Enabled' : 'Disabled' } : undefined}
+          sub="Write one script that uses all your servers, skills and snippets. Save a good one as a snippet."
+          badge={config ? { tone: config.enabled ? 'success' : 'neutral', label: config.enabled ? 'On' : 'Off' } : undefined}
           actions={<>
             <CodeModeHeaderToggle />
             {shell ? <OrbitButton icon={<PanelBottom />} onClick={() => { shell.setLogsTab('code'); shell.setLogsOpen(true) }}>Open in dock</OrbitButton> : null}
             <OrbitButton tone="primary" icon={busy === 'save' ? <Loader2 className="animate-spin" /> : <FileCode2 />} disabled={busy !== null || !trimmed || !body.trim()} onClick={() => void save()}>Save as snippet</OrbitButton>
           </>}
         />
-        {config && !config.enabled ? <OrbitBanner title="Code Mode is disabled.">Callers cannot script tools until it is enabled with the switch above.</OrbitBanner> : null}
+        {config && !config.enabled ? <OrbitBanner title="Code Mode is off.">Your agents can&apos;t write scripts that use tools until you turn it on above.</OrbitBanner> : null}
 
         <div className="gw-code">
           <section className="orbit-card gw-code-card" aria-label="Script">
@@ -116,7 +116,7 @@ export function CodeModePage() {
         </div>
 
         <CodeModeSearchSettings />
-        <p className="gw-meta">Saved snippets run, replay and keep history in <Link className="text-aurora-accent-strong hover:underline" href="/snippets">Snippets</Link>.</p>
+        <p className="gw-meta">Run saved snippets, and see earlier runs, in <Link className="text-aurora-accent-strong hover:underline" href="/snippets">Snippets</Link>.</p>
       </div>
     </>
   )

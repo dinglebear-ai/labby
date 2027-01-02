@@ -46,7 +46,7 @@ export function CallOutcomesPanel({
   onSelectOutcome?: (outcome: 'ok' | 'failed') => void
   onSelectError?: (kind: string) => void
 }) {
-  const labels: Record<string, string> = { upstream_error: 'Upstream error', timeout: 'Timed out', timed_out: 'Timed out', response_too_large: 'Response too large', connection_failed: 'Connection failed' }
+  const labels: Record<string, string> = { upstream_error: 'Server error', timeout: 'Timed out', timed_out: 'Timed out', response_too_large: 'Response too large', connection_failed: 'Connection failed' }
   const reportedFailures = errors.by_kind.reduce((sum, entry) => sum + entry.count, 0)
   const items: MetricBarItem[] = [
     { key: 'succeeded', label: 'Succeeded', tone: 'success', value: toolCalls.succeeded, display: formatCompactNumber(toolCalls.succeeded), onSelect: onSelectOutcome ? () => onSelectOutcome('ok') : undefined },

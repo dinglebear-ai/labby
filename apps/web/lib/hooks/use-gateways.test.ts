@@ -551,7 +551,7 @@ test('runtime failure retains last successful rows and freshness until explicit 
   const row = { ...mockGateways[0], id: 'freshness', name: 'freshness' }
   gatewayApi.list = async () => [row]
   gatewayApi.hydrateRuntime = async rows => {
-    if (fail) throw new Error('Runtime snapshot rejected')
+    if (fail) throw new Error('Process details rejected')
     return rows
   }
   let state: ReturnType<typeof useGateways> | undefined

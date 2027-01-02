@@ -799,7 +799,7 @@ test('normalizeGateway humanizes auth failures for operator-facing UI', () => {
 
   assert.equal(
     gateway.status.last_error,
-    'Authentication is required by https://gateway.example.com/mcp. Configure `bearer_token_env` with a valid upstream token, then reload this gateway.'
+    'https://gateway.example.com/mcp needs a sign-in or a key. Add one on this server’s page, then try again.'
   )
   assert.equal(gateway.warnings[0]?.code, 'auth_required')
 })
@@ -809,7 +809,7 @@ const HTTP_TRANSPORT = 'rmcp::transport::worker::WorkerTransport<rmcp::transport
 test('a request that never got through names the configured address', () => {
   const failed = `Send message error Transport [${HTTP_TRANSPORT}] error: Client error: error sending request, when send discover request`
   const config = { name: 'nas', url: 'http://nas:3100/mcp' }
-  const message = 'Could not connect to http://nas:3100/mcp. The upstream did not complete the MCP initialize request. Verify the server is running, reachable, and speaking MCP.'
+  const message = 'Could not connect to http://nas:3100/mcp. It did not answer. Check that the server is running and that its address is right.'
   assert.equal(humanizeProbeError(failed, config), message)
   assert.equal(humanizeProbeError(`lazy upstream connect failed: ${failed}`, config), message)
   assert.equal(humanizeProbeError(failed.replace('sending request', 'sending request for url (http://nas:3100/other)'), config), message.replace('/mcp.', '/other.'))

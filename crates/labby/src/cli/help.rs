@@ -14,10 +14,10 @@ use crate::output::{OutputFormat, print, write_line, write_text};
 pub struct HelpArgs {
     /// Command path to explain, for example: server auth.
     pub path: Vec<String>,
-    /// List every public command in this subtree without truncation.
+    /// List every command here, not only the first ones.
     #[arg(long)]
     pub all: bool,
-    /// Find commands by name, description, or option help. Does not execute anything.
+    /// Find commands by what they are called or do. Nothing is run.
     #[arg(long, value_name = "QUERY")]
     pub search: Option<String>,
 }

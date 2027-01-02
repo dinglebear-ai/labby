@@ -1,7 +1,7 @@
 [package]
 name = "labby"
 default-run = "labby"
-description = "Rust MCP gateway with Code Mode, authentication, protected routes, setup, logs, CLI, HTTP API, and operator web UI."
+description = "All your MCP servers in one place, for every agent you use. Run it from the command line or a web page."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

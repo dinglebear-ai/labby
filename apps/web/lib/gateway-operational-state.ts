@@ -21,10 +21,13 @@ export type GatewayOperationalInput = {
   warnings?: ReadonlyArray<{ code: string; message: string }>
 }
 
+/** The words people read for a server's state. "Not checked" means that nobody has asked the server yet. */
+export type ServerStateLabel = 'Connected' | 'Needs attention' | 'Offline' | 'Off' | 'Not checked'
+
 export type GatewayOperationalState = {
   kind: GatewayOperationalKind
-  label: 'Disabled' | 'Disconnected' | 'Discovering' | 'Needs attention' | 'Healthy' | 'Not checked' | 'Idle'
-  connectionLabel: 'Disabled' | 'Disconnected' | 'Connected' | 'Not checked' | 'Idle'
+  label: ServerStateLabel
+  connectionLabel: Exclude<ServerStateLabel, 'Needs attention'>
   connected: boolean
   needsAttention: boolean
   reason: string
@@ -41,7 +44,7 @@ function capabilityFailureReason(gateway: GatewayOperationalInput): string | und
     const family = observation[kind]
     if (family?.error?.trim()) return family.error.trim()
     if (family?.state === 'failed') {
-      return kind[0].toUpperCase() + kind.slice(1) + ' capability discovery failed; refresh to retry.'
+      return kind[0].toUpperCase() + kind.slice(1) + ' could not be read. Refresh to try again.'
     }
   }
   return undefined
@@ -53,13 +56,13 @@ function degradedReason(gateway: GatewayOperationalInput): string {
 
   const staleCount = gateway.status.likely_stale_count ?? 0
   if (staleCount > 0) {
-    return String(staleCount) + ' likely stale runtime process' + (staleCount === 1 ? '' : 'es') + '.'
+    return String(staleCount) + ' leftover process' + (staleCount === 1 ? '' : 'es') + ' may still be running.'
   }
 
   if (gateway.status.last_error?.trim()) return gateway.status.last_error.trim()
   const capabilityFailure = capabilityFailureReason(gateway)
   if (capabilityFailure) return capabilityFailure
-  return 'Connected, but one or more health checks need attention.'
+  return 'Connected, but something is not working right.'
 }
 
 /**
@@ -77,11 +80,11 @@ export function describeGatewayOperationalState(
   if (!enabled) {
     return {
       kind: 'disabled',
-      label: 'Disabled',
-      connectionLabel: 'Disabled',
+      label: 'Off',
+      connectionLabel: 'Off',
       connected: false,
       needsAttention: false,
-      reason: 'Server is disabled.',
+      reason: 'This server is turned off.',
     }
   }
 
@@ -95,24 +98,24 @@ export function describeGatewayOperationalState(
     // Credential-scoped status is cache-only: absence or idle expiry is not a
     // failed connection attempt and must not become an outage incident.
     if (observation?.scope === 'credential' && !hasObservedFailure) {
-      const label = families.some((family) => family && family.state !== 'unknown') ? 'Idle' : 'Not checked'
+      const checkedBefore = families.some((family) => family && family.state !== 'unknown')
       return {
-        kind: 'idle', label, connectionLabel: label, connected: false, needsAttention: false,
-        reason: label === 'Idle'
-          ? 'No active connection for your credentials. Test this server to check its current status.'
-          : 'This server has not been checked with your credentials. Test it to check its status.',
+        kind: 'idle', label: 'Not checked', connectionLabel: 'Not checked', connected: false, needsAttention: false,
+        reason: checkedBefore
+          ? 'Not connected with your account right now. Test this server to see if it works.'
+          : 'Labby has not tried this server with your account yet. Test it to see if it works.',
       }
     }
     return {
       kind: 'disconnected',
-      label: 'Disconnected',
-      connectionLabel: 'Disconnected',
+      label: 'Offline',
+      connectionLabel: 'Offline',
       connected: false,
       needsAttention: true,
       reason:
         gateway.status.last_error?.trim()
         || firstWarningMessage(gateway)
-        || 'Server is not connected.',
+        || 'Labby is not connected to this server.',
     }
   }
 
@@ -137,21 +140,21 @@ export function describeGatewayOperationalState(
   if (gateway.status.catalog_warming) {
     return {
       kind: 'discovering',
-      label: 'Discovering',
+      label: 'Connected',
       connectionLabel: 'Connected',
       connected: true,
       needsAttention: false,
-      reason: 'Connected; capability discovery is still being populated.',
+      reason: 'Connected. Labby is still reading what this server can do.',
     }
   }
 
   return {
     kind: 'healthy',
-    label: 'Healthy',
+    label: 'Connected',
     connectionLabel: 'Connected',
     connected: true,
     needsAttention: false,
-    reason: 'Connected and healthy.',
+    reason: 'Connected and working.',
   }
 }
 
@@ -159,11 +162,11 @@ export function gatewayNeedsAttention(gateway: GatewayOperationalInput): boolean
   return describeGatewayOperationalState(gateway).needsAttention
 }
 
-const AUTHENTICATION = /\b401\b|unauthorized|invalid[_ ]token|authentication is required/i
+const AUTHENTICATION = /\b401\b|unauthorized|invalid[_ ]token|authentication is required|needs a sign-in or a key/i
 const ACCESS = /\b403\b|forbidden/i
-const TIMEOUT = /timeout|timed out/i
+const TIMEOUT = /timeout|timed out|took too long/i
 const CAUSES = [AUTHENTICATION, ACCESS, TIMEOUT]
-const CAUSE_WORD = /^(?:401|403|unauthorized|invalid[_ ]token|authentication is required|forbidden|timeout|timed out)$/i
+const CAUSE_WORD = /^(?:401|403|unauthorized|invalid[_ ]token|authentication is required|needs a sign-in or a key|forbidden|timeout|timed out|took too long)$/i
 
 /** A URL, or an IP address or localhost with its port. */
 const ADDRESS = /\b[a-z][a-z0-9+.-]{0,20}:\/\/[^\s'"`<>]+|(?:\b\d{1,3}(?:\.\d{1,3}){3}|\blocalhost|\[[\da-f:.]{2,45}\]|::):\d+\b/gi
@@ -223,13 +226,21 @@ export function gatewayRecoverySummary(state: GatewayOperationalState, server: G
   if (!state.needsAttention) return state.reason
   const cause = causeOf(state.reason, server)
   if (AUTHENTICATION.test(cause)) {
-    return 'Upstream authentication failed. Review the credentials, then test the connection.'
+    return 'The server did not accept the sign-in. Check its key or password, then test it again.'
   }
   if (ACCESS.test(cause)) {
-    return 'Upstream access was denied. Review the account permissions, then test the connection.'
+    return 'This account is not allowed to use the server. Check its permissions, then test it again.'
   }
   if (TIMEOUT.test(cause)) {
-    return 'The upstream did not respond in time. Check its availability, then test the connection.'
+    return 'The server took too long to answer. Check that it is running, then test it again.'
   }
-  return 'The server needs attention. Review its connection settings and technical diagnostics.'
+  return 'Something is wrong with this server. Check its settings and the details below.'
+}
+
+/**
+ * True for every server labelled "Connected", also while Labby still reads its
+ * tools, so that filters and counts match the labels on the page.
+ */
+export function showsAsConnected(state: Pick<GatewayOperationalState, 'kind'>): boolean {
+  return state.kind === 'healthy' || state.kind === 'discovering'
 }

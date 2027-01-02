@@ -233,23 +233,23 @@ export function ActivityPage() {
         : percentile === 'p99'
           ? data.analytics.p99_elapsed_ms
           : data.analytics.p95_elapsed_ms
-      return `${percentile.toUpperCase()} latency is ${formatDuration(value)} across ${formatCompactNumber(data.filtered)} matching calls.`
+      return `${percentile === 'p50' ? 'Half' : percentile === 'p99' ? '99%' : '95%'} of ${formatCompactNumber(data.filtered)} calls were answered within ${formatDuration(value)}.`
     }
     if (focus === 'throughput') {
-      if (focusMetric === 'peak') return `Peak throughput is ${formatCompactNumber(data.analytics.peak_per_min)} calls/minute.`
-      if (focusMetric === 'average') return `Average throughput is ${data.analytics.avg_per_min.toFixed(2)} calls/minute.`
+      if (focusMetric === 'peak') return `The busiest minute had ${formatCompactNumber(data.analytics.peak_per_min)} calls a minute.`
+      if (focusMetric === 'average') return `On average there were ${data.analytics.avg_per_min.toFixed(2)} calls a minute.`
       const hour = data.analytics.busiest_hour
-      return `Busiest local hour is ${String(hour).padStart(2, '0')}:00.`
+      return `The busiest hour starts at ${String(hour).padStart(2, '0')}:00.`
     }
     if (focus === 'hour') {
       const hour = Number.parseInt(focusHour ?? '', 10)
       const count = data.analytics.hourly.find((entry) => entry.hour === hour)?.calls ?? 0
       return Number.isInteger(hour) && hour >= 0 && hour < 24
-        ? `${String(hour).padStart(2, '0')}:00 local hour contains ${formatCompactNumber(count)} calls in this window.`
-        : 'Hourly activity for the selected window.'
+        ? `${String(hour).padStart(2, '0')}:00 to the end of that hour had ${formatCompactNumber(count)} calls.`
+        : 'Calls for each hour of the time you chose.'
     }
     if (focus === 'tokens') {
-      return 'Token attribution is not currently collected by durable gateway usage telemetry. Call volume, failures, latency, actors, and targets remain exact.'
+      return 'Labby does not record tokens for each call. The number of calls, failures, response times, people and servers are exact.'
     }
     return null
   })() : null
@@ -297,7 +297,7 @@ export function ActivityPage() {
       width: 'minmax(0, 2fr)',
       render: (call) => (
         <OrbitCellName icon={<Wrench />} tone={call.outcome === 'failed' ? 'error' : 'accent'} mono>
-          <Link href={usageTraceHref(call.tool)} aria-label={`View traces for ${call.tool}`} title={callTarget(call)}>{call.tool}</Link>
+          <Link href={usageTraceHref(call.tool)} aria-label={`View the steps of ${call.tool}`} title={callTarget(call)}>{call.tool}</Link>
           {call.action ? <span className="orbit-muted">.{call.action}</span> : null}
           {call.capability && call.capability !== 'tools' ? <span className="orbit-muted"> {call.capability}</span> : null}
         </OrbitCellName>
@@ -305,16 +305,16 @@ export function ActivityPage() {
     },
     {
       id: 'scope',
-      label: 'Scope',
+      label: 'Permission',
       width: 'minmax(0, 1fr)',
       render: (call) => (
-        <span title={call.subject_scoped ? 'OAuth subject-scoped upstream connection' : 'Shared upstream connection'}>
-          {call.subject_scoped ? 'OAuth subject' : 'Shared'}
+        <span title={call.subject_scoped ? "Connected with this person's own sign-in" : 'Connection shared by everyone'}>
+          {call.subject_scoped ? 'Signed-in account' : 'Shared'}
           {showIps ? <span className="orbit-mono orbit-muted"> · {call.ip}</span> : null}
         </span>
       ),
     },
-    ...(showSurfaces ? [{ id: 'surface', label: 'Surface', width: '80px', render: (call: ToolCallRecord) => <SurfaceTag surface={call.surface} /> }] : []),
+    ...(showSurfaces ? [{ id: 'surface', label: 'Came in through', width: '80px', render: (call: ToolCallRecord) => <SurfaceTag surface={call.surface} /> }] : []),
     {
       id: 'outcome',
       label: 'Outcome',
@@ -325,7 +325,7 @@ export function ActivityPage() {
     },
     ...(showTokens ? [{ id: 'tokens', label: 'Tokens', width: '80px', align: 'end' as const, render: (call: ToolCallRecord) => <span className="orbit-muted">{formatCompactNumber(call.input_tokens + call.output_tokens)}</span> }] : []),
     { id: 'response', label: 'Response', width: '84px', align: 'end', render: (call) => <span className="orbit-mono orbit-muted">{formatBytes(call.response_bytes)}</span> },
-    { id: 'latency', label: 'Latency', width: '80px', align: 'end', render: (call) => formatDuration(call.elapsed_ms) },
+    { id: 'latency', label: 'Response time', width: '80px', align: 'end', render: (call) => formatDuration(call.elapsed_ms) },
     { id: 'when', label: 'When', width: '96px', align: 'end', render: (call) => <span className="orbit-muted">{formatRelativeTime(call.ts)}</span> },
   ]
 
@@ -349,7 +349,7 @@ export function ActivityPage() {
         <OrbitPageHead
           eyebrow="Observe"
           title="Activity"
-          sub="Calls, latency, tokens and outcomes by server, tool, caller, scope and IP."
+          sub="Calls, response times, tokens and results, by server, tool, caller, permission and IP address."
           actions={
             <>
               <WindowSelector
@@ -377,10 +377,10 @@ export function ActivityPage() {
           <div className="orbit-banner observe-note" role="status">
             <Users size={16} strokeWidth={1.8} aria-hidden="true" />
             <span className="min-w-0 truncate">
-              <b>Exact identity filter:</b>{' '}
+              <b>Only calls from:</b>{' '}
               <span className="orbit-muted">
-                {agentId ? `Agent ${agentId}` : `Client ${clientName}${clientVersion ? ` ${clientVersion}` : ''}`}
-                {agent !== ALL ? ` · actor ${agent}` : ''}
+                {agentId ? `Agent ${agentId}` : `App ${clientName}${clientVersion ? ` ${clientVersion}` : ''}`}
+                {agent !== ALL ? ` · person ${agent}` : ''}
               </span>
             </span>
             <span style={{ marginLeft: 'auto' }}>
@@ -395,7 +395,7 @@ export function ActivityPage() {
                   resetPaging()
                 }}
               >
-                Clear identity
+                Show everyone
               </OrbitButton>
             </span>
           </div>
@@ -420,7 +420,7 @@ export function ActivityPage() {
           rowKey={(row) => row.id ?? row.name}
           rowLabel={(row) => `Show calls to ${row.name}`}
           onOpen={(row) => { setTool(row.name); resetPaging() }}
-          empty={metrics.error && !metrics.data ? 'Tool activity is unavailable for this window.' : metrics.isLoading && !metrics.data ? 'Loading tool activity…' : 'No tool calls in this window.'}
+          empty={metrics.error && !metrics.data ? 'Tool activity can’t be shown for this time.' : metrics.isLoading && !metrics.data ? 'Loading tool activity…' : 'No tool calls in this window.'}
           minWidth={600}
         />
 
@@ -428,7 +428,7 @@ export function ActivityPage() {
           <h2 className="orbit-card-title">Calls</h2>
           <span className="orbit-muted" style={{ fontSize: 12 }}>
             {tableMeta} · {WINDOW_LABELS[window]}
-            {data ? ` · ${formatCompactNumber(data.analytics.failed)} failed · p95 ${formatDuration(data.analytics.p95_elapsed_ms)} · peak ${formatCompactNumber(data.analytics.peak_per_min)}/min · ${data.facets.agents.length} callers${showIps ? ` · ${data.facets.ips.length} IPs` : ''}` : ''}
+            {data ? ` · ${formatCompactNumber(data.analytics.failed)} failed · slowest 5% over ${formatDuration(data.analytics.p95_elapsed_ms)} · at most ${formatCompactNumber(data.analytics.peak_per_min)} a minute · ${data.facets.agents.length} ${data.facets.agents.length === 1 ? 'caller' : 'callers'}${showIps ? ` · ${data.facets.ips.length} IPs` : ''}` : ''}
           </span>
         </div>
 
@@ -436,7 +436,7 @@ export function ActivityPage() {
           <OrbitToolbar
             search={search}
             onSearch={(value) => { setSearch(value); resetPaging() }}
-            placeholder="Search upstream calls"
+            placeholder="Search calls"
             chips={[
               { id: ALL, label: 'All' },
               { id: 'ok', label: 'Succeeded' },
@@ -462,9 +462,9 @@ export function ActivityPage() {
               </summary>
               <div className="absolute right-0 z-30 mt-2 grid w-[min(44rem,85vw)] grid-cols-2 gap-2 rounded-aurora-2 border border-aurora-border-strong bg-aurora-panel-strong p-3 shadow-aurora-panel md:grid-cols-3">
                 <Select value={tool} onValueChange={(value) => { setTool(value); resetPaging() }}><SelectTrigger className="h-10 w-full"><SelectValue placeholder="Target" /></SelectTrigger><SelectContent><SelectItem value={ALL}>All targets</SelectItem>{toolOptions.map((name) => <SelectItem key={name} value={name}>{name}</SelectItem>)}</SelectContent></Select>
-                <Select value={capability} onValueChange={(value) => { setCapability(value); resetPaging() }}><SelectTrigger className="h-10 w-full"><SelectValue placeholder="Capability" /></SelectTrigger><SelectContent><SelectItem value={ALL}>All capabilities</SelectItem>{capabilityOptions.map((name) => <SelectItem key={name} value={name}>{name}</SelectItem>)}</SelectContent></Select>
+                <Select value={capability} onValueChange={(value) => { setCapability(value); resetPaging() }}><SelectTrigger className="h-10 w-full"><SelectValue placeholder="Feature" /></SelectTrigger><SelectContent><SelectItem value={ALL}>All features</SelectItem>{capabilityOptions.map((name) => <SelectItem key={name} value={name}>{name}</SelectItem>)}</SelectContent></Select>
                 <Select value={operation} onValueChange={(value) => { setOperation(value); resetPaging() }}><SelectTrigger className="h-10 w-full"><SelectValue placeholder="Operation" /></SelectTrigger><SelectContent><SelectItem value={ALL}>All operations</SelectItem>{operationOptions.map((name) => <SelectItem key={name} value={name}>{name}</SelectItem>)}</SelectContent></Select>
-                <Select value={subjectScope} onValueChange={(value) => { setSubjectScope(value); resetPaging() }}><SelectTrigger className="h-10 w-full"><SelectValue placeholder="Scope" /></SelectTrigger><SelectContent><SelectItem value={ALL}>All scopes</SelectItem><SelectItem value="shared">Shared</SelectItem><SelectItem value="subject">OAuth subject</SelectItem></SelectContent></Select>
+                <Select value={subjectScope} onValueChange={(value) => { setSubjectScope(value); resetPaging() }}><SelectTrigger className="h-10 w-full"><SelectValue placeholder="Permission" /></SelectTrigger><SelectContent><SelectItem value={ALL}>All permissions</SelectItem><SelectItem value="shared">Shared</SelectItem><SelectItem value="subject">Signed-in account</SelectItem></SelectContent></Select>
                 <Select value={agent} onValueChange={(value) => { setAgent(value); setClientName(''); setClientVersion(''); setAgentId(''); resetPaging() }}><SelectTrigger className="h-10 w-full"><SelectValue placeholder="Caller" /></SelectTrigger><SelectContent><SelectItem value={ALL}>All callers</SelectItem>{agentOptions.map(([id, label]) => <SelectItem key={id} value={id}>{label}</SelectItem>)}</SelectContent></Select>
                 <Select value={errorKind} onValueChange={(value) => { setErrorKind(value); if (value !== ALL) setOutcome('failed'); resetPaging() }}><SelectTrigger className="h-10 w-full"><SelectValue placeholder="Failure kind" /></SelectTrigger><SelectContent><SelectItem value={ALL}>All failure kinds</SelectItem>{errorOptions.map((kind) => <SelectItem key={kind} value={kind}>{kind}</SelectItem>)}</SelectContent></Select>
                 {showIps ? <Select value={ip} onValueChange={(value) => { setIp(value); resetPaging() }}><SelectTrigger className="h-10 w-full"><SelectValue placeholder="IP" /></SelectTrigger><SelectContent><SelectItem value={ALL}>All IPs</SelectItem>{ipOptions.map((addr) => <SelectItem key={addr} value={addr}>{addr}</SelectItem>)}</SelectContent></Select> : null}
@@ -482,7 +482,7 @@ export function ActivityPage() {
             columns={columns}
             rows={data?.calls ?? []}
             rowKey={(call) => call.id}
-            rowLabel={(call) => `Inspect call ${callTarget(call)} from ${formatRelativeTime(call.ts)}`}
+            rowLabel={(call) => `Details of call ${callTarget(call)} from ${formatRelativeTime(call.ts)}`}
             onOpen={(call) => setSelectedCall(call)}
             empty={tableEmpty}
             minWidth={820}

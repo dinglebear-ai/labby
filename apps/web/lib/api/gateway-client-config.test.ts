@@ -41,7 +41,7 @@ test('buildGatewayClientConfig returns minimal http client JSON without bearer e
   })
 })
 
-test('buildGatewayClientConfig includes stdio command args and env map', () => {
+test('buildGatewayClientConfig includes command args and env map', () => {
   const gateway: Gateway = {
     id: 'gw-stdio',
     name: 'postgres-server',

@@ -35,21 +35,21 @@ import {
 import { cn } from '@/lib/utils'
 
 const AURORA_DARK_TOKENS = {
-  '--aurora-page-bg': '#07131c',
-  '--aurora-panel-strong': '#13293a',
-  '--aurora-panel-strong-top': '#173245',
-  '--aurora-control-surface': '#0c1a24',
-  '--aurora-border-default': '#1d3d4e',
-  '--aurora-border-strong': '#24536c',
-  '--aurora-text-primary': '#e6f4fb',
-  '--aurora-text-muted': '#a7bcc9',
+  '--aurora-page-bg': '#0d1c2f',
+  '--aurora-panel-strong': '#1b304c',
+  '--aurora-panel-strong-top': '#1f3857',
+  '--aurora-control-surface': '#132336',
+  '--aurora-border-default': '#2c4a69',
+  '--aurora-border-strong': '#3a5f85',
+  '--aurora-text-primary': '#edf5fc',
+  '--aurora-text-muted': '#bbcde0',
   '--aurora-accent-primary': '#29b6f6',
   '--aurora-accent-strong': '#67cbfa',
-  '--aurora-accent-deep': '#1c7fac',
-  '--aurora-warn': '#c6a36b',
-  '--aurora-error': '#c78490',
+  '--aurora-accent-deep': '#2f7fb5',
+  '--aurora-warn': '#e8c66b',
+  '--aurora-error': '#ff8f7a',
   '--aurora-success': '#7dd3c7',
-  '--aurora-hover-bg': '#17364b',
+  '--aurora-hover-bg': '#1f3b5d',
   '--aurora-shadow-medium': '0 12px 24px rgba(0, 0, 0, 0.18)',
   '--aurora-highlight-strong': 'inset 0 1px 0 rgba(255, 255, 255, 0.05)',
   '--color-aurora-page-bg': 'var(--aurora-page-bg)',
@@ -253,14 +253,14 @@ export function CodeModeInspector({ initialTrace }: CodeModeInspectorProps) {
   useEffect(() => {
     const injected = window.__LAB_CODE_MODE_INITIAL_TRACE__
     if (injected !== undefined && !acceptTrace(injected) && injected !== null) {
-      setBridgeWarning('Ignored malformed initial trace payload.')
+      setBridgeWarning('A run could not be read.')
     }
 
     const App = window.ExtApps?.App
     if (!App) return
 
     const app = new App(
-      { name: 'Lab Code Mode Inspector', version: '0.2.0' },
+      { name: 'Code Mode details', version: '0.2.0' },
       {},
       { autoResize: true },
     )
@@ -270,7 +270,7 @@ export function CodeModeInspector({ initialTrace }: CodeModeInspectorProps) {
     app.ontoolresult = (result) => {
       const payload = result.structuredContent ?? result.structured_content
       if (!acceptTrace(payload)) {
-        setBridgeWarning('Ignored malformed bridge payload.')
+        setBridgeWarning('A message from the app could not be read.')
       }
     }
     // The host streams the tool-call arguments (the snippet the LLM sent)
@@ -288,7 +288,7 @@ export function CodeModeInspector({ initialTrace }: CodeModeInspectorProps) {
       .catch((error) => {
         setBridgeState('fallback')
         setBridgeWarning(
-          `MCP Apps bridge unavailable; waiting for a host-delivered trace instead: ${error instanceof Error ? error.message : 'connection failed'}.`,
+          `Waiting for the app to send the run: ${error instanceof Error ? error.message : 'connection failed'}.`,
         )
       })
 
@@ -322,7 +322,7 @@ export function CodeModeInspector({ initialTrace }: CodeModeInspectorProps) {
       } else if (raw != null) {
         // Present but unparseable — surface it like the ExtApps path does
         // instead of silently dropping the host's payload.
-        setBridgeWarning('Ignored malformed bridge payload.')
+        setBridgeWarning('A message from the app could not be read.')
       } else if (hasKey) {
         // Host explicitly cleared the result — drop the stale trace and its
         // accepted identity so a later re-delivery of the same run renders.
@@ -440,7 +440,7 @@ export function CodeModeInspector({ initialTrace }: CodeModeInspectorProps) {
 
             {!run ? (
               <p className="px-3 py-4 text-center text-xs text-aurora-text-muted">
-                Waiting for an MCP Apps tool result or history snapshot.
+                Waiting for a run to show.
               </p>
             ) : (
               // Cap the rows region (~10 rows) so long runs scroll internally
@@ -559,7 +559,7 @@ function WidgetHead({
       style={{ borderColor: minimized ? 'transparent' : HEAD_FOOT_BORDER, background: HEAD_FOOT_BG }}
     >
       <LabbyMark />
-      <span className="text-[12.5px] font-bold">Execute</span>
+      <span className="text-[12.5px] font-bold">Run</span>
       {calls !== null ? (
         ok ? (
           <StatusDot tone="success" label="success" />
@@ -584,9 +584,9 @@ function WidgetHead({
       />
       <button
         type="button"
-        aria-label={minimized ? 'Restore inspector' : 'Minimize inspector'}
+        aria-label={minimized ? 'Show the details again' : 'Make the details smaller'}
         aria-pressed={minimized}
-        title={minimized ? 'Restore inspector' : 'Minimize inspector'}
+        title={minimized ? 'Show the details again' : 'Make the details smaller'}
         onClick={onToggleMinimized}
         className="flex size-5 shrink-0 items-center justify-center rounded border border-transparent text-aurora-text-muted transition-colors hover:border-aurora-border-strong hover:text-aurora-text-primary"
       >
@@ -909,7 +909,7 @@ function CallRows({
                 {params ? (
                   <>
                     <span className={cn(AURORA_BADGE_LABEL, 'text-aurora-text-muted')}>
-                      Redacted Params
+                      Inputs, secrets hidden
                     </span>
                     <CodeBlock value={params} />
                   </>
@@ -1062,12 +1062,12 @@ function McpUiResourcePanel({
         ) : (
           <div className="flex min-h-[220px] items-center justify-center px-5 text-center text-xs text-[#4a6872]">
             {state === 'loading'
-              ? 'Loading MCP UI...'
+              ? 'Loading the card…'
               : state === 'error'
-                ? 'Failed to load MCP UI resource.'
+                ? "The app's card could not be loaded."
                 : resourceReader
-                  ? 'MCP UI resource did not return HTML.'
-                  : 'MCP UI resource reader unavailable.'}
+                  ? "The app's card is empty."
+                  : "The app's card can't be shown here."}
           </div>
         )}
       </div>
@@ -1367,7 +1367,7 @@ function HistoryNote() {
       style={{ borderColor: HAIRLINE }}
     >
       <History className="size-3 shrink-0" strokeWidth={1.75} />
-      Result not retained in history — params and call outcomes only.
+      The result was not kept, only the inputs and whether each call worked.
     </p>
   )
 }
@@ -1406,7 +1406,7 @@ function CodeBlock({ value }: { value: string }) {
           setCopyError(null)
           if (!navigator.clipboard) {
             // Browsers withhold the clipboard from pages that are not served over HTTPS.
-            setCopyError('Clipboard access is unavailable in this browser.')
+            setCopyError('This browser does not allow copying.')
             return
           }
           void navigator.clipboard
@@ -1426,7 +1426,7 @@ function CodeBlock({ value }: { value: string }) {
               setCopyError(
                 error instanceof Error && error.message
                   ? error.message
-                  : 'Clipboard access is unavailable in this browser.',
+                  : 'This browser does not allow copying.',
               )
             })
         }}

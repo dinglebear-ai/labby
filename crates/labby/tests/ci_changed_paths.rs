@@ -1513,7 +1513,7 @@ fn ci_workflow_uses_changed_path_classifier_and_stable_gate() {
     let release = fs::read_to_string(repo_root().join(".github/workflows/release.yml"))
         .expect("read release workflow");
     assert!(
-        release.contains("skill --help") && release.contains("Read locally visible skills"),
+        release.contains("skill --help") && release.contains("Read the skills on this machine"),
         "Linux and macOS release artifacts must prove the compiled Skills surface"
     );
     let test_build_job = workflow

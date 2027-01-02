@@ -228,7 +228,7 @@ for (const [name, fetch, message] of [
   [
     'the server cannot be reached',
     async () => { throw new TypeError('Failed to fetch') },
-    'Unable to reach the authentication service. Try again.',
+    'The sign-in page could not be reached. Try again.',
   ],
   [
     'the accepted token yields no session',
@@ -253,7 +253,7 @@ test('marks the token invalid when a refusal carries no message', async () => {
   const view = await renderSignIn({ fetch: async () => new Response('', { status: 401 }) })
   try {
     await submitToken('wrongtoken')
-    await waitFor(() => assert.deepEqual(alertTexts(), ['Labby rejected that bearer token.']))
+    await waitFor(() => assert.deepEqual(alertTexts(), ['Labby did not accept that access token.']))
     assert.equal(tokenField().invalid, 'true')
   } finally {
     await view.unmount()
@@ -268,7 +268,7 @@ for (const status of [401, 403]) {
       await waitFor(() =>
         assert.deepEqual(alertTexts(), ['Labby accepted the exchange but did not create a browser session.']),
       )
-      assert.doesNotMatch(document.body.textContent ?? '', /no interactive browser sign-in method/)
+      assert.doesNotMatch(document.body.textContent ?? '', /can't sign in to this Labby from a browser yet/)
       assert.match(document.body.textContent ?? '', /Continue with sign-in provider/)
       assert.equal(tokenField().invalid, null)
     } finally {
@@ -282,7 +282,7 @@ const setupLink = `http://127.0.0.1/settings/?tab=core#setup_handoff=${'a'.repea
 test('says that the server is unreachable when a setup link cannot be checked', async () => {
   const view = await renderSignIn({ url: setupLink, fetch: async () => { throw new TypeError('Failed to fetch') } })
   try {
-    await waitFor(() => assert.deepEqual(alertTexts(), ['Unable to reach the authentication service. Try again.']))
+    await waitFor(() => assert.deepEqual(alertTexts(), ['The sign-in page could not be reached. Try again.']))
   } finally {
     await view.unmount()
   }
@@ -386,7 +386,7 @@ test('tries each setup link opened after a refused one and announces it again', 
     assert.ok(document.querySelector('[role="alert"]') !== first, 'a new alert replaces the previous one')
 
     await openInThisTab('setup_handoff=too-short')
-    await waitFor(() => assert.deepEqual(alertTexts(), ['This local setup link is invalid. Run setup again.']))
+    await waitFor(() => assert.deepEqual(alertTexts(), ['This setup link does not work. Run setup again.']))
     assert.equal(window.location.hash, '')
     assert.equal(requests, 2)
   } finally {
@@ -494,11 +494,11 @@ for (const [name, methods, unknown] of [
       const text = document.body.textContent ?? ''
       const retry = [...document.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Retry')
       if (unknown) {
-        assert.match(text, /Could not determine which sign-in methods are available/)
-        assert.doesNotMatch(text, /no interactive browser sign-in method/)
+        assert.match(text, /Labby can’t tell how you can sign in/)
+        assert.doesNotMatch(text, /can't sign in to this Labby from a browser yet/)
         assert.ok(retry)
       } else {
-        assert.match(text, /no interactive browser sign-in method/)
+        assert.match(text, /can't sign in to this Labby from a browser yet/)
         assert.equal(retry, undefined)
       }
       assert.doesNotMatch(text, /Continue with sign-in provider/)

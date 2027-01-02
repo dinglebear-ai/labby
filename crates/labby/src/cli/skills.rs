@@ -25,41 +25,41 @@ pub struct SkillsArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum SkillsCommand {
-    /// List caller-visible Agent Skills without loading their bodies.
+    /// List the Agent Skills you can see.
     List(SkillsListArgs),
-    /// Search Agent Skills by name, description, and metadata.
+    /// Search Agent Skills by name and description.
     Search(SkillsSearchArgs),
-    /// Show one skill entry by published URI.
+    /// Show one skill by its address.
     Get(SkillsUriArgs),
-    /// Read one manifest-bound skill file by published URI.
+    /// Read one file of a skill by its address.
     Read(SkillsUriArgs),
 }
 
 #[derive(Debug, Args)]
 pub struct SkillsListArgs {
-    /// Restrict results to one visible origin label.
+    /// Show only skills from this place.
     #[arg(long)]
     pub origin: Option<String>,
-    /// Maximum number of entries to return.
+    /// How many to show at most.
     #[arg(long)]
     pub limit: Option<usize>,
 }
 
 #[derive(Debug, Args)]
 pub struct SkillsSearchArgs {
-    /// Metadata search query.
+    /// What to search for.
     pub query: String,
-    /// Restrict results to one visible origin label.
+    /// Show only skills from this place.
     #[arg(long)]
     pub origin: Option<String>,
-    /// Maximum number of matches to return.
+    /// How many matches to show at most.
     #[arg(long)]
     pub limit: Option<usize>,
 }
 
 #[derive(Debug, Args)]
 pub struct SkillsUriArgs {
-    /// Published skill or skill-file URI.
+    /// Address of a skill or of one of its files.
     pub uri: String,
 }
 
@@ -163,10 +163,8 @@ mod tests {
             .render_long_help()
             .to_string();
         assert!(!help.contains("--project-id"));
-        assert!(help.contains(
-            "Local reads do not grant access to shared or private artifact-backed skills"
-        ));
-        assert!(help.contains("authenticated HTTP or MCP client"));
+        assert!(help.contains("Shared and private skills of your library are not shown here"));
+        assert!(help.contains("open those in an app that is signed in to Labby"));
     }
 
     #[tokio::test]

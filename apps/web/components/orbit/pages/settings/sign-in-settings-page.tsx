@@ -20,19 +20,19 @@ export function SignInSettingsPage(): React.ReactElement {
   const bearerOffer = mock ? false : bearer ? true : answered ? session.bearerLoginAvailable : undefined
   const methodLabel = (offer: boolean | undefined) => offer === true ? 'Available' : offer === false ? 'Not offered' : 'Not reported'
   const consoleLabel = mock ? 'Mock preview' : bearer ? 'API token' : session.status === 'authenticated' ? 'Browser session'
-    : session.status === 'unauthenticated' ? 'No browser session' : session.status === 'loading' ? 'Checking session…' : 'Session unavailable'
+    : session.status === 'unauthenticated' ? 'Not signed in here' : session.status === 'loading' ? 'Checking session…' : 'Sign-in state not known'
   return (
     <>
       <SettingsPageHead />
       <SettingsCard title="Sign-in providers">
         <SettingsRow
           label="Browser sign-in"
-          description="OAuth sign-in for operators in this browser."
+          description="You sign in through your browser."
           control={<OrbitBadge tone={browserOffer === true ? 'success' : 'neutral'}>{methodLabel(browserOffer)}</OrbitBadge>}
         />
         <SettingsRow
           label="Token sign-in"
-          description="Whether token sign-in is offered; token configuration is not reported."
+          description="Whether you can sign in with a token."
           control={<OrbitBadge tone={bearerOffer === true ? 'success' : 'neutral'}>{methodLabel(bearerOffer)}</OrbitBadge>}
         />
         <SettingsRow
@@ -41,11 +41,11 @@ export function SignInSettingsPage(): React.ReactElement {
           control={<SettingsValue>{consoleLabel}</SettingsValue>}
         />
         <SettingsRow
-          label="Provider configuration"
+          label="Sign-in providers"
           description="Provider client IDs and secrets are read-only in the browser and shown redacted."
           control={<Link href="/settings/advanced/" className="orbit-btn orbit-btn-outline">Open Advanced</Link>}
         />
-        <SettingsNotReported>This gateway does not report which OAuth providers are configured.</SettingsNotReported>
+        <SettingsNotReported>This Labby does not say which sign-in providers it uses.</SettingsNotReported>
       </SettingsCard>
     </>
   )

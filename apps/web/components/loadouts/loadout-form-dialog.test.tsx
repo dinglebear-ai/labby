@@ -57,7 +57,7 @@ test('loadout dialog preserves existing upstreams when gateway options are unava
     const loadingSave = await waitForSaveButton()
     assert.ok(loadingSave, document.body.innerHTML)
     assert.equal(loadingSave.disabled, false)
-    assert.match(document.body.textContent ?? '', /Loading gateway options/)
+    assert.match(document.body.textContent ?? '', /Loading choices/)
 
     await view.rerender(<LoadoutFormDialog {...base} gatewayOptionsError="Gateway options failed" />)
     assert.equal(saveButton()?.disabled, false)

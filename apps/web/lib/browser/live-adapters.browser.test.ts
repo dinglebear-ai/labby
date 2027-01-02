@@ -48,18 +48,18 @@ async function registerThroughUi(
   await dialog.getByLabel('Display name', { exact: true }).fill(displayName)
   await dialog.getByLabel('ID', { exact: true }).fill(id)
   if (kind === 'cli') {
-    const manifestField = dialog.getByLabel('Manifest path on the gateway host', { exact: true })
+    const manifestField = dialog.getByLabel('File on the machine that runs Labby', { exact: true })
     await manifestField.fill('relative.toml')
     assert.equal(await add.isEnabled(), false)
     await manifestField.fill(manifest!)
   } else {
-    await dialog.getByLabel('Specification path on the gateway host', { exact: true }).fill(spec!)
-    await dialog.getByLabel('API base URL', { exact: true }).fill(apiBase)
-    const operations = dialog.getByLabel('Allowed operation IDs', { exact: true })
+    await dialog.getByLabel('File on the machine that runs Labby', { exact: true }).fill(spec!)
+    await dialog.getByLabel('Address of the API', { exact: true }).fill(apiBase)
+    const operations = dialog.getByLabel('Operations to allow', { exact: true })
     await operations.fill(tool + ',' + tool)
     assert.equal(await add.isEnabled(), false)
     await operations.fill(tool)
-    assert.equal(await dialog.getByRole('switch', { name: 'Allow write operations' }).getAttribute('aria-checked'), 'false')
+    assert.equal(await dialog.getByRole('switch', { name: 'Allow operations that change things' }).getAttribute('aria-checked'), 'false')
   }
   assert.equal(await add.isEnabled(), true)
 
@@ -71,8 +71,8 @@ async function registerThroughUi(
   // A plausible but nonexistent host file passes local form validation.
   // The real server must refuse it without closing the dialog or probing.
   const sourceField = dialog.getByLabel(kind === 'cli'
-    ? 'Manifest path on the gateway host'
-    : 'Specification path on the gateway host', { exact: true })
+    ? 'File on the machine that runs Labby'
+    : 'File on the machine that runs Labby', { exact: true })
   const source = kind === 'cli' ? manifest! : spec!
   const missingSource = source.replace(/(\.[^.]+)$/, '-missing$1')
   let prematureTests = 0
@@ -128,7 +128,7 @@ async function registerThroughUi(
   const tools = await discovered.json() as Array<{ name: string } | string>
   assert.deepEqual(tools.map(entry => typeof entry === 'string' ? entry : entry.name), [tool])
   await dialog.waitFor({ state: 'hidden', timeout: 10_000 })
-  await page.getByText('Server added and connection verified', { exact: true }).last().waitFor({ state: 'visible', timeout: 10_000 })
+  await page.getByText('Server added, and it works', { exact: true }).last().waitFor({ state: 'visible', timeout: 10_000 })
   await serverIsVisible(page, displayName)
 
   // These explicit harness calls do not use the UI action client; pass the

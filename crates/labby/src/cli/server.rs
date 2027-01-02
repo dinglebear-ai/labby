@@ -11,35 +11,35 @@ pub struct ServerArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum ServerCommand {
-    /// List configured upstream servers and their reported state.
+    /// List your servers and how they are doing.
     List,
-    /// Get one configured upstream server.
+    /// Show one server.
     Get(GatewayGetArgs),
-    /// Add an upstream server and reconcile runtime state.
+    /// Add a server and connect to it.
     Add(GatewayAddArgs),
-    /// Patch only the supplied fields of an existing upstream server.
+    /// Change only the settings you give for a server.
     Set(GatewayUpdateArgs),
-    /// Remove an upstream server and reconcile runtime state.
+    /// Remove a server and disconnect it.
     Remove(GatewayRemoveArgs),
-    /// Actively test a configured upstream without saving changes.
+    /// Try a server without changing anything.
     Test(GatewayTestArgs),
-    /// Report all upstream runtime states, discovery counts, and stale processes.
+    /// Show how every server is doing, what it offers, and leftover processes.
     Status,
-    /// Enable an upstream for new sessions.
+    /// Turn on a server.
     Enable(super::server_lifecycle::ToggleArgs),
-    /// Disable an upstream, optionally cleaning up its processes.
+    /// Turn off a server, and clean up its processes if you want.
     Disable(super::server_lifecycle::ToggleArgs),
-    /// Reconnect an enabled upstream and clean up its old runtime.
+    /// Connect again to a server and clean up what ran before.
     Restart(super::server_lifecycle::RestartArgs),
-    /// Preview or clean up processes associated with one upstream.
+    /// Show or clean up the processes of one server.
     Cleanup(GatewayMcpCleanupArgs),
-    /// Authenticate one upstream, not the operator's Labby account.
+    /// Sign in to one server. This is not your Labby account.
     Auth(ServerAuthArgs),
-    /// Discover MCP configurations from installed editors without importing them.
+    /// Find servers set up in your editors, without adding them.
     Discover(GatewayDiscoverArgs),
-    /// Import discovered upstreams, disabled by default.
+    /// Add the servers that were found. They start turned off.
     Import(GatewayImportArgs),
-    /// Approve or reject discovered servers.
+    /// Approve or reject servers that were found.
     Pending(GatewayPendingArgs),
 }
 
@@ -51,24 +51,24 @@ pub struct ServerAuthArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum ServerAuthCommand {
-    /// Begin upstream OAuth and open the authorization URL unless --no-browser is set.
+    /// Start signing in to the server, and open its page unless --no-browser is set.
     Login(ServerLoginArgs),
-    /// Read the shared gateway credential status for one upstream.
+    /// Show the shared sign-in of one server.
     Status(GatewayGetArgs),
-    /// Clear one dedicated upstream credential. Shared provider revocation is under auth provider.
+    /// Remove the sign-in of one server. To take back a shared one, use auth provider.
     Logout(GatewayGetArgs),
 }
 
 #[derive(Debug, Args)]
 pub struct ServerLoginArgs {
     pub name: String,
-    /// Print the authorization URL instead of launching a browser.
+    /// Print the sign-in link instead of opening a browser.
     #[arg(long)]
     pub no_browser: bool,
-    /// Wait for OAuth completion.
+    /// Wait until the sign-in is done.
     #[arg(long)]
     pub wait: bool,
-    /// Bound OAuth completion with explicit units, such as 120s or 2m.
+    /// How long to wait for the sign-in, such as 120s or 2m.
     #[arg(long = "timeout", default_value = "120s", value_parser = crate::cli::duration::seconds)]
     pub wait_timeout_secs: u64,
 }
@@ -145,7 +145,7 @@ pub struct CodeArgs {
 pub enum CodeCommand {
     #[command(flatten)]
     Core(GatewayCodeCommand),
-    /// Preview and approve upstream metadata hints.
+    /// Look at hints about servers, and approve them.
     Hints(HintArgs),
 }
 
@@ -177,8 +177,8 @@ pub struct HintArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum HintCommand {
-    /// Generate and preview metadata suggestions before applying them.
+    /// Suggest hints and look at them before you use them.
     Preview(GatewayEnrichArgs),
-    /// Apply an explicitly approved, hash-bound metadata suggestion.
+    /// Use a hint that you approved, exactly as you saw it.
     Apply(GatewayEnrichApplyArgs),
 }

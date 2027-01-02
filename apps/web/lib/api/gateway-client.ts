@@ -67,7 +67,7 @@ export class GatewayApiError extends Error implements ServiceActionError {
  * backend reported it (`in_flight: true`) or this client never sent a second
  * request. The backend deduplicates per upstream; the UI must not re-queue. */
 export const RELOAD_IN_FLIGHT_MESSAGE =
-  'Server restart is already in progress; runtime status will update when it reconnects.'
+  'The server is already restarting. Its status updates when it is back.'
 
 /** The reason a completed restart's replacement did not connect, or undefined
  * when the returned view reports a connected upstream. The backend's
@@ -78,7 +78,7 @@ function reconnectFailureFromView(view: BackendGatewayView): string | undefined 
   if (view.runtime.connected ?? probe.connected) {
     return undefined
   }
-  return humanizeProbeError(probe.last_error, view.config) ?? probe.last_error ?? 'the upstream did not reconnect'
+  return humanizeProbeError(probe.last_error, view.config) ?? probe.last_error ?? 'the server did not come back'
 }
 
 export async function gatewayAction<T>(
@@ -110,7 +110,7 @@ async function fetchDiscovery(name: string, signal?: AbortSignal): Promise<Gatew
   ) => result.status === 'rejected'
     ? {
         code: `gateway_discovery_${kind}_unavailable`,
-        message: `${kind[0].toUpperCase()}${kind.slice(1)} discovery is unavailable for ${name}: ${result.reason instanceof Error ? result.reason.message : 'request failed'}. Other discovered capabilities remain usable.`,
+        message: `${kind[0].toUpperCase()}${kind.slice(1)} of ${name} could not be read: ${result.reason instanceof Error ? result.reason.message : 'request failed'}. Everything else still works.`,
         timestamp: new Date().toISOString(),
       }
     : undefined
@@ -398,7 +398,7 @@ export const gatewayApi = {
       }
       const message = result.error instanceof Error
         ? result.error.message
-        : 'Failed to load gateway row details'
+        : 'The details could not be loaded'
       return normalizeServerView({
         ...result.item,
         warnings: [
@@ -440,7 +440,7 @@ export const gatewayApi = {
     const assertCurrent = () => {
       signal?.throwIfAborted()
       if (context !== getBrowserSessionContextIdentity() || epoch !== getBrowserSessionEpoch() || url !== gatewayActionUrl()) {
-        throw new DOMException('Authority or gateway context changed', 'AbortError')
+        throw new DOMException('You signed in as someone else', 'AbortError')
       }
     }
     const results = await safeFanout(
@@ -487,7 +487,7 @@ export const gatewayApi = {
       if (signal?.aborted) throw result.error
       const message = result.error instanceof Error
         ? result.error.message
-        : 'Failed to load this server tool inventory'
+        : "This server's tools could not be loaded"
       return {
         ...result.item,
         warnings: [
@@ -508,7 +508,7 @@ export const gatewayApi = {
         .then((rows) => ({ rows }))
         .catch((error: unknown) => ({
           rows: [] as BackendGatewayMcpRuntimeView[],
-          warning: `Runtime diagnostics unavailable: ${error instanceof Error ? error.message : 'request failed'}. Gateway configuration and discovery remain usable.`,
+          warning: `What the process is doing can’t be shown: ${error instanceof Error ? error.message : 'request failed'}. The settings and tools still work.`,
         })),
     ])
     const gateway = await normalizeGatewaySnapshotView(
@@ -594,7 +594,7 @@ export const gatewayApi = {
           ? 'Server restarted successfully'
           : result.in_flight
             ? RELOAD_IN_FLIGHT_MESSAGE
-            : 'Server restart is still running; runtime status will update when it reconnects.',
+            : 'The server is still restarting. Its status updates when it is back.',
       previous_tool_count: before.runtime.tool_count,
       new_tool_count: result.gateway?.runtime.tool_count ?? before.runtime.tool_count,
     }

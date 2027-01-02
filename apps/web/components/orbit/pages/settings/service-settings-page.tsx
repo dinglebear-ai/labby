@@ -16,17 +16,17 @@ export function ServiceSettingsPage(): React.ReactElement {
       <SettingsCard title="Service">
         <SettingsRow
           label="Service"
-          description="The gateway process answering this console."
+          description="The Labby that answers this page."
           control={
             health.error ? <OrbitBadge tone="error">Unreachable</OrbitBadge>
               : !data ? <SettingsValue>{health.isLoading ? 'Checking…' : 'Not reported'}</SettingsValue>
                 : <OrbitBadge tone={status === 'ok' || status === 'healthy' ? 'success' : 'warn'}>{status ?? 'unknown'}</OrbitBadge>
           }
         />
-        <SettingsRow label="Process" description="Process ID on the gateway host." control={<SettingsValue>{data?.pid ?? 'Not reported'}</SettingsValue>} />
+        <SettingsRow label="Process" description="Its process number on the computer that runs Labby." control={<SettingsValue>{data?.pid ?? 'Not reported'}</SettingsValue>} />
         <SettingsRow label="Uptime" description="Time since the process started." control={<SettingsValue>{typeof data?.uptime_s === 'number' ? connectionAge(data.uptime_s) : 'Not reported'}</SettingsValue>} />
-        <SettingsRow label="Mode" description="How the gateway is serving." control={<SettingsValue>{data?.mode ?? 'Not reported'}</SettingsValue>} />
-        <SettingsRow label="Update" description="Updates install on the gateway host; the browser cannot update or restart it." control={<SettingsValue>labby host update</SettingsValue>} />
+        <SettingsRow label="Mode" description="How Labby is running." control={<SettingsValue>{data?.mode ?? 'Not reported'}</SettingsValue>} />
+        <SettingsRow label="Update" description="Update it on the computer that runs Labby. This page can’t update or restart it." control={<SettingsValue>labby host update</SettingsValue>} />
       </SettingsCard>
     </>
   )

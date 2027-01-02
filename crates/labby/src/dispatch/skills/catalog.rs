@@ -7,7 +7,7 @@ const ORIGIN_PARAM: ParamSpec = ParamSpec::optional(
 );
 
 const URI_PARAM: ParamSpec =
-    ParamSpec::required("uri", "string", "Published skill or skill-file URI");
+    ParamSpec::required("uri", "string", "Address of a skill or of one of its files");
 
 pub(crate) const ACTIONS: &[ActionSpec] = &[
     ActionSpec::new("help", "Show this action catalog", "Catalog"),

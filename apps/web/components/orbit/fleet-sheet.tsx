@@ -37,7 +37,7 @@ export function FleetSheet() {
         columns={columns}
         rows={model.agents}
         rowKey={(agent) => agent.id}
-        empty={reads.clients === 'failed' || reads.calls === 'failed' ? 'Clients could not be read.' : loading ? 'Loading the fleet…' : 'No clients have called this gateway in the last hour.'}
+        empty={reads.clients === 'failed' || reads.calls === 'failed' ? 'The apps could not be read.' : loading ? 'Loading the map…' : 'No app has used Labby in the last hour.'}
       />
     </div>
   )

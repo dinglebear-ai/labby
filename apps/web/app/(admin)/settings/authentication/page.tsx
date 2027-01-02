@@ -46,7 +46,7 @@ export default function AuthenticationPage(): React.ReactElement {
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted || isAbortError(err)) return
-        setError(`Authentication settings: ${err instanceof Error ? err.message : 'load failed'}`)
+        setError(`Sign-in settings: ${err instanceof Error ? err.message : 'load failed'}`)
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false)
@@ -70,8 +70,7 @@ export default function AuthenticationPage(): React.ReactElement {
       <div role="alert" className="flex gap-2 text-[11.5px] text-aurora-error">
         <ShieldAlert className="size-4 shrink-0" />
         <span>
-          Only a configured administrator (an email listed in LABBY_AUTH_ADMIN_EMAIL) can manage
-          administrators and allowed users. Platform administration alone does not grant this.
+          Only the main admin, whose email is in LABBY_AUTH_ADMIN_EMAIL, can change who is allowed.
         </span>
       </div>
     </>)
@@ -80,17 +79,17 @@ export default function AuthenticationPage(): React.ReactElement {
   return (
     <>
       <SettingsPageHead />
-      <h2 className="sr-only">Authentication settings</h2>
+      <h2 className="sr-only">Sign-in settings</h2>
       {loading ? (
         <div className="flex items-center gap-2 text-[11.5px] text-aurora-text-muted">
-          <Loader2 className="h-4 w-4 animate-spin" /> loading authentication settings
+          <Loader2 className="h-4 w-4 animate-spin" /> loading sign-in settings
         </div>
       ) : null}
       {error ? <p role="alert" className="text-[11.5px] text-destructive">{error}</p> : null}
       {settings ? (
         <SettingsScalarSection
           title="Administrators"
-          description="Everyone listed here gets full admin access after signing in. Changes apply after a restart. Only the operator (a listed administrator or a local operator credential) can save them."
+          description="Everyone in this list can change everything after they sign in. Changes work after a restart. Only an admin in this list, or someone on the computer that runs Labby, can save them."
           section="authentication"
           state={settings}
           fields={fields}

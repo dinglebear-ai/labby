@@ -13,8 +13,8 @@ import { getErrorMessage } from '@/lib/utils'
 type ImportChip = 'all' | 'pending' | 'removed'
 
 const IMPORT_SKIP_LABELS: Record<string, string> = {
-  already_configured: 'already configured',
-  conflict: 'configuration conflicts with an existing server',
+  already_configured: 'already added',
+  conflict: 'you already have a server with this name',
   tombstoned: 'previously removed; restore it to import again',
 }
 
@@ -51,10 +51,10 @@ export function ImportsPage() {
       setScanError(null)
       if (announce) {
         const pending = found.filter((server) => importStatus(server).chip === 'pending').length
-        toast.success(`${found.length} configs found, ${pending} available to import`)
+        toast.success(`${found.length} servers found, ${pending} available to import`)
       }
     } catch (error) {
-      const message = getErrorMessage(error, 'Failed to scan MCP configs')
+      const message = getErrorMessage(error, 'Labby could not look for servers')
       setScanError(message)
       if (announce) toast.error(message)
     } finally {
@@ -74,10 +74,10 @@ export function ImportsPage() {
         if (outcome.imported.length) toast.warning(message)
         else toast.error(message)
       } else if (outcome.skipped.length || !outcome.imported.length) toast.info(message)
-      else toast.success(`${outcome.imported.length} servers imported disabled`)
+      else toast.success(`${outcome.imported.length} servers imported and off`)
       await scan(false)
     } catch (error) {
-      toast.error(getErrorMessage(error, 'Failed to import MCP configs'))
+      toast.error(getErrorMessage(error, 'The servers could not be imported'))
     } finally {
       setImporting(false)
     }
@@ -87,10 +87,10 @@ export function ImportsPage() {
     setImporting(true)
     try {
       const gateway = await restoreImportTombstone(server)
-      toast.success(`${gateway.name} restored disabled`)
+      toast.success(`${gateway.name} is back, and off`)
       await scan(false)
     } catch (error) {
-      toast.error(getErrorMessage(error, 'Failed to restore MCP config import'))
+      toast.error(getErrorMessage(error, 'The import could not be undone'))
     } finally {
       setImporting(false)
     }
@@ -106,7 +106,7 @@ export function ImportsPage() {
   const columns: OrbitColumn<DiscoveredMcpServer>[] = [
     { id: 'server', label: 'Server', width: '1.4fr', render: (server) => <OrbitCellName icon={<Server />} tone="warn" mono>{server.name}</OrbitCellName> },
     { id: 'found', label: 'Found in', width: '1.6fr', render: (server) => <span className="orbit-mono orbit-muted" title={`${server.source_client} · ${server.source_path}`}>{server.source_path}</span> },
-    { id: 'transport', label: 'Transport', width: '.8fr', render: (server) => <span className="orbit-muted" title={server.transport === 'http' ? server.url_preview : server.command_preview}>{server.transport}</span> },
+    { id: 'transport', label: 'Connection type', width: '.8fr', render: (server) => <span className="orbit-muted" title={server.transport === 'http' ? server.url_preview : server.command_preview}>{server.transport}</span> },
     { id: 'status', label: 'Status', width: '1fr', render: (server) => { const status = importStatus(server); return <OrbitBadge tone={status.tone}>{status.label}</OrbitBadge> } },
   ]
 
@@ -117,18 +117,18 @@ export function ImportsPage() {
         <OrbitPageHead
           eyebrow="Gateway"
           title="Import queue"
-          sub="Servers found in local MCP client configs. Imports arrive disabled until you enable them from Servers."
+          sub="Servers that other apps on this machine use. What you import stays off until you turn it on under Servers."
           actions={<>
             <OrbitButton icon={scanning ? <Loader2 className="animate-spin" /> : <ScanSearch />} disabled={scanning || importing} onClick={() => void scan(true)}>Scan again</OrbitButton>
-            <OrbitButton tone="primary" icon={<Check />} aria-label="Import all MCP configs" disabled={importing || scanning || pending.length === 0} onClick={() => void runImport()}>Import all</OrbitButton>
+            <OrbitButton tone="primary" icon={<Check />} aria-label="Import all servers" disabled={importing || scanning || pending.length === 0} onClick={() => void runImport()}>Import all</OrbitButton>
           </>}
         />
 
-        {scanError ? <OrbitBanner title="Scanning MCP configs failed." action={<OrbitButton onClick={() => void scan(true)}>Try again</OrbitButton>}>{scanError}</OrbitBanner> : null}
+        {scanError ? <OrbitBanner title="Labby could not look for servers." action={<OrbitButton onClick={() => void scan(true)}>Try again</OrbitButton>}>{scanError}</OrbitBanner> : null}
         {result ? (
           <OrbitBanner title={`${result.imported.length} imported, ${result.skipped.length} skipped, ${result.errors.length} failed.`} action={<OrbitButton tone="ghost" onClick={() => setResult(null)}>Dismiss import results</OrbitButton>}>
             {[
-              result.imported.length ? `Imported disabled: ${result.imported.map((item) => item.config.name).join(', ')}.` : '',
+              result.imported.length ? `Imported, and off: ${result.imported.map((item) => item.config.name).join(', ')}.` : '',
               ...result.errors.map((item) => `${item.name}: ${item.message}.`),
               ...result.skipped.map((item) => `${item.name}: skipped — ${IMPORT_SKIP_LABELS[item.reason] ?? item.reason}.`),
             ].filter(Boolean).join(' ')}
@@ -149,7 +149,7 @@ export function ImportsPage() {
         />
 
         {discovered === null ? (
-          <OrbitCard><p className="orbit-empty">{scanning ? 'Scanning local MCP client configs…' : 'MCP configs have not been scanned yet.'}</p></OrbitCard>
+          <OrbitCard><p className="orbit-empty">{scanning ? 'Looking for servers in other apps…' : 'Labby has not looked yet.'}</p></OrbitCard>
         ) : (
           <OrbitTable
             columns={columns}
@@ -158,11 +158,11 @@ export function ImportsPage() {
             rowLabel={(server) => `${server.name}, ${importStatus(server).label}`}
             trailing={(server) => {
               const status = importStatus(server)
-              if (status.chip === 'pending') return <button type="button" className="orbit-icon-btn" aria-label={`Import ${server.name}`} title="Import disabled" disabled={importing} onClick={() => void runImport([server.name])}><Download size={16} aria-hidden="true" /></button>
-              if (status.chip === 'removed') return <button type="button" className="orbit-icon-btn" aria-label={`Restore ${server.name}`} title="Restore disabled" disabled={importing} onClick={() => void restore(server)}><RotateCcw size={16} aria-hidden="true" /></button>
+              if (status.chip === 'pending') return <button type="button" className="orbit-icon-btn" aria-label={`Import ${server.name}`} title="Import, turned off" disabled={importing} onClick={() => void runImport([server.name])}><Download size={16} aria-hidden="true" /></button>
+              if (status.chip === 'removed') return <button type="button" className="orbit-icon-btn" aria-label={`Restore ${server.name}`} title="Bring back, turned off" disabled={importing} onClick={() => void restore(server)}><RotateCcw size={16} aria-hidden="true" /></button>
               return null
             }}
-            empty={rows.length === 0 ? 'No MCP servers were found in local client configs.' : undefined}
+            empty={rows.length === 0 ? 'No servers found in other apps.' : undefined}
           />
         )}
       </div>

@@ -13,7 +13,7 @@ export function CatalogArtifactsPage() {
         <OrbitPageHead
           eyebrow="Catalog · Library"
           title="Artifacts"
-          sub="Everything in your library, private and shared. Create, import, validate, activate and archive revisions."
+          sub="Everything in your library, private and shared. Make, import, check, turn on and archive versions."
         />
         <SkillLibraryPageContent />
       </div>
