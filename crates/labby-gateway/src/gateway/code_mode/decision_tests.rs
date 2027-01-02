@@ -42,3 +42,22 @@ fn only_shortlisted_metadata_is_sent() {
     assert!(payload("find", &entries[..1], &r).is_none());
     assert!(payload(&"a".repeat(2049), &entries, &r).is_none());
 }
+
+#[test]
+fn exact_name_or_path_but_never_hidden_or_partial() {
+    let entries = ["list_clients", "delete_client"]
+        .map(|n| CatalogDescriptor::tool("wifi", n, "", None, None));
+    let allowed = std::collections::BTreeSet::from([entries[0].id.as_str()]);
+    for q in ["list_clients", " WIFI.list_clients "] {
+        assert!(exact_visible_tool(q, &entries, &allowed));
+    }
+    for q in [
+        "list",
+        "clients",
+        "connected clients",
+        "delete_client",
+        "wifi.delete_client",
+    ] {
+        assert!(!exact_visible_tool(q, &entries, &allowed));
+    }
+}

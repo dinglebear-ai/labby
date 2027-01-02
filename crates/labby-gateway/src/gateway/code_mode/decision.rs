@@ -51,6 +51,22 @@ pub(super) fn query_text(query: &str) -> String {
     }
 }
 
+/// Never use a hidden catalog entry to decide whether to skip inference.
+pub(super) fn exact_visible_tool(
+    query: &str,
+    entries: &[CatalogDescriptor],
+    allowed: &std::collections::BTreeSet<&str>,
+) -> bool {
+    let q = query.trim();
+    let qualified = q.contains('.');
+    entries.iter().any(|entry| {
+        entry.kind == labby_codemode::CodeModeCatalogKind::Tool
+            && allowed.contains(entry.id.as_str())
+            && (q.eq_ignore_ascii_case(&entry.name)
+                || (qualified && q.eq_ignore_ascii_case(&entry.discovery_path())))
+    })
+}
+
 fn payload(query: &str, entries: &[CatalogDescriptor], rows: &[(String, f32)]) -> Option<Value> {
     if !(2..=LIMIT).contains(&rows.len()) || query.len() > 2048 {
         return None;

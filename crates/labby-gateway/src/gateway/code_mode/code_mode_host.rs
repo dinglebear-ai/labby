@@ -1328,6 +1328,13 @@ impl CodeModeHost for GatewayManager {
         if !self.semantic_search_available().await {
             return Ok(Vec::new());
         }
+        let allowed_ids = semantic_candidate_ids(&render.entries, scope, kinds);
+        if allowed_ids.is_empty()
+            || (super::decision::port().is_some()
+                && super::decision::exact_visible_tool(&query, &render.entries, &allowed_ids))
+        {
+            return Ok(Vec::new());
+        }
         // Semantic ranking warms embeddings on demand over the FULL render
         // using the same fingerprint and entry set as catalog discovery;
         // ranking is then restricted to exactly the entry subset the
@@ -1344,7 +1351,6 @@ impl CodeModeHost for GatewayManager {
         if vectors.is_empty() {
             return Ok(Vec::new());
         }
-        let allowed_ids = semantic_candidate_ids(&render.entries, scope, kinds);
         if !vectors
             .iter()
             .any(|(id, _)| allowed_ids.contains(id.as_str()))

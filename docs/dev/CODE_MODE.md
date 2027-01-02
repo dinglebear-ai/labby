@@ -340,7 +340,8 @@ embedding endpoint and set `LABBY_CODE_MODE_D1_PORT` to the port of a trusted
 local llama.cpp System One server running Liquid d1. Restart the gateway.
 The port is read once. Leave it unset to retain the original search behavior.
 
-In this mode, documents include discovery paths and short descriptions, and
+In this mode, exact visible tool names and discovery paths skip inference.
+For other searches, documents include discovery paths and short descriptions, and
 the query includes a retrieval instruction. The gateway sends the query and
 up to 20 already-visible candidate labels to `127.0.0.1` over HTTP. It does
 not send schemas, credentials from the gateway configuration, or tool results.
