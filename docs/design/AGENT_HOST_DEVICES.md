@@ -1,10 +1,12 @@
 ---
 title: "Add a Device over SSH"
 created: "2026-12-25"
-updated: "2026-12-31"
+updated: "2027-01-02"
 ---
 
 # Add a Device over SSH
+
+This page explains how Labby installs itself on another machine over SSH, so that you can run agents there.
 
 An administrator adds another machine from Labby's web UI. The only thing done
 beforehand is that this Labby's OS user can sign in to the machine with an SSH

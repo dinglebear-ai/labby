@@ -1,91 +1,58 @@
 ---
-title: "File Stash"
+title: "Stash, a place for your files"
 created: "2026-09-05"
-updated: "2026-12-31"
+updated: "2027-01-02"
 ---
 
-# File Stash
+# Stash, a place for your files
 
-File Stash is Labby's built-in service for personal- or Team-scoped arbitrary
-files owned by an authenticated principal or one explicitly selected Team. Labby owns the local metadata and
-blob lifecycle, so this capability meets the built-in-service exception. An
-explicitly configured remote target never falls back to File Stash.
+Stash is where Labby keeps files for you and your agents: text, pictures, pages an agent made, anything. Each person has their own, and a Team can have one too. Agents reach it as a tool, and you reach it on the Stash page and in the desktop app.
 
-This document is the normative File Stash contract. File Stash is registered on Linux
-and is available through authenticated HTTP, generic service
-dispatch, MCP resources, and the web UI. Unsupported platforms omit the service
-rather than advertising handlers that cannot honor its filesystem contract.
+What you can do with it:
 
-## Boundary and non-goals
+- save, read, search, move, compare and delete files
+- keep [older versions](#older-versions) of a file you save again
+- share a file with a person, or make a [public link](#public-links) to it
+- find what [your agents made](#the-agents-space)
+- [get told](#watching-a-folder) when a file lands in a folder
 
-File Stash stores principal-owned files organized in virtual folders. It is not the retired Agent
-Artifact Manager. V1 has no components, revisions, workspaces, component kinds,
-providers, push/pull, deployment targets, Marketplace forks, drift detection,
-directory import/export, or implicit synchronization. The archived Stash docs
-are historical evidence only and must not be used as an implementation pattern.
-The versions of [agents' artifacts](#agents-artifacts) are the one exception: a short
-history that Labby writes and nobody edits, publishes or merges.
+Stash works when Labby runs on Linux. Elsewhere Labby leaves it out and doesn't offer something that can't work. If you told Labby to use another Labby, it never falls back to the Stash on this computer.
 
-## Identity and isolation
+This page is also the contract for people who build on Stash: where it says must or never, the code has to follow. The code and some messages call it File Stash.
 
-Network and stdio operations consume the middleware-derived canonical
-`VerifiedIdentity` and ask the existing AccessStore to resolve its
-`PrincipalLink` to the durable AccessStore `PrincipalId`. File Stash does not
-derive, hash, cache, or migrate a parallel principal namespace. The private
-in-process peer is the sole exception: its host-controlled metadata may carry a
-pre-resolved `access_principal_id`, which AccessStore must confirm is still
-active before Stash authorization. Network and stdio transports never trust a
-serialized principal ID. MCP must preserve caller
-authorization through `resolve_caller_authorization`; it must never fall back to
-trusted-local identity. Static bearer, Unix-peer, and trusted-local stdio
-credentials work only when their stable local `PrincipalLink` is explicitly
-mapped to an active service/bootstrap Principal in AccessStore. Missing,
-ambiguous, inactive, or unavailable resolution fails closed before any filename,
-object, grant, quota, or recipient lookup. Observability actor keys are not
-authorization identities.
+## What Stash isn't
 
-Personal is the compatibility default and retains the historical durable
-principal key. Team operations require explicit `owner_kind=team` plus an
-opaque Team ID (HTTP uses the corresponding `X-Labby-Owner-*` headers; browser
-downloads use same-origin query parameters because links cannot attach
-headers). Labby resolves current Team capability before lookup, and mutations
-and opened downloads re-observe authority at their final boundary. Team members
-may read Team files; Team administrators may manage them according to the fixed
-role templates. Removing membership blocks new opens without affecting the
-caller's personal files. Durable Team keys are type-prefixed, so no principal
-or Team identifier can alias another owner's quota or objects. The
-per-surface selector list, including the MCP `_meta` owner selection, is in
-[Selecting the authority context](../access-control/MULTI_USER_AUTHORITY.md#selecting-the-authority-context).
+Stash holds files in folders. It has no releases, workspaces, publishing, syncing with other places, or import and export of whole folders. An older feature with the name Stash, the Agent Artifact Manager, is gone. Its old docs are history only, and must not be used as a pattern.
 
-Grant recipients are selected by a validated opaque AccessStore `PrincipalId`
-from an authoritative, non-enumerating identity-selection surface, never by
-email or display name. The owner and grantee IDs are in the same AccessStore
-namespace. V1 rejects self-grants and duplicate active grants. Credential
-rotation that keeps the same resolved Principal preserves access; a link change,
-issuer change, or deleted/deactivated recipient denies access and never silently
-retargets a grant.
+The one thing that looks similar is the history of [what agents show](#agents-artifacts): a few older versions that Labby writes by itself and nobody edits, publishes or merges.
 
-## Object and filename contract
+## Whose files they are
 
-Each upload receives a random opaque file ID. The canonical reference is:
+Before Stash looks up anything, Labby finds out who is asking, and matches that sign-in to one person in its list of people. If there is no match, more than one, or the person is turned off, Stash refuses before it looks for a name, file, share or limit.
+
+- Stash has no list of people of its own and must not make one up from a sign-in.
+- Apps and `labby mcp` can't simply say who they are. Only Labby itself can hand over a person it has already found, and the person's record must still be active.
+- MCP must keep the caller's permissions (`resolve_caller_authorization`), and never treat a caller as the local owner.
+- A fixed token, a Unix socket or local stdio works only if it is linked to an active person or service.
+- The names that appear in logs never decide who someone is.
+
+**Your own files and a Team's.** Without saying anything, you work in your own Stash. For a Team's, pass `owner_kind=team` and the Team's ID. Over HTTP that is the matching `X-Labby-Owner-*` headers, and for downloads in the browser the address itself, because a link can't carry headers. Labby checks what you may do in the Team before it looks anything up, and again at the last moment of a change or download. Members can read a Team's files, and Team admins can manage them as their role allows. Someone who leaves the Team can't open its files any more, and keeps their own. A person and a Team can never get hold of each other's files or space by having the same ID. All the ways to choose, also over MCP, are in [Selecting the authority context](../access-control/MULTI_USER_AUTHORITY.md#selecting-the-authority-context).
+
+**Sharing.** You share with a person from Labby's list, by their ID and never by an email address or a name. You can't share with yourself, or twice with the same person. If someone changes their token but stays the same person in Labby's list, they keep access. If their sign-in is linked to somebody else, or they are deleted or turned off, they lose it, and a share never moves to another person.
+
+## Addresses and names of files
+
+Each file gets a random ID. Its address is:
 
 ```text
 stash://me/files/{opaque_file_id}
 ```
 
-`me` is a fixed authorization-context authority label, not an ownership
-namespace embedded in the URI. The opaque ID selects one object; each read then
-authorizes the resolved caller as its owner or an active grantee. The exact same
-URI therefore works for owner and grantee. It stays bound to that one object
-until deletion; rename and move preserve it, and a later upload never reuses it. Only saving
-the same name again changes what the URI returns: the file then holds the new content, and
-what it held before stays reachable as an older version (see
-[Older versions](#older-versions)).
-Owner and shared files with equal display names remain unambiguous.
+`me` is always there and doesn't say whose file it is. The ID picks one file, and each read checks that you own it or that it is shared with you. So the same address works for the owner and for the people they share with. It stays the same until the file is deleted, also when you rename or move it, and no later file ever gets it. Only saving the same name again changes what it returns: the new content. The old content stays as an [older version](#older-versions). Two files with the same name, one yours and one shared with you, can't be mixed up.
 
 List, search, metadata, save, rename, move, and `stash.read_text` (in `file`)
-return `owner_ref` with each file, so a caller can tell which files belong to
-the same owner without learning who that is. An upload answer and MCP
+return `owner_ref` with each file. It is a code that tells you which files belong to
+the same owner without saying who that is. An upload answer and MCP
 `resources/list` do not carry it; read it with `stash.metadata`. It is an HMAC of
 the caller's scope and the file's owner, keyed by the Stash's private
 `snapshot-id`:
@@ -97,31 +64,23 @@ the caller's scope and the file's owner, keyed by the Stash's private
   Personal and Team views, so compare codes only within one scope;
 - it is not a principal ID, and no action accepts it.
 
-Treat `snapshot-id` and its copy inside `metadata.sqlite3` as secrets. Anyone who
-has the value can check a guessed principal ID against an `owner_ref`.
+Keep `snapshot-id` and its copy inside `metadata.sqlite3` secret. Anyone who
+has the value can check whether a guessed person fits an `owner_ref`.
 
 Anyone can share a file into any folder name, so a client that groups shared
 files by folder or filename must group them by `owner_ref` too.
 
-MCP clients select a Team-owned resource view per request with the
-`ai.dinglebear.labby/stashOwner` request `_meta` object, for example
-`{"kind":"team","id":"team-id"}`. Omitting it (or selecting
-`{"kind":"personal"}`) uses the caller's Personal Stash. This is only a
-scope selector: Labby resolves the verified identity and rechecks current Team
-membership and read capability before listing or opening any resource.
+An MCP app chooses a Team's files for each request with
+`ai.dinglebear.labby/stashOwner` in `_meta`, for example
+`{"kind":"team","id":"team-id"}`. Without it, or with
+`{"kind":"personal"}`, it gets the caller's own. This only chooses: Labby still checks who is asking and whether they are in the Team and may read, before it lists or opens anything.
 
-The client filename is display metadata only and never becomes a storage path.
-For multipart input, take only the final path component after splitting the raw
-filename on both `/` and `\\`, in that order before Unicode normalization; this
-turns browser values such as `C:\\fakepath\\report.pdf` into `report.pdf`.
-Normalize that component to Unicode NFC, then reject an empty value, `.`/`..`,
-controls, remaining separators, NUL, invalid UTF-8, or more than 255 UTF-8 bytes.
-An owner cannot have two live files with the same case-folded normalized name
-in the same folder. Pending uploads also reserve that name. The same filename
-may exist in different folders. The owner saving or
-uploading a name again replaces that file's content and keeps the previous content
-as an older version. Every other collision returns `conflict`: renames, moves, and
-one-time links never overwrite, and neither does a save with `replace: false`.
+A file's name is only for showing. It never becomes a path on the disk.
+
+- From an upload form, Labby takes only the last part of the name, after splitting it at `/` and then at `\\`. So `C:\\fakepath\\report.pdf` from a browser becomes `report.pdf`.
+- It brings the name into one Unicode form (NFC). Then it refuses an empty name, `.` and `..`, control characters, slashes that are left, NUL, broken UTF-8, and more than 255 bytes of UTF-8.
+- One owner can't have two files with the same name in one folder. Upper and lower case count as the same. An upload that is still running holds its name already. In different folders the same name is fine.
+- If you save or upload a name again, the file gets the new content and keeps the old as an older version. Any other clash answers `conflict`. Renaming, moving and one-time links never write over a file, and neither does a save with `replace: false`.
 
 ## The agents' space
 
@@ -181,8 +140,7 @@ Personal Stash of the chat's owner, into the folder `agents/artifacts`.
   is shown again. An artifact of a deleted item comes back as a new item when it is
   shown again.
 
-Unix-peer and other owners need the same active AccessStore principal as for any
-other Stash operation, which is checked again before the content is written.
+The owner has to be an active person in Labby's list, as for everything in Stash. Labby checks that again before it writes.
 
 ## Agent access
 
@@ -197,27 +155,23 @@ switch off a file that is on, but cannot find one that is off to switch it on. A
 name that such a file holds still answers `conflict`, and `stash.stats` counts it.
 
 Every file starts on, also an agent's artifact. Artifacts that were saved while they
-started off stay as they are.  This is a filter by surface, not by credential: a program
-that calls the HTTP API with the owner's credential reads what the owner can.
+started off stay as they are.  This setting only covers MCP: a program
+that calls the HTTP API with the owner's sign-in reads what the owner can.
 
-A Loadout can hold agents on its route to [listed files](../guides/SKILLS_AND_LOADOUTS.md#loadouts-of-single-items).
+A Loadout can hold agents on its route to [listed files](../guides/SKILLS_AND_LOADOUTS.md#choose-single-things).
 Every other file then does not exist there, and saving, uploading and watching are
 refused. Listing a file does not turn its `agent_access` on.
 
 ## Context documents and repo folders
 
 Use `stash.save_text` to save exact UTF-8 Markdown or plain text from a ChatGPT
-conversation. It returns file metadata and the stable MCP resource URI. Documents
-are private in the caller's Personal Stash by default; an explicit Team selector
-or grant uses the same existing Stash authorization rules.
+conversation. It returns file metadata and the stable MCP resource URI. A document is private in your own Stash, unless you choose a Team or share it.
 
 Where Code Mode serves the `labby` namespace (see
 [Code Mode](../dev/CODE_MODE.md)), Stash is the Code Mode `labby::stash` tool
 for callers with a verified identity on a native transport; elsewhere the
-router stays on `tools/list`. Each call runs with the
-original request's context, so Stash receives the caller's identity; direct
-calls to the native `stash` tool keep working. Stash is excluded from the
-context-free `__in_process__` synthetic peers.
+router stays on `tools/list`. Each call runs as the person who made the request. Direct
+calls to the `stash` tool keep working. Labby's internal `__in_process__` connections, which have no person, don't get Stash.
 
 ```json
 {
@@ -233,31 +187,27 @@ context-free `__in_process__` synthetic peers.
 
 Pass the returned `stash://me/files/{id}` URI to Codex or another agent using the
 same Labby identity. MCP `resources/read` returns saved Markdown as native text
-with `text/markdown`, or plain text with `text/plain`. `stash.read_text` is a tool
-fallback: it returns at most 16 KiB of UTF-8 content plus `next_cursor`; continue
-with the same URI and that cursor until it is null. Every continuation rechecks
-file access, and answers `conflict` when the file got a new version meanwhile: start
-again without a cursor. Every other file is a binary MCP resource that carries its
-own media type; saving text explicitly selects text resource behavior.
+with `text/markdown`, or plain text with `text/plain`. `stash.read_text` is a tool that does the same for apps without resources: it returns at most 16 KiB of text plus `next_cursor`. Call it again
+with the same address and that cursor until it is null. Each call checks
+access again, and answers `conflict` when the file got a new version meanwhile: start
+again without a cursor. Every other file is a binary MCP resource with its
+own media type.
 
-Documents are capped at 512 KiB and also consume ordinary Stash quota. The save
-result contains metadata, not an echo of the content. To save a revision, save
+A document can have at most 512 KiB, and counts toward your space like any file. The answer
+to a save describes the file and doesn't repeat its content. To save a revision, save
 the same name again: what the document held stays as an older version.
-Content remains untrusted passive context, not executable instructions or a
-rendered inline preview. If a request is interrupted, list/search before retrying;
-a save may have completed even when the client did not receive its result.
+What a document says is information for an agent, never an instruction to follow. If a save is interrupted, list or search before you try again:
+it may have worked even though the app got no answer.
 
-`folder` is optional display metadata. Omit it when saving to use Unfiled (`""`).
-Use repo names such as `dinglebear-ai/labby`, or arbitrary folders such as
-`research`. Slash-separated segments support organization without creating host
-directories. Paths normalize to Unicode NFC, are case-sensitive, and reject
-controls, backslashes, empty segments, `.`/`..`, or more than 1,024 UTF-8 bytes
-(255 bytes per segment). A folder does not change ownership, grants, or the URI.
-Empty folders are not persisted; `stash.folders` lists only folders with visible
-files and their file counts, with a bounded continuation cursor.
+`folder` is optional. Without it, a file is in Unfiled (`""`).
+Use the name of a repository, such as `dinglebear-ai/labby`, or any other name, such as
+`research`. Slashes make folders inside folders, which exist only in Stash and not on the disk. Upper and lower case matter here. Labby brings names into one Unicode form (NFC), and refuses
+control characters, backslashes, empty parts, `.` and `..`, and more than 1,024 bytes of UTF-8
+(255 for each part). A folder doesn't change who owns a file, who can see it, or its address.
+There are no empty folders: `stash.folders` lists the ones with files you can see, and how many, page by page.
 
-`stash.list` and `stash.search` accept an exact `folder` filter. Omission searches
-all visible folders; `""` selects only Unfiled. `stash.move` accepts `file_id` and a
+`stash.list` and `stash.search` accept an exact `folder` filter. Without it they look in
+all folders you can see; `""` means only Unfiled. `stash.move` accepts `file_id` and a
 destination `folder`, including `""`. The web UI offers folder selection, uploads
 into the selected folder, moving owned files through their Manage dialog,
 deleting a chosen folder's files after one confirmation, picture thumbnails and
@@ -266,19 +216,20 @@ downloads drawn from a local blob; SVG files are never drawn.
 HTTP listing accepts `?folder=...`; folder enumeration is `GET /v1/stash/folders`.
 Binary HTTP uploads accept the percent-encoded `X-Labby-Stash-Folder` header.
 
-Labby does not infer a current local repository from a ChatGPT connection and
-does not write into a Git checkout. An agent that knows its checkout can identify
-the repository from its Git remote and pass that folder when saving/searching;
-ChatGPT can use a repository or folder named in the conversation. Without that
-context, use Unfiled and move the document later. Folder organization and saved
-content survive a Labby restart. The schema v3 migration retains existing files,
-reservations, quotas, and grants as Unfiled binary objects. The schema v4 migration
-adds expiry, one-time links, and who saved a file; no existing file gets an expiry.
-Schema v5 adds agents' artifacts, their versions, and agent access, and changes no
-existing file. Schema v6 lets a file keep the versions that a later save replaced, and
-adds the text index; the text of existing files is indexed in the background after the
-upgrade. Schema v7 adds public links and makes no existing file public. Older binaries cannot open an upgraded database, so rollback requires a
-matching backup.
+Labby doesn't know which repository you are working on, and doesn't write into one. An agent in a checkout can take the
+name from its Git remote and use it as the folder when it saves or searches.
+ChatGPT can use a name from the conversation. Otherwise, save to Unfiled and move the document later. Files and folders stay when Labby restarts.
+
+What changed in the database, in case you update from an older version:
+
+- Version 3 adds folders and types. Files, running uploads, limits and shares from before stay, as binary files in Unfiled.
+- Version 4 adds files that delete themselves, one-time links, and who saved a file. No file from before gets an end date.
+- Version 5 adds agents' artifacts, their versions, and agent access, and changes no file.
+- Version 6 keeps what a later save replaced, and adds the search inside text. Files from before are added to that search in the background.
+- Version 7 adds public links. No file from before becomes public.
+
+ An older Labby can't open a database that a newer one has changed, so to go back you need a
+backup from before. See [Before you update Labby](#before-you-update-labby).
 
 ## Pictures and other files
 
@@ -633,21 +584,19 @@ Public links need Labby's public address like one-time links do. A reverse proxy
 its own sign-in in front of Labby must let `/s/` through, and for domain limits also the
 provider's callback, such as `/auth/google/callback`. Request logs replace the address.
 
-### Upgrading existing Stash state
+### Before you update Labby
 
-Before upgrading, block client traffic, let uploads finish, and stop the owning
-Labby service. Check that `pending_uploads` is empty, then copy the **entire**
-Stash root with ownership and permissions preserved: `metadata.sqlite3` and any
-WAL/SHM files, `blobs/`, `tmp/`, and `snapshot-id`. Retain the previous binary.
-Copying the database alone does not provide a restorable Stash snapshot.
+1. Keep apps away from Labby, let uploads finish, and stop the Labby service that owns this Stash.
+2. Check that the table `pending_uploads` is empty.
+3. Copy the **entire** Stash folder, with its owners and permissions: `metadata.sqlite3` and any
+WAL/SHM files, `blobs/`, `tmp/`, and `snapshot-id`. A copy of the database alone can't bring your files back.
+4. Keep the old Labby program.
 
-Start the qualified new binary while client traffic remains blocked and wait
-until `/ready` answers 200 without `file_stash_unavailable` in `degraded`; with
-that code the Stash is blocked although the process serves. Run the following
-read-only comparison, replacing both absolute paths with the upgraded and preserved roots. This procedure requires
-zero pending uploads so restart recovery cannot change the baseline. Every
-difference count must be zero; version must be `7`, integrity must be `ok`, and
-the foreign-key check must return no rows. Ignore `incorrect_legacy_defaults` when
+Start the new Labby while apps are still kept away, and wait
+until `/ready` answers 200 without `file_stash_unavailable` in `degraded`. With
+that code, Labby runs but the Stash doesn't. Then compare the new folder with your copy. This only reads. Put your own two paths in. It only works if no upload was running, because Labby tidies those up when it starts. Every
+count of differences must be zero, the version must be `7`, integrity must be `ok`, and
+the foreign-key check must show no rows. Ignore `incorrect_legacy_defaults` when
 the backup is schema v3 or later, which already had folders and text types, and
 `unexpected_expiries` when it is schema v4 or later, which already had expiry.
 
@@ -708,12 +657,11 @@ SQL
 cmp /absolute/stash/snapshot-id /absolute/backup/snapshot-id
 ```
 
-Verify authenticated listing and an existing binary resource before reopening
-client traffic. If verification fails, stop the new service, preserve the
-upgraded root separately, restore the complete matching backup, restore the
-previous binary, then start it and verify readiness the same way. Never point an
-older binary at v7 state. Once client writes resume, restoring the pre-upgrade backup
-discards subsequent changes; preserve the upgraded state for recovery.
+Sign in, list your files and open one before you let apps back in. If something is wrong, stop the new Labby, keep
+its Stash folder somewhere else, put the whole copy back, put the
+old program back, start it, and check in the same way. Never start an
+older Labby on a version 7 database. Once people have saved new files, going back to the copy
+loses them, so keep the newer folder too.
 
 ## Older versions
 
@@ -863,51 +811,35 @@ whose two folders are always there. A path can be listened to before anything is
 when that happens in it or below it, and for `stash://me/shared` when a file that others
 share changes or is no longer shared. Read or list the address again then.
 
-## Operations and metadata
+## What you can do, and the rules
 
-Stash supports upload, text and file save, text read, picture view and compare, one-time links, folder watches, folder enumeration and moves, list/search,
-metadata read, download, delete, grant create, grant list, and grant revoke. Lists are cursor-paginated in stable
-`created_at DESC, file_id DESC` order. Search matches a case-insensitive substring
-of the normalized display name against every visible file, so a page holds only
-matches and a null cursor means there are no more. With `in: "content"` it
-matches the text inside stored documents instead (see Search inside documents).
-The stats response defines:
+Lists come page by page, newest first (`created_at DESC, file_id DESC`). Search looks for your text anywhere in the names of
+all files you can see, and upper or lower case makes no difference. A page holds only
+matches, and when the cursor is null there are no more. With `in: "content"` it
+looks [inside the text](#search-inside-documents).
 
-- `owned_file_count`: committed, non-deleted files owned by the caller;
-- `owned_shared_file_count`: those owned files with at least one currently
-  active, non-expired grant (one file counts once regardless of grant count);
-- `owned_committed_bytes`: persisted bytes of committed, non-deleted owned files
-  and of their older versions;
-- `owned_reserved_bytes`: declared bytes held by the caller's pending uploads;
-- `quota_used_bytes` and `quota_bytes`: what counts against the caller's quota,
-  including 8 KiB per file and per kept older version, and that quota.
+`stash.stats` answers:
 
-The mock's **Shared** summary card is `owned_shared_file_count`, not grant count
-or files shared with the caller. All stats come from one authoritative snapshot,
-not UI aggregation.
+- `owned_file_count`: how many files you own;
+- `owned_shared_file_count`: how many of them you share with at least one person.
+  A file counts once, however many people see it;
+- `owned_committed_bytes`: the size of your files and of their older versions;
+- `owned_reserved_bytes`: what your running uploads have asked for;
+- `quota_used_bytes` and `quota_bytes`: how much of your space is used,
+  including 8 KiB for each file and each older version, and how much you have.
 
-Rename, move, delete, version restore, agent access, grant creation, and grant revocation stage their metadata
-inside an unpublished transaction and revalidate the caller's selected owner
-authority immediately before commit. Rejection or an authority-check timeout
-rolls back metadata, name claims, grants, and quota changes. The owned operation
-finishes that check even if its requesting transport disconnects. Authority
-validation spans separate Access and Stash stores; this is not a cross-database
-transaction.
+The number under **Shared** on the Stash page is `owned_shared_file_count`. It isn't the number of shares, or of files that others share with you. All numbers are read together, at one moment, and the page doesn't add anything up itself.
 
-Delete is destructive. It takes exactly one of `file_id`, `file_ids`, and
-`folder` (the files the owner has in exactly that folder), and
-atomically removes the metadata rows and their cascade-owned grants in one
-metadata transaction, for all of the files or none. Delete and revoke prevent all new opens immediately.
-Authorization is snapshot-on-open: a stream whose authorized regular-file handle
-was already opened may finish, while later opens fail. Physical reclamation may
-be asynchronous, but a deleted object never becomes newly readable. Upload and
-grant creation mutate state but are not destructive. Shared action metadata is the only source for
-`requires_admin` and `destructive`; surface adapters must not reclassify them.
+**Changes.** Renaming, moving, deleting, going back to a version, turning agents on or off, and sharing are prepared first and only take effect after Labby has checked once more that the caller may do this. If not, or if the check takes too long, everything stays as it was. The check is finished even if the app has gone away. The list of people and the Stash are two databases, so this isn't one single transaction.
 
-Over MCP, a person confirms each delete and each new grant through the client's
-form elicitation. The question names what it covers: the filename, size, and
-folder, or the count, total size, and first names for several files, and for a
-grant the recipient. An answer counts only for the very files it was asked about.
+**Deleting** can't be undone. It takes exactly one of `file_id`, `file_ids`, and
+`folder` (your files in exactly that folder), and removes all of the files with their shares, or none. After deleting or ending a share, nobody can open the file any more. A download that had already started may finish. The bytes may leave the disk a little later, but nobody can read them again.
+
+Uploading and sharing change something but don't count as destructive. Which actions need an admin (`requires_admin`) and which are `destructive` is written in one place, the shared list of actions. HTTP, MCP and the web page must not decide that differently.
+
+**When Labby asks first.** Over MCP, a person confirms each delete and each new share in their app. The question names what it is about: the filename, size, and
+folder, or for several files how many, their size together and the first names, and for a
+share the person it is for. An answer counts only for the very files it was asked about.
 If a file joined or left the folder in the meantime, nothing happens and the next call asks
 again. A call that cannot succeed fails without a question. HTTP callers and the web UI act for a
 signed-in person and are not asked here.
@@ -929,31 +861,25 @@ address to give, and a client without form elicitation cannot delete or share.
 be shared with by name, and answers each `principal_id` and `display_name`. Like the
 search on the Stash page, it is for administrators.
 
-Grants are explicit, read-only, and bind one file to one grantee AccessStore
-`PrincipalId`. Revocation is effective for the next open, including an already
-discovered URI; it does not abort a stream opened under an earlier valid
-snapshot. V1 does not expire grants or permit re-sharing. The only bearer links
-are the short-lived one-time links above.
+A share is for one file and one person, and only for reading. When you end it, the person can't open the file again, even if they know its address. A download that is running finishes. Shares have no end date, and the person can't pass them on. To give a file to someone without an account, use a [one-time link](#one-time-links) or a [public link](#public-links).
 
-## Limits and backpressure
+## Limits
 
-Defaults are intentionally conservative for a local operator service:
-
-| Limit | Default | Configurable maximum |
+| Limit | Default | The most you can set |
 | --- | ---: | ---: |
-| file bytes | 100 MiB | 1 GiB |
-| principal committed plus reserved bytes | 1 GiB | 100 GiB |
-| instance committed plus reserved bytes | 10 GiB | 1 TiB |
-| live files per principal | none | any |
-| live files per instance | none | any |
+| one file | 100 MiB | 1 GiB |
+| one person's files, with running uploads | 1 GiB | 100 GiB |
+| everybody's files together, with running uploads | 10 GiB | 1 TiB |
+| number of files for one person | none | any |
+| number of files for everybody | none | any |
 | file saved in one action call | 8 MiB | fixed |
 | list page | 50 | 200 |
 | search query | 128 UTF-8 bytes | 1,024 bytes |
-| request-header bytes | 16 KiB | 64 KiB |
-| grant recipients returned per page | 50 | 200 |
+| headers of a request | 16 KiB | 64 KiB |
+| people a file is shared with, per page | 50 | 200 |
 | MCP resource read | 10 MiB | 25 MiB |
 
-Bytes, not a file count, bound a Stash. Set `max_live_files_per_principal` or
+The size counts, not the number of files. Set `max_live_files_per_principal` or
 `max_live_files_per_instance` only if you want a count limit as well. Each stored
 file also counts as 8 KiB against both quotas, for its metadata and the rest of
 its last disk block, so many tiny files cannot outgrow them. So does each older version that a
@@ -970,26 +896,17 @@ size is bounded by the quotas alone.
 
 The janitor removes the records of revoked grants after 30 days.
 
-The runtime also bounds concurrent uploads per principal (2) and instance (8),
-instance downloads/disk reads (16), MCP resource reads (4), and database blocking
-work (one 64-entry queue). Defaults may be lowered. Implementations must provide
-bounded maxima for every exposed override and reject invalid startup config.
+At the same time, Labby takes 2 uploads from one person and 8 from everybody, 16 downloads, and 4 MCP resource reads. 64 pieces of database work can wait. You can set these lower. For people who work on the code: every limit that can be set must have a maximum, and Labby must refuse to start with a value that isn't allowed.
 
-Uploads require exactly one valid `Content-Length`, reject any unsupported
-`Transfer-Encoding`, and require absent or `identity` `Content-Encoding`.
-Absent, malformed, duplicate, understated, overstated, or body-mismatched lengths
-are rejected. The runtime reserves exactly the declared bytes transactionally,
-checks the incremental byte count while reading, and compares the final persisted
-byte count exactly to `Content-Length` before publication. Upload and download
-idle and total deadlines default to 30 seconds and 10 minutes, respectively.
+**Uploads** must say how large they are, with exactly one correct `Content-Length`. Labby refuses an upload without it, with two, or with a different number of bytes than it says, and also a `Transfer-Encoding` it doesn't support or a `Content-Encoding` other than `identity`. It sets that much space aside, counts while it reads, and compares again before the file appears. An upload or download ends when nothing moves for 30 seconds, and after 10 minutes in any case. These are defaults.
 
-Both download deadlines run beside the response, so they also end a download
-whose client has stopped reading. An HTTP download is idle when, for
+**Downloads.** Both time limits also end a download
+whose app has stopped reading. An HTTP download is idle when, for
 `download_idle_seconds`, the HTTP layer has taken no more of the file and the
 client has acknowledged none of what is still queued on its connection. The
 check runs every tenth of that period, so a stalled download ends at most about
 a tenth late. A slow client that keeps reading is not idle; only the total
-deadline bounds it. The client's queue is visible on Linux for HTTP/1.1 over
+deadline bounds it. Labby can see that queue on Linux for HTTP/1.1 over
 TCP. For HTTP/2, Unix-socket listeners, and clients behind a reverse proxy,
 progress is what the connection's other end takes: over a Unix socket, a client
 too slow to make room in the socket buffer for a whole idle period is ended.
@@ -1001,58 +918,30 @@ client that resumes receives what was buffered, fewer bytes than declared, and
 the connection closes. A download also returns its file and slots as soon as its
 last byte is handed to the HTTP layer.
 
-Pending reservations expire after 30 minutes. An upload that fails does not wait
-for that: it releases its name and quota before the error is returned, or leaves
-them to the next janitor pass if the metadata writer stays unavailable. Finishing
-or releasing an admitted upload waits at least five seconds for that writer
-before it gives up as `busy`. A
-bounded janitor processes at most 100 expired items per pass with exponential
-backoff capped at five minutes; the cap cannot be shorter than the normal
-janitor interval. Permit or queue saturation returns a retryable
-`busy` error; quota exhaustion returns `quota_exceeded` and is not retried until
-state or limits change.
+**Cleaning up.** Space that an upload has set aside is free again after 30 minutes. A failed upload gives back its name and space right away, or at the next cleaning round if the database can't be written. Finishing an upload waits at least five seconds for the database before it gives up with `busy`. A cleaning round handles at most 100 things. After failures the rounds come less often, up to five minutes apart and never more often than normal.
 
-## Storage, durability, and content safety
+**What an app should do.** `busy` means that too much is going on: try again. `quota_exceeded` means that there is no space left: trying again doesn't help until something is deleted or a limit changes.
 
-Metadata is durable SQLite state under Labby's configured state root. Blobs use
-opaque storage names beneath a dedicated root. Startup validates the root and
-every existing ancestor without following links, rejects symlinks/reparse points
-and insecure ownership or permissions, and creates missing descendants with
-owner-only permissions. All create/read/delete/reconcile operations are
-descriptor-relative beneath the validated root and no-follow. They accept only
-regular-file handles, create temporary and final blob names exclusively, and
-reject links, reparse points, devices, sockets, FIFOs, or other special files at
-every lifecycle stage.
+## How files are stored
 
-SQLite and the filesystem cannot commit atomically. Upload therefore uses an
-explicit crash-consistent state machine: (1) commit `pending` metadata and quota
-reservation; (2) stream to an exclusively created temp file, verify the exact
-length, fsync the file, exclusively publish the opaque blob, then fsync the blob
-directory; (3) commit metadata as `committed`; and (4) release the reservation.
-Only `committed` rows with a verified regular blob are readable. Restart recovery
-reconciles pending publication state before readiness: it completes or rolls back
-pending rows, releases orphaned reservations, and fails closed on ambiguous state.
-After readiness, a cancellation-aware background scrub checks committed blobs and
-removes unreferenced temp/blob files in bounded batches. A missing, resized, or
-unreadable blob, an unremovable file, or an entry Labby did not create is logged
-by its ID or name and skipped; it does not stop the pass. While a committed blob
-is missing, unreferenced blobs are kept and a warning is logged: the metadata may
-then be older than the files beside it. Restoring the missing blob, or deleting
-the file that lost it, ends that. Save a copy of the blobs folder first: once
-no committed blob is missing, the next pass removes the blobs it had kept. Reads independently verify
-the selected blob before opening it, so a database/blob mismatch remains an
-`integrity_error`, never an empty or missing file, while the scrub is in progress.
+Names, folders, shares and versions are in a SQLite database in Labby's folder. The contents are in files with random names (`blobs/`) in a folder of their own.
 
-Startup opens and validates the root and database, then performs crash-critical
-pending-upload reconciliation in a background lifecycle task. Readiness and
-every Stash operation fail closed with a recovering/unavailable state until
-that pass finishes. Its cursor is durably checkpointed after each bounded batch,
-so an interrupted process resumes without replaying completed entries. Once the
-runtime becomes ready, committed-blob verification and orphan hygiene continue
-as non-critical background work; opened blobs still verify their expected size.
-Synchronous descriptor-relative filesystem batches run on the blocking pool.
-A recovery error changes the runtime to a blocked state and prevents the janitor
-from starting.
+At startup Labby checks that folder and every folder above it. It refuses links and folders that others may change, and makes missing folders for its own user only. Everything it then creates, reads or deletes goes through that checked folder and never follows a link. It only ever works with normal files, never writes over an existing name, and refuses links, devices, sockets, pipes and other special files at every step.
+
+**If the computer stops in the middle of an upload.** A database and a folder can't change in one step, so an upload has four:
+
+1. Write it down as `pending` and set the space aside.
+2. Save the bytes to a new temporary file, check their number, make sure they are on the disk, and give the file its final name.
+3. Mark it as `committed`.
+4. Give back the space that was set aside.
+
+Only a `committed` file whose bytes are there can be read. At the next start Labby finishes or undoes what was pending, and gives back space that belongs to nothing. If it can't tell what happened, it blocks the Stash and doesn't guess.
+
+**The check in the background.** Once Labby is ready, it goes through the stored files in small steps and removes ones that belong to nothing. If a file is missing, has another size, can't be read or removed, or wasn't made by Labby, the log names it and the check goes on.
+
+While the content of a listed file is missing, Labby removes nothing and logs a warning, because then the database may be older than the files beside it. That ends when you bring the missing content back, or delete the file that lost it. **Copy the `blobs/` folder before you do that**: once nothing is missing any more, the next check removes what it had kept. Every read also checks its own file first. So a mismatch is always an `integrity_error`, and never an empty file or one that seems to be gone.
+
+**At startup** Labby opens the folder and the database and then sorts out unfinished uploads. Until that is done, Labby isn't ready and Stash refuses everything. It remembers how far it got, so if it is interrupted, it goes on from there. If this fails, the Stash is blocked and no cleaning starts.
 
 Metadata is created only while `blobs/` is empty; any entry there counts. If
 `metadata.sqlite3` is missing, zero-length, or has no schema while `blobs/` is
@@ -1065,26 +954,19 @@ created only together with new metadata, so metadata without it is blocked too.
 of the gateway back: `/ready` answers 200 with `status: "degraded"` and the code
 `file_stash_unavailable`, and Stash operations answer `service_unavailable`.
 
-SQLite mutations retain one serialized transactional writer. Query-only work is
-distributed across a bounded four-connection read pool, with shared queue and
-deadline admission, so unrelated reads can overlap without weakening write
-ordering or overload behavior.
+Only one thing at a time writes to the database. Up to four can read at once, and share the same queue and time limits.
 
-File content is untrusted and plaintext at rest in v1. Operators must include
-both database and blob directories in a consistent backup and restrict host
-access; restore must preserve their shared generation. Encryption at rest,
-malware scanning, content preview/rendering, deduplication, and
-remote replication are deferred. HTTP downloads use attachment disposition with
+**What you should know about safety.** Files are stored **without encryption**, and Labby doesn't scan them for viruses. Limit who can use the computer. Your backup has to hold the database and `blobs/` from the same moment, and you have to bring both back together. Labby also doesn't merge identical files or copy them to another place.
+
+Downloads are always offered as a file to save, with
 an escaped ASCII-safe quoted `filename` fallback plus an RFC 5987 `filename*`,
 `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, a Content Security
 Policy of `default-src 'none'; sandbox`, private no-store caching, and a generic
-binary media type. Header construction replaces control characters, quotes, and
-path separators that cannot be represented safely. The web UI never executes,
-frames, or previews uploaded content inline.
+binary media type. Characters in the name that aren't safe in a header (control characters, quotes, slashes) are replaced.
 
 ### Restoring a blocked Stash
 
-The startup log names the reason: `file stash runtime initialization blocked`
+The log from the start names the reason: `file stash runtime initialization blocked`
 with `MetadataMissing`, `Corrupt`, `BackupMismatch`, or another cause. The stored
 files are still in `blobs/`. Keep them there until the Stash is ready again:
 
@@ -1112,41 +994,24 @@ still be read from the copy by content; names, owners, and folders were only in 
 metadata. To start empty, move the whole Stash root aside, never only the
 database.
 
-## Surfaces and errors
+## Where Stash is available, and its errors
 
-File Stash is default `gateway-host` functionality on supported platforms with
-authenticated HTTP, generic service action metadata/tool dispatch, MCP resource
-reads, and the web UI. It has no bespoke clap tree. Feature slices agree: a
-surface is absent when its owning runtime is not compiled or available, rather
-than advertising a handler that fails later.
+Stash is part of the normal build (`gateway-host`). You reach it over HTTP with a sign-in, as a tool and as MCP resources, and on the web page. It has no commands of its own in the `labby` program. Where a build leaves Stash out, it isn't offered at all, so nothing fails later.
 
-The v1 durable runtime is available only where Labby can anchor SQLite and blob
-operations to verified directory handles. Linux is the currently qualified
-target. Android, macOS, Windows, and other unsupported targets fail initialization
-closed and must not register or advertise File Stash until a sanctioned
-handle-relative implementation exists; the rest of `gateway-host` remains
-available.
+It works only on Linux for now, because it needs a way to tie every file operation to a folder that was checked. On Android, macOS, Windows and others, Labby must not offer Stash until there is such a way for them. Everything else in Labby works there.
 
-Apart from the one-time links, every Stash route is under `/v1/stash/*` and remains behind the ordinary `/v1` authentication,
-host/origin, and authorization middleware. Cookie-authenticated mutations also
-require the shared CSRF validation. No loopback, multipart, download, or MCP
-adapter bypass is permitted. HTTP streams large bodies without JSON/base64 wrapping. MCP resource reads apply
-the lower MCP ceiling and return `quota_exceeded` when the object is too large;
-clients use HTTP download for larger files. Stable agent error kinds are
+Except for the addresses of one-time and public links, everything is under `/v1/stash/*`, behind the same sign-in and checks as the rest of `/v1`. Changes from a browser also need the CSRF token. Nothing may go around this, also not on the same computer, for uploads, downloads or MCP. Large files go over HTTP as they are. MCP has a lower limit and answers `quota_exceeded` for a larger file: download that one over HTTP.
+
+The kinds of error are
 `invalid_param`, `not_found`, `conflict`, `quota_exceeded`, `busy`,
-`service_unavailable`, and `integrity_error`. Authorization failures and probes
-of another principal's object or grant use the same non-enumerating `not_found`
-shape. Authentication failures occur before service dispatch. Every error keeps
-the shared agent error envelope and HTTP mapping; raw paths, identity material,
-filenames, authorization values, and file content are excluded from logs.
+`service_unavailable`, and `integrity_error`. If you may not see a file, the answer is the same `not_found` as for a file that doesn't exist. A missing sign-in is refused before Stash is asked. Errors have the same form as everywhere in Labby. Logs never contain paths, filenames, file contents, or anything about a person's sign-in.
 
-A failed MCP `resources/read` carries the same envelope in the JSON-RPC error
-`data`, with the requested URI as `uri` and `resource` and with
+A failed MCP `resources/read` has the same form in the `data` of its error, with the address as `uri` and `resource` and with
 `side_effects: none_expected`:
 
 | `kind` | When | `recovery.action` |
 | --- | --- | --- |
-| `not_found` | the URI is malformed, the file does not exist, or the caller may not read it | `rediscover` |
+| `not_found` | the address isn't right, the file doesn't exist, or the caller may not read it | `rediscover` |
 | `quota_exceeded` | the file is over the MCP read limit | `reduce_work` |
 | `busy` | no read capacity became free in time | `retry_later` |
 | `integrity_error` | the stored bytes do not match the file's metadata | `inspect_and_escalate` |
@@ -1155,10 +1020,9 @@ A failed MCP `resources/read` carries the same envelope in the JSON-RPC error
 
 The three `not_found` cases have the same code, message, and data apart from the
 caller's own URI, so a read does not reveal whether a file exists. A failed
-`resources/list` or `resources/templates/list` carries the envelope without a URI.
+`resources/list` or `resources/templates/list` has the same form without an address.
 
-Each HTTP download request that reaches the handler writes one terminal
-`action=stash.download` event:
+The log has one `action=stash.download` line for each HTTP download that got past the checks:
 
 | Outcome | `result` | `kind` | `byte_count` |
 |---|---|---|---|
@@ -1177,3 +1041,17 @@ sent. A blob that grew after it was opened is detected only when the extra bytes
 arrive in the same read as the last declared ones. Otherwise the download ends at
 the declared size as a `success`; the extra bytes are never sent. Downloads always
 return the whole file; `Range` headers are ignored.
+
+## For people who work on Stash's code
+
+These rules are the exact version of what the sections above explain. `scripts/check-retired-features.sh` checks that they stay.
+
+- **What it is for:** Stash keeps personal- or Team-scoped arbitrary files. It is not the old Agent Artifact Manager.
+- **What it must not become:** it has no components, revisions, workspaces, component kinds, providers, push or pull, or deployment targets. The versions of [agents' artifacts](#agents-artifacts) are the one exception: a short history that Labby writes and nobody edits, publishes or merges.
+- **Whose files they are:** an owner, and a person you share with, is always an AccessStore `PrincipalId`. Stash must never make its own kind of ID, or find a person by email or name.
+- **How an upload is kept safe,** since the database and the disk can't change in one step:
+  1. Labby must first commit `pending` metadata and reserve the space.
+  2. It writes the file to a temporary place, checks the length, makes sure it is on the disk, and moves it to its final place.
+  3. Only then may it commit metadata as `committed`. Files without that mark can't be read.
+  4. It releases the reserved space.
+- **What counts as destructive:** Delete is destructive. Upload and grant creation mutate state but are not destructive. The shared list of actions decides this, and no surface may say otherwise.

@@ -1,10 +1,12 @@
 ---
 title: "Inbound Identity Provider Contract"
 created: "2026-09-05"
-updated: "2026-12-23"
+updated: "2027-01-02"
 ---
 
 # Inbound Identity Provider Contract
+
+This page explains how people sign in to Labby with Google, Authelia or another provider, and which rules keep that safe.
 
 **Status:** Implemented
 **Scope:** `labby-auth` interactive human login

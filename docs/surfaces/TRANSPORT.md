@@ -1,12 +1,14 @@
 ---
 title: "Transport Contract"
 created: "2026-07-30"
-updated: "2026-12-25"
+updated: "2027-01-02"
 ---
 
 # Transport Contract
 
-Labby supports three MCP transports over one execution layer: stdio, streamable
+An app can reach Labby's MCP server in 3 ways. This page describes each of them, and how the app signs in.
+
+Labby supports three MCP transports over one shared layer: stdio, streamable
 HTTP over TCP, and streamable HTTP over a Unix-domain socket. Transport choice
 does not change the catalog, schemas, envelopes, or destructive-op policy.
 
@@ -111,7 +113,7 @@ are not idle, however long they last.
 
 ### Direct stdio proxy
 
-`labby proxy <child>` is a separate foreground transport adapter. It exposes
+`labby proxy <child>` is a separate foreground transport adapter. It offers
 only that child over a stateless Streamable HTTP router bound to `127.0.0.1`.
 Tailscale Serve may publish the loopback router, but the aggregate Labby
 catalog and `/v1/*` APIs are not mounted on the proxy endpoint.
@@ -156,11 +158,11 @@ This section describes Labby **serving** MCP over a Unix socket. Gateway
 **upstreams** that Labby connects to over Unix sockets use the same HTTP
 client as HTTP upstreams and the same bounded discovery, auth, cancellation,
 response-limit, health, and reprobe policies as other gateway transports. See
-[UPSTREAM.md — Unix-Socket Upstream](../services/UPSTREAM.md#unix-socket-upstream).
+[Unix sockets in the server guide](../services/UPSTREAM.md#unix-socket-upstream).
 
 ## Authentication
 
-- Operator/admin routes use the configured bearer or OAuth mode.
+- Admin routes use the configured bearer or OAuth mode.
 - The downstream MCP endpoint uses the stateless `2026-07-28` lifecycle as its
   primary contract. Its legacy `initialize` compatibility path declares and
   preserves every SDK-known historical protocol version it genuinely adapts,
@@ -188,11 +190,11 @@ CSRF protections. Do not make a route public merely to simplify browser calls.
 
 ## Unsupported Legacy Shapes
 
-The hosted runtime does not expose Fleet/node WebSockets, node enrollment APIs,
+The hosted runtime does not offer Fleet/node WebSockets, node enrollment APIs,
 Marketplace preview routes, ACP session endpoints, old Agent Artifact Manager
 APIs, or MCP Registry compatibility endpoints. Their historical transport
 contracts remain in Git history.
-On Linux, File Stash exposes authenticated routes beneath
+On Linux, File Stash offers authenticated routes beneath
 `/v1/stash`; its bounded upload/download behavior and identity requirements are
 specified in [STASH.md](../services/STASH.md). Unsupported platforms omit these
 routes rather than mounting a handler that fails after dispatch.

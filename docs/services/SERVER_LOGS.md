@@ -1,82 +1,55 @@
 ---
-title: "Server Logs Service"
+title: "Labby's log"
 created: "2026-08-18"
-updated: "2026-12-25"
+updated: "2027-01-02"
 ---
 
-# Server Logs Service
+# Labby's log
 
-The `server_logs` service reads and filters Labby's own server-process logs. It does not ingest syslog, collect fleet logs, or act as a general host log aggregator.
+Labby writes down what it does. You can read that log in the web page, with `labby logs`, or through the `server_logs` service. It holds only Labby's own messages, and not those of your other programs or servers. Reading it needs admin access (`lab:admin`).
 
-The generated [action catalog](../generated/action-catalog.md) is authoritative for the exact action schema.
+## Where the files are
 
-## Surfaces
+Labby writes one file a day. It uses the first of these folders that is set, and `labby logs` looks in the same place:
 
-`server_logs` is always available through CLI, MCP, and HTTP API. The query action requires `lab:admin`.
-
-## Log Directory
-
-Labby writes daily files to the first of these that is set, and `labby logs`
-reads the same directory:
-
-1. `LABBY_LOG_DIR` in the process environment
-2. `LABBY_LOG_DIR` in the installation's `.env`
+1. `LABBY_LOG_DIR` in the environment
+2. `LABBY_LOG_DIR` in Labby's `.env`
 3. `[log].dir` in `config.toml`
-4. `$LABBY_HOME/logs` when `LABBY_HOME` names an existing installation, so that
-   separate installations keep separate logs, as the packaged Linux service does;
-   else `~/.local/share/labby/logs`
+4. `$LABBY_HOME/logs`, when `LABBY_HOME` names a Labby that is set up, so that each Labby has its own log. The packaged Linux service does this. Otherwise it is `~/.local/share/labby/logs`.
 
-Use an absolute path. A relative one starts at each process's own working
-directory, and `~` is not expanded. A blank `LABBY_LOG_DIR` counts as not set.
+Give the full path. A relative one would start wherever each program was started, and `~` doesn't work. An empty `LABBY_LOG_DIR` counts as not set.
 
-Restart the daemon after changing it. A value set only in the service manager's
-environment is not visible to `labby logs` in your shell; keep it in `.env` when
-both should use it.
+Restart Labby after you change it. If you set it only for the service, `labby logs` in your terminal doesn't know about it. Put it in `.env`, and both use it.
 
-## Querying Logs
+## Read it on the web page
 
-`server_logs.query` supports bounded filtering by fields including log level, tracing target, service, action, error kind, free-text query, file, result limit, and maximum scan bytes.
+The Logs page and the Logs tab of a server show the newest 250 lines that match, and the log drawer shows 50. They look for new ones every 5 seconds. The button on the page and the tab stops that for a while.
 
-For HTTP GET query filters, `levels` is a single comma-separated parameter. The singular `level` and plural `levels` filters cannot be combined. POST and the other action surfaces use the existing array for `levels`. Repeating the GET parameter is not supported.
+- A line stays where it is, open and with the keyboard on it, as long as it is among those lines. When newer ones push it out, it goes. Pause to keep it. Screen readers only hear about new lines.
+- The names of the columns stay at the top while you scroll, and never cover the line you reach with the keyboard.
+- On a phone there is no column for the source. Open a line to see it.
+- Enter or Space opens and closes a line, and on the copy button copies it. If your browser can't copy, for example on a page without HTTPS, it says so.
+- If an answer takes long, the page waits up to 30 seconds. An error stays until lines arrive again.
 
-Callers should treat the returned structure as the stable product response and should not parse raw journal output themselves.
+## Read it in the terminal
 
-Every response also lists `oversized_files`: retained daily files at or over 100 MB, whatever the filters. A non-empty list usually means one event is flooding the log. `labby doctor` reports the same check as `logs:daily-size`.
+`labby logs` shows the log files of this computer and ends. Each message lists its details as `key=value`, without secrets. `--json` gives the same for a script.
 
-## Web Console
+`labby logs journal` reads what systemd kept about the `labby` service instead. `--follow` keeps showing new lines. It has no `--json`.
 
-The Logs page, a server page's Logs tab, and the logs drawer show the newest
-250 matching lines (the drawer shows 50 of them) and ask again every 5 seconds.
-The Logs page and the Logs tab have a button that pauses this.
+[All commands](../generated/cli-help.md) lists the options.
 
-- A line keeps its row for as long as it is among those lines. An open line
-  stays open, keyboard focus stays on it, and a screen reader is told only
-  about lines that are new. When newer lines push it out of the view, its row
-  goes. Pause to keep it.
-- The column names stay at the top while lines scroll under them. A line reached
-  with the keyboard stops below them, never behind them.
-- On a phone the source column is left out; the source is among an opened line's
-  fields.
-- Enter or Space on a line opens or closes its fields. On the line's copy
-  button they copy the line. A browser without a clipboard, such as on a page
-  served over plain HTTP, gets a message that nothing was copied.
-- A poll waits for an answer that is still on its way, for up to 30 seconds.
-  An error stays on screen until lines arrive again.
+## Read it from a program
 
-## CLI Journal Tail
+The action `server_logs.query` works over MCP, on the web API and on the command line. You can filter by level, tracing target, service, action, kind of error, any text and file, and limit the number of results and how many bytes are read. The [action list](../generated/action-catalog.md) has the exact fields.
 
-`labby logs` performs a bounded query of local rolling process logs and exits.
-Each event lists its redacted structured fields as `key=value`, except those with
-a line of their own. `--json` has the same events and fields.
-`labby logs journal` explicitly selects the service journal: it reads the local
-`labby` systemd unit. Use `--follow` for a
-streaming journal tail; journal output does not support `--json`.
+- Over HTTP GET, `levels` is one parameter with commas. Don't repeat it, and don't use it together with `level`. In POST and everywhere else, `levels` is a list.
+- Use the fields you get back, and don't take apart the raw text of the journal.
+- `oversized_files` lists daily files of 100 MB or more, whatever you filter for. If there is one, most likely a single message floods the log. `labby doctor` checks the same, as `logs:daily-size`.
 
-Use the generated [CLI help](../generated/cli-help.md) for current flags and arguments.
+## Read more
 
-## Related Docs
-
-- [Observability](../dev/OBSERVABILITY.md)
-- [Operations](../OPERATIONS.md)
-- [Gateway host runtime](../runtime/HOST_GATEWAY.md)
-- [Service model](../dev/SERVICES.md)
+- [What Labby logs, and how](../dev/OBSERVABILITY.md)
+- [Look after Labby](../OPERATIONS.md)
+- [Run Labby on a server of its own](../runtime/HOST_GATEWAY.md)
+- [How services work](../dev/SERVICES.md)

@@ -207,6 +207,8 @@ components:
 
 # Labby Aurora
 
+This page says how Labby looks and how it speaks: colors, type, spacing, parts and words. Read it before you change anything people see.
+
 ## Overview
 
 Aurora is Labby's visual language for the Gateway Admin control plane. It is for anyone who runs their own Labby, including people who have never run a server. They connect servers, see what their agents do and fix what needs them. The interface should feel **premium, calm, precise, and capable** without turning operational data into a glossy dashboard or a neon developer toy.
@@ -243,7 +245,7 @@ Labby's palette is navy surfaces, blue for links, focus and routes, and pink for
 
 ### Dark foundation
 
-- **Page (`page-bg`, #0D1C2F):** deepest working canvas. It should visually recede behind every operator surface.
+- **Page (`page-bg`, #0D1C2F):** deepest working canvas. It should visually recede behind every working surface.
 - **Navigation (`nav-bg`, #0D1A2D):** slightly distinct shell tone for chrome that is not glass, such as menus anchored to the dock or top chrome.
 - **Medium panel (`panel-medium`, #172B42):** normal cards, support panels, and standard grouped content.
 - **Strong panel (`panel-strong`, #1B304C):** primary panels, inspectors, dialogs, and featured working surfaces.
@@ -333,12 +335,12 @@ The shell owns the global content measure and page padding. Product pages should
 The console shell is Orbit: floating chrome and a bottom dock over an animated backdrop, with every page in one glass sheet.
 
 - **Top chrome:** the brand mark with the wordmark over the workspace switcher on the left, the command pill centred (up to 440px wide, 46px tall, `--radius-1`), and notifications and account on the right. The workspace and account menus work alike: Tab or the arrow keys, Home and End move between rows; Escape closes only the menu and returns focus to its button, and the page behind stays as it was. Moving focus elsewhere or going to another page also closes the menu. The shell's other keys, such as ⌘/Ctrl+, for Settings, keep working inside the account menu. A shell key that is held down acts once: a held Escape closes one thing and does not go on to leave the page, and a held ⌘/Ctrl+K opens or closes the command palette once. The chosen workspace belongs to the browser tab: it stays through reloads and session refreshes, other tabs keep their own, and signing out or signing in as someone else ends it. A new tab starts in the workspace the server gives, which is Personal for a normal sign-in. When the server no longer offers the chosen workspace, a notice names it, says which workspace the tab now shows, and has no time limit: it stays until it is closed, or until the workspace or the session's access changes again.
-- **Dock:** centred 24px above the bottom, `--radius-2`, 44px buttons. It holds the five spaces — Home, Gateway, Catalog, Workspace, Observe, bound to ⌘/Ctrl+1–5 — then Phoenix, Logs, Settings and Shortcuts. Only the active space shows its label. A space opens on the page last used in it, one server's page included.
+- **Dock:** centred 24px above the bottom, `--radius-2`, 44px buttons. It holds the five spaces (Home, Gateway, Catalog, Workspace, Observe, bound to ⌘/Ctrl+1–5), then Phoenix, Logs, Settings and Shortcuts. Only the active space shows its label. A space opens on the page last used in it, one server's page included.
 - **Sheet:** top 84px, bottom 96px, left `clamp(24px, 15vw, 240px)`, right 24px, `--radius-3`. Its header carries the space, the space's page pills, and the AppHeader breadcrumb and action slots; its body is the single scroll container and `main` landmark. Pills that do not fit scroll sideways in one line under a thin scrollbar: a side with more pills fades out, and the open page's pill is kept in view. While the sheet is open, the first Tab stop is a "Skip to content" link, hidden until focused, that moves focus past the chrome and the header to `main`. While Phoenix is docked on the left, the sheet starts at 484px; while an inspector is open, its right edge moves to 384px.
 - **Home map:** on desktop, for admins, Home opens with the sheet closed over a live map. It shows clients, the gateway core and servers; the fleet map behind Devices (`/devices`) shows devices (network origins), agents (client identities) and servers. A server's orbit radius encodes latency (150px at 30ms to 360px at 2s, 372px when offline) and its orb size encodes traffic. The gateway map's call total and its calls per minute count every call of the hour shown, also calls to servers that are no longer configured, so it agrees with the Overview when that shows the same hour. On Activity the calls and the latencies are those of the hour its timeline has selected; an hour without calls has no latency. Selecting a node opens the floating inspector on the right; closing it, with Escape too, lets the node go. What a map has not read is shown as unknown (`—`), never as zero, and the "nothing here" text appears only for a list that was read and is empty. A source that could not be read is named in a notice with its reason and a Retry button; the notice sits in the top right corner, or in the empty state's place while nothing there would be covered.
 - **Mobile (≤900px):** the dock becomes a full-width bottom bar of icons, the sheet fills between the chrome and the dock, and the round map is not mounted. Home's Overview shows the same map as one line from the apps through Labby to the servers (`components/orbit/gateway-route.tsx`): what is offline or needs attention comes first, then the busiest, each server is a 44px link, and eight are listed before the rest fold into one. The bar's buttons keep 44px targets, and the bar scrolls sideways where they do not all fit. The search pill becomes a 44px button at 520px and below, and a long workspace name is cut before it reaches it.
 
-Glass (`.orbit-glass`) belongs to this shell chrome — dock, command pill, sheet and inspector. It is not a card treatment; content inside the sheet keeps the panel tokens.
+Glass (`.orbit-glass`) belongs to this shell chrome: dock, command pill, sheet and inspector. It is not a card treatment; content inside the sheet keeps the panel tokens.
 
 ### Spacing rhythm
 
@@ -451,8 +453,8 @@ The canonical registry is layered rather than monolithic:
 
 - **`aurora-base` (`registry:base`)** is the complete starting bundle and preserves Aurora's shadcn/Radix architecture.
 - **`aurora-tokens` and `aurora-components`** carry the shared token and component-style substrate.
-- **`aurora-theme-dark` / `aurora-theme-light` (`registry:theme`)** expose theme variants.
-- **`aurora-*` (`registry:ui`)** items expose individual primitives such as Button, Badge, Input, Card, Tabs, Banner, and StatCard.
+- **`aurora-theme-dark` / `aurora-theme-light` (`registry:theme`)** offer theme variants.
+- **`aurora-*` (`registry:ui`)** items offer individual primitives such as Button, Badge, Input, Card, Tabs, Banner, and StatCard.
 - **`registry:block` items** package heavier product patterns such as prompt input, command surfaces, file tooling, and code editor experiences.
 - Editor, terminal, browser, Android, and other theme outputs remain part of the same Aurora design infrastructure rather than becoming Labby-specific copies.
 

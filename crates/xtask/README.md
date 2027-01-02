@@ -1,5 +1,7 @@
 # xtask
 
+This is a small helper program for people who work on Labby. It measures Code Mode and checks the proxy.
+
 Repository automation binary for developer measurements and proxy verification.
 It is internal (`publish = false`), has no optional features, and does not own
 product runtime behavior. [main.rs](src/main.rs) dispatches exactly two CLI
@@ -7,7 +9,7 @@ subcommands: `codemode-bench` and `proxy-verify`.
 
 Run from the Labby repository root with its pinned
 [Rust toolchain](../../rust-toolchain.toml). Relative binary/output paths resolve
-from the invoking working directory. Proxy verification also calls Git to find
+from the calling working directory. Proxy verification also calls Git to find
 the checkout root and runs its nested Cargo commands there. There is no public
 library API or additional `cargo xtask` alias in the repository configuration.
 
@@ -42,7 +44,7 @@ cargo run -p xtask -- codemode-bench \
 | `tool_fanout` | Fans out 20 synthetic `bench::echo` calls and returns their count. | Up to 5 |
 | `large_result` | Returns 1,000 objects with short text fields. | Up to 5 |
 
-Warmup and measurement use separate invocations of the case runner, so warmup
+Warmup and measurement use separate calls of the case runner, so warmup
 does not leave a process alive for measured samples. Each sample times writing
 `Start` through receiving `Done`; the timer begins after `Command::spawn`.
 Process launch itself is not a separately measured metric. Process reuse still
@@ -143,7 +145,7 @@ Rust trees such as `tools/verification` and is not a CLI subcommand.
 
 Focused crate checks are `cargo nextest run -p xtask` and
 `cargo clippy -p xtask --all-targets -- -D warnings`. CLI tests cover proxy help,
-sanitized early failure, and normalized proof output; they do not execute the
+sanitized early failure, and normalized proof output; they do not run the
 full proxy/live workflow. Follow [crate instructions](AGENTS.md),
 [testing](../../docs/dev/TESTING.md), the
 [proxy guide](../../docs/guides/STDIO_MCP_PROXY.md), and the

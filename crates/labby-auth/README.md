@@ -1,5 +1,7 @@
 # labby-auth
 
+This crate takes care of signing in: who someone is, their sessions and their tokens.
+
 `labby-auth` supplies authentication, identity, token, session, and OAuth state
 for internal Labby consumers (`publish = false`). The consumer owns service
 startup, product resource ownership, Project membership, and action authorization.

@@ -1,8 +1,10 @@
 # labby-browser
 
+This crate lets agents use tools on web pages that are open in a person's browser, once that person has allowed it.
+
 `labby-browser` is Labby's surface-neutral Browser WebMCP runtime. It owns
 SQLite-backed pairing and document catalogs, Ed25519 challenge authentication,
-live connection generations, invocation routing/cancellation, and metadata-only
+live connection generations, call routing/cancellation, and metadata-only
 audits. It is an internal library (`publish = false`), not a WebSocket server
 or a browser automation client.
 
@@ -18,7 +20,7 @@ permissions, browser site access, and page execution around this library.
 
 | Interface | Responsibility |
 | --- | --- |
-| `BrowserBridge` | Cloneable runtime facade over durable state and the live hub; pairing, authentication, observations, invocation, and revocation. |
+| `BrowserBridge` | Cloneable runtime facade over durable state and the live hub; pairing, authentication, observations, call, and revocation. |
 | `BrowserConnection`, `BrowserEvent` | Adapter-owned connection identity and bounded receiver of outbound envelopes. Dropping the connection disconnects only its generation. |
 | `BrowserEnvelope`, `BrowserMessage` | Typed versioned protocol, request correlation, pairing/authentication, catalog events, calls, cancellations, and replies. |
 | `CatalogObservation`, `ToolDescriptor` | Document-bound metadata and JSON schemas; executable callbacks never cross this wire. |
@@ -63,7 +65,7 @@ this crate does not discover an ambient product configuration.
 ## Pairing, authentication, and catalog consent
 
 1. A validated extension adapter submits `request_pairing` with its public key,
-   package ID, and display name. The short-lived request exposes an out-of-band
+   package ID, and display name. The short-lived request shows an out-of-band
    fingerprint that binds approval to that exact request and key.
 2. An authorized operator confirms the fingerprint through
    `BrowserBridge::approve_pairing`. The public key identifies a browser
@@ -117,7 +119,7 @@ is not an end-to-end transport or SQLite deadline: the adapter owns its socket,
 request, and shutdown limits. Cancellation cannot prove a page callback rolled
 back effects that already occurred.
 
-Invocation audits retain tool/session identities, catalog revision, outcome,
+Call audits retain tool/session identities, catalog revision, outcome,
 error kind, duration, and timestamps. They omit arguments and result bodies.
 Cleanup preserves selected terminal outcomes and bounds its backlog. Restart
 migration marks unfinished audits abandoned rather than reporting success.

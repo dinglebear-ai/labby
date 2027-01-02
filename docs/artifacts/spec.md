@@ -1,10 +1,12 @@
 ---
 title: Labby Personal Artifacts Specification
 created: 2026-08-19
-updated: 2027-01-01
+updated: 2027-01-02
 ---
 
 # Labby Personal Artifacts Specification
+
+This page says what Labby does with artifacts: packages of files, such as skills, that you store, version and use.
 
 Status: W19 implementation specification
 
@@ -37,7 +39,7 @@ The first W19 vertical slice provides:
 
 The first slice does not add hosted registry authority, crawling/enrichment, trust scoring, compatibility aliases for retired products, a new Skills protocol, remote deployment execution, or transport-specific business logic. It does not silently update a fork when an upstream changes.
 
-Provider abstraction, remote target execution, deployment target/plan/stage/verification/rollback, and thin CLI/API/MCP surfaces are subsequent W19 phases built on the same domain.
+Provider abstraction, remote target execution, deployment target/plan/stage/verification/rollback, and thin CLI/API/MCP surfaces are later W19 phases built on the same domain.
 
 ## Local model
 

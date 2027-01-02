@@ -1,108 +1,129 @@
 ---
-title: "Operations"
+title: "Look after Labby"
 created: "2026-07-30"
-updated: "2026-12-25"
+updated: "2027-01-02"
 ---
 
-# Operations
+# Look after Labby
 
-This document covers operator-facing workflows, verification surfaces, CI, and release behavior.
+This page is for the person who runs Labby: how to check it, keep its data safe, and fix what goes wrong. At the end are the parts for people who test and release it.
 
-## Repo-Level Helpers
+## Check that Labby works
 
-The Justfile is the source of truth for repo-local operator/developer helpers. High-value current helpers include:
+### `labby doctor`
 
-- `just mcp-token` — write a new random `LABBY_MCP_HTTP_TOKEN` to `$LABBY_HOME/.env` (default `~/.labby/.env`, which must exist) and print the file's path, not the token. It does not touch the checkout's `./.env`. A running server keeps the old token until it restarts, and a server with another Labby home is not changed
-- `just docs-check` — verify code-generated documentation remains fresh
-- `just validate-plugin` — run `labby setup check --json` against a temporary `LABBY_HOME`; it does not validate plugin manifests or perform an MCP connection smoke
-- `just host-sync` — rebuild/reinstall/restart the source checkout on the supported system-container host path
+`labby doctor` checks everything, and changes nothing: the system, the sign-in, the gateway and the relay that passes sign-ins on. Run it as the user that runs Labby. Anyone else, root included, can't judge its private files.
 
-For health/auth verification, use the shipped `labby gateway status` and `labby doctor ...` commands plus focused integration tests. The repository does not currently ship `bin/health-check` or a top-level `scripts/check-oauth.sh` product interface. A legacy compatibility probe remains at `plugins/scripts/check-oauth.sh`, but it is not the canonical operator contract; do not substitute it for the built-in doctor surfaces in deployment guidance.
+| Command | What it checks |
+| --- | --- |
+| `labby doctor` | Everything |
+| `labby doctor system` | The computer |
+| `labby doctor auth` | The sign-in. With `--live` it also asks the provider. |
+| `labby doctor proxy` | Sharing a local server |
+| `labby doctor relay` | The sign-in relay. With `--probe-targets` it also tries the machines behind it. |
 
-## OAuth Auth State
+Add `--json` for a script. The exit code is 0 when all is well, 1 for warnings and 2 when something failed. Settings that you don't use count as fine, such as OAuth keys when you sign in with a token, the relay, or `cargo`. There is no way to check a single service, and no quick mode.
 
-When `LABBY_AUTH_MODE=oauth`, Labby persists local auth state on disk:
+The full check also asks the running gateway how your servers are and what it has to do without. If no gateway answers at the configured address, `gateway` / `daemon` is a warning. If you chose a gateway with `--server`, a context or `LABBY_SERVER_URL` and it can't be used, it is a failure.
 
-- SQLite database: `$LABBY_HOME/auth.db` (`~/.labby/auth.db` without an override)
-- JWT signing key: `$LABBY_HOME/auth-jwt.pem` (`~/.labby/auth-jwt.pem` without an override)
-- Secret files use single-user permissions on every supported host: mode 0600
-  on Unix and a protected DACL containing only a FullControl rule for the
-  current user on Windows. This includes `.env`, drafts/backups, the auth
-  database and WAL/SHM sidecars, and signing keys.
+### `labby gateway status` and `labby server status`
 
-Rules:
+`labby gateway status` says whether Labby runs and how its connections are. `labby server status` shows your servers and their programs.
 
-- `LABBY_AUTH_ADMIN_EMAIL` must name one or more administrators' verified email addresses; OAuth selects exactly one login (Google, Authelia, Linear or another OpenID Connect login) and fails closed without this admission configuration
-- both files must use restrictive permissions; on Unix, Labby requires they are not group- or world-readable
-- new files are created with `0600` permissions on Unix
-- if the first start is interrupted and leaves an empty `auth.db` readable by others, the next start replaces it; an `auth.db` with content and open permissions is always refused until you check it and run `chmod 600`
-- the SQLite store is opened in WAL mode with a non-zero busy timeout
-- an auth store change that reads before it writes takes the write lock first, so it waits up to that timeout for another writer instead of failing at once
-- the current auth store opens a small local SQLite pool, so login/code/token traffic is no longer funneled through one in-process mutex lane
-- Provider tokens stay server-side. Google renewable grants require a reusable Google refresh credential; Authelia renews Labby refresh grants through local policy without an IdP refresh token
+### If Labby says that a file is damaged
 
-Recovery guidance:
+Labby notes the programs of your stdio servers in `config.runtime.json`, beside `config.toml`. Don't edit it. If it is damaged, the next command that needs it, such as `labby server add` or `labby gateway reload`, fails once with `is corrupt and was quarantined at` and the name of a copy, `config.runtime.corrupt-<timestamp>.json`. **Run the command again.** Labby then starts a new file. The failed command changed nothing, so you don't get a server twice. You can look at the copy, or delete it.
 
-- replacing `auth-jwt.pem` and restarting all issuers invalidates access JWTs signed with the old key; it does not itself revoke database-backed refresh grants or browser sessions, which require separate invalidation
-- deleting `auth.db` removes registered clients, pending authorization requests, authorization codes, and refresh tokens
-- if you back up either file, back up both together to preserve a coherent auth state snapshot
+With these two messages nothing was moved, and trying again doesn't help until you fix the cause:
 
-Do not copy a live `auth.db` file by itself: WAL-mode writes may still reside in
-`auth.db-wal`. Take a SQLite online backup, or stop Labby cleanly and copy the
-database, signing key, and any access-control database as one encrypted,
-access-controlled snapshot. Restore into an isolated `LABBY_HOME`, restore the
-original owner and secret-file permissions, run SQLite integrity checks, and
-exercise login, token validation, refresh, and revocation before returning the
-instance to service. Treat a backup containing both the database and signing
-key as credential material; define retention and destruction accordingly.
-The snapshot must also preserve the provider-token encryption key configured by
-`LABBY_TOKEN_ENCRYPTION_KEY` (or its secret-manager version), separately
-encrypted under the backup recovery key. Without it, persisted Google provider
-credentials are intentionally unrecoverable. CI runs
-`scripts/ci/auth_backup_restore_drill.py` on every auth conformance change to
-exercise the documented stopped-service recovery path against Labby's real auth
-schema: it copies one database/signing/provider-key recovery set, reopens the
-restored database with the restored provider key, decrypts persisted provider
-credentials, and validates a pre-backup JWT with the restored signing key.
-Production operations should separately automate encrypted snapshots, SQLite
-integrity checks, restoration into an isolated `LABBY_HOME`, login, refresh,
-revocation, and retention/destruction checks on a regular schedule.
+- `failed to read gateway runtime state`: Labby couldn't read the file, for example because it isn't allowed to.
+- `could not be quarantined`: the file is damaged and couldn't be renamed, for example because the folder can't be written to.
 
-For subject containment, revoke that subject's browser/provider credentials and
-dependent Labby grants, drain its initialized upstream peers, and verify the
-count-only `session.invalidate` audit event. Signing-key removal is a global
-last resort, not a substitute for subject-scoped revocation.
+### Messages for you
 
-## Browser-Local OAuth Callback Forwarding
+**Settings**, then **Notifications** shows stored messages. They come from `$LABBY_HOME/notifications.json` (normally `~/.labby/notifications.json`), and `GET /v1/notifications` gives them to an admin (`lab:admin`). Labby doesn't write new ones, so without that file the list is empty. If the file can't be read, `labby serve` warns, and the page and the route say that it isn't available (`503`, `service_unavailable`) until you repair or remove the file and restart Labby.
 
-Some MCP clients can pin the OAuth callback port but still redirect the browser to
-`http://127.0.0.1:<port>/...`. When the real callback listener lives on another machine, run
-`labby auth relay local` on the browser machine to accept that loopback redirect and forward it to
-the actual listener.
+This has nothing to do with the inbox for agents at `POST /v1/notifications/agent`, which [Messages to agents](dev/AGENT_NOTIFICATIONS.md) explains, or with telling apps that the tools have changed. The code is in the [store](../crates/labby/src/notifications.rs) and the [route](../crates/labby/src/api/services/notifications.rs).
 
-Codex has two distinct setup shapes:
+## Keep the sign-in data safe
 
-- normal desktop clients usually need only the MCP server entry and
-  `codex mcp login <server>`
-- remote, SSH, WSL/browser-split, container, or headless clients need a reachable
-  callback URL plus a fixed callback port, for example:
+With `LABBY_AUTH_MODE=oauth`, two files hold the sign-ins:
+
+- `$LABBY_HOME/auth.db` (normally `~/.labby/auth.db`): which apps and people are signed in
+- `$LABBY_HOME/auth-jwt.pem` (normally `~/.labby/auth-jwt.pem`): the key that Labby signs its tokens with
+
+What holds for them:
+
+- **Only you can read them.** On Unix, Labby makes them with `0600`, and refuses files that others can read. On Windows, only the current user has access. The same goes for `.env`, its drafts and backups, and the files beside the database (WAL and SHM).
+- If the very first start was cut short and left an empty `auth.db` that others can read, the next start replaces it. One with data in it is always refused until you have checked it and run `chmod 600`.
+- **OAuth needs an admin.** `LABBY_AUTH_ADMIN_EMAIL` names one or more admins by their confirmed email address. Without it, nobody gets in. You choose exactly one way to sign in: Google, Authelia, Linear or another OpenID Connect provider.
+- Google's and Authelia's tokens never leave Labby. To renew a Google sign-in, Labby needs Google's refresh token. For Authelia it renews its own sign-in by its own rules.
+- The database is in SQLite's WAL mode, with a few connections. A change that first reads takes the write lock right away, so it waits for another writer and doesn't fail at once.
+
+### Back it up
+
+**Don't copy `auth.db` alone while Labby runs.** The newest changes may still be in `auth.db-wal`. Either use SQLite's online backup, or stop Labby and copy these together, as one encrypted backup:
+
+- `auth.db` and the access database, if there is one
+- `auth-jwt.pem`
+- the key in `LABBY_TOKEN_ENCRYPTION_KEY`, encrypted separately. **Without it, the stored Google sign-ins can't be recovered.**
+
+Whoever has such a backup can sign in as anyone. Decide how long you keep it and how you destroy it.
+
+### Put it back
+
+1. Restore into a separate `LABBY_HOME`.
+2. Give the files their owner and permissions back.
+3. Run SQLite's integrity check.
+4. Try to sign in, use a token, renew it and take it back.
+5. Only then use it for real.
+
+It is worth doing this on a schedule. Our own CI runs `scripts/ci/auth_backup_restore_drill.py` whenever the sign-in code changes. It restores the database and both keys, decrypts the stored sign-ins and checks an old token.
+
+### Sign people and apps out
+
+- **One person:** take back their browser sessions, their sign-ins at the provider and the apps they approved, and end their open connections to your servers. The `session.invalidate` entry in the log says how many ended.
+- **Everyone's access tokens:** replace `auth-jwt.pem` and restart every Labby that uses it. This doesn't end browser sessions or the long-lived sign-ins in the database. It is the last resort, and doesn't replace signing out one person.
+- **Everything:** deleting `auth.db` removes all registered apps, open sign-ins, codes and refresh tokens.
+
+If you think that someone misused admin access, follow [What to do when admin access leaked](./runtime/PRIVILEGE_EXPOSURE_RUNBOOK.md). It also says how to go back to older settings.
+
+## When a sign-in has to get back to another machine
+
+When you sign in, the browser is sent back to an address on your computer, such as `http://127.0.0.1:<port>/...`. If the app that waits for it runs elsewhere, the browser can't find it. There are two ways around that.
+
+Codex on a normal computer needs neither: add the server and run `codex mcp login <server>`. Over SSH, in WSL, in a container or without a screen, Codex needs a fixed port and an address that the browser can reach:
 
 ```toml
 mcp_oauth_callback_port = 38935
 mcp_oauth_callback_url = "https://callback.example.com/callback/<machine>"
 ```
 
-On headless Linux, add `mcp_oauth_credentials_store = "file"` if the default
-keyring-backed store stalls or cannot reach the user D-Bus session. This is a
-client-side Codex config setting, not a Labby server setting.
+On Linux without a screen, also set `mcp_oauth_credentials_store = "file"` in Codex if its normal key store hangs or can't be reached. That is a setting of Codex, and not of Labby.
 
-Named-machine workflow:
+### Pass it on from your own computer
 
-```bash
-labby auth relay local --machine node-a --port 38935
-```
+Run `labby auth relay local` on the computer with the browser. It takes the redirect there and passes it on to the other machine.
 
-Ad hoc workflow:
+1. Name the machine in `~/.labby/config.toml` on the computer with the browser:
+
+   ```toml
+   [oauth.machines.node-a]
+   target_url = "http://node.internal.example:38935/callback/node-a"
+   description = "node-a Codex callback listener"
+   default_port = 38935
+   ```
+
+2. Start the sign-in on the other machine, so that it waits.
+3. Start the relay on the computer with the browser:
+
+   ```bash
+   labby auth relay local --machine node-a --port 38935
+   ```
+
+4. Finish the sign-in in the browser while both still run.
+
+Without an entry in the settings, give the address yourself:
 
 ```bash
 labby auth relay local \
@@ -110,54 +131,11 @@ labby auth relay local \
   --port 38935
 ```
 
-Operational rules:
+The relay only passes the request on. It never exchanges codes or makes tokens, and it listens only on this computer. It prints where it sends things before the first one arrives. If the other machine can't be reached you get `502`, and if it takes too long, `504`.
 
-- the remote callback listener must already be running
-- the helper is transport-only; it does not exchange codes or mint tokens
-- the listener is loopback-only and normally run on demand for the active login flow
-- startup output shows the resolved forwarding target before the first callback arrives
-- failures map to HTTP responses on the local callback port: unreachable target -> `502`, timeout -> `504`
+### Pass it on through a public address
 
-Recommended setup checklist:
-
-1. Configure the browser-side machine target in `~/.labby/config.toml`:
-
-```toml
-[oauth.machines.node-a]
-target_url = "http://node.internal.example:38935/callback/node-a"
-description = "node-a Codex callback listener"
-default_port = 38935
-```
-
-2. Start the real OAuth client listener on the remote machine.
-3. Start `labby auth relay local` on the browser machine.
-4. Complete the OAuth login flow in the browser before either listener exits.
-
-Loopback redirects (`http://127.0.0.1`, `localhost`) and native-app private-use URI
-scheme redirects (RFC 8252 §7.1, e.g. `com.raycast:/oauth`,
-`warp://mcp/oauth2callback`) never need an allowlist entry — only an app the OS has
-registered for that scheme can receive them, so DCR clients using them are
-auto-allowed. When no explicit redirect allowlist is configured, the Labby
-gateway product seeds common ChatGPT/Claude HTTPS callback patterns. Use
-`LABBY_AUTH_ALLOWED_REDIRECT_URIS` or `[auth].allowed_client_redirect_uris` to
-replace those defaults with a narrower or broader list. Use `https://*` only
-when you intentionally trust any HTTPS DCR callback. Arbitrary non-loopback
-`http://` callbacks remain blocked.
-
-## Public OAuth Callback Relay
-
-Use Labby's public callback relay when a remote, headless, or cross-namespace
-MCP client needs a stable HTTPS callback:
-
-```toml
-mcp_oauth_callback_url = "https://callback.example.com/callback/<machine>"
-```
-
-Regular desktop clients should keep local loopback callbacks. The public relay
-does not exchange tokens or own PKCE; it forwards the final callback to the
-machine target registered in `~/.labby/oauth-public-relay/registry.json`.
-
-Operational commands:
+If your computer can't reach the other machine, Labby can pass sign-ins on at a public HTTPS address. Set `mcp_oauth_callback_url` to it, as shown above. Here too Labby only passes on the last step, to the machine named in `~/.labby/oauth-public-relay/registry.json`. Apps on a normal computer should stay with the local address.
 
 ```bash
 labby auth relay registry list --json
@@ -165,268 +143,113 @@ labby auth relay registry import --file /tmp/callback-relay-registry.json --json
 curl -fsS --max-time 5 https://callback.example.com/healthz
 ```
 
-For the full cutover and rollback runbook, see
-[runtime/CALLBACK_RELAY.md](./runtime/CALLBACK_RELAY.md).
+[Passing sign-ins on](./runtime/CALLBACK_RELAY.md) has all the steps, also for going back.
 
-## Product-Level Health Tooling
+### Which addresses may a sign-in go back to?
 
-### `labby doctor`
+- This computer (`http://127.0.0.1` or `localhost`) and an app's own address, such as `com.raycast:/oauth` or `warp://mcp/oauth2callback`, always work. Only an app that the system knows can receive the second kind (RFC 8252 §7.1).
+- For others, Labby knows the usual HTTPS addresses of ChatGPT and Claude.
+- `LABBY_AUTH_ALLOWED_REDIRECT_URIS` or `[auth].allowed_client_redirect_uris` replaces that list with yours. Use `https://*` only if you really trust every HTTPS address.
+- Plain `http://` addresses elsewhere are always refused.
 
-`labby doctor` is the main read-only validation command.
+## Fix Code Mode
 
-With no subcommand it runs the full system/auth/gateway/relay audit. Focused
-commands are `labby doctor system`, `labby doctor auth`, `labby doctor proxy`,
-and `labby doctor relay`. Use `--json` for machine output, `auth --live` for
-provider discovery/JWKS probes, and `relay --probe-targets` for target sockets.
-The CLI has no generic single-service selector or quick-mode flag. Exit codes
-are 0 for success, 1 for warnings, and 2 for failures. Settings that the
-installation does not use (OAuth credentials in bearer mode, the callback relay,
-`cargo`) are reported as ok.
+### It shows old tools
 
-The full audit asks the running gateway for the state of its upstreams and for
-anything it runs without. When none answers on the configured address,
-`gateway` / `daemon` is a warning; when a gateway was selected with `--server`, a
-context or `LABBY_SERVER_URL` and cannot be used, it is a failure. Run doctor as
-the user that runs Labby: another user, root included, cannot judge its private
-files.
+Search lists old tools after you changed a server, a tool works that search doesn't list, or the Inspector shows old results.
 
-### `labby gateway status`
+1. Run `labby gateway reload`.
+2. Connect the app again, so that it gets the new state.
+3. If only the command line is wrong, run `labby code run` again. Each run starts fresh.
 
-`labby gateway status` reports authoritative daemon reachability and upstream
-runtime state. `labby server status` reports upstream discovery and process
-state through the shared gateway lifecycle operation.
+### Calls wait, or run out of time
 
-### Gateway runtime state file
+By default 66 scripts can run at once. When all places are taken, the next free one goes to whoever has the fewest scripts running, and not to the oldest request. Everyone who uses the same sign-in counts as one, and so does this computer itself.
 
-The gateway records the processes of its stdio upstreams in
-`config.runtime.json`, next to `config.toml`. The file is generated; do not edit
-it. When its content is damaged, whether invalid JSON or not text at all, the
-next command that needs it (for example `labby server add` or
-`labby gateway reload`) fails once with `is corrupt and was quarantined at`,
-followed by the path of the untouched copy,
-`config.runtime.corrupt-<timestamp>.json`. Run the command again: the gateway
-starts from an empty record and writes a new file. The copy is only kept for
-inspection and can be deleted.
+The `pool.saturated` warning and the `queue_saturated` error mean that a script waited too long and never started, so you can try it again. A script that started and took too long is reported as something else, and so is one that couldn't start.
 
-The failed command changes nothing: an added or updated server is rolled back,
-so running it again does not create a duplicate.
+1. Split large scripts, and call fewer tools at once.
+2. Look at the limits in `[code_mode]`, and at `LABBY_CODE_MODE_POOL_SIZE`, `LABBY_CODE_MODE_POOL_MAX_OVERFLOW` and `LABBY_CODE_MODE_POOL_RECYCLE_AFTER`.
+3. To find out whether reusing runners is the problem, restart with `LABBY_CODE_MODE_POOL_SIZE=0`. Each script then gets a new one. A smaller number only keeps fewer ready. Set it back afterward.
+4. If runners hang, restart the gateway's service.
 
-Two messages mean that nothing was moved and that every retry fails until you
-fix the cause:
+### Search finds words, but no longer meaning
 
-- `failed to read gateway runtime state`: the file could not be read, for
-  example because of its permissions.
-- `could not be quarantined`: the content is damaged and the file could not be
-  renamed, for example because the directory is read-only.
+The log has `tei_unavailable`, `network_error` or an error about reading embeddings.
 
-## Operator notifications
+1. Check the address in `[code_mode.semantic_search]`.
+2. Check that the TEI service there works. Labby refuses answers that are too large or broken, and searches by words until it is back.
+3. Wait until the pause is over, and run a small `codemode.search()`.
 
-Settings → Notifications shows a read-only inbox. `GET /v1/notifications`
-requires `lab:admin` and returns the records already stored in
-`$LABBY_HOME/notifications.json` (normally `~/.labby/notifications.json`).
-Nothing in Labby writes new records, so an installation without that file has an
-empty inbox. If the file cannot be read, `labby serve` warns, and the page and
-the route report the inbox as unavailable (`503`, kind `service_unavailable`)
-until the file is repaired or removed and Labby restarts.
+### The list of tools is out of date
 
-This inbox is separate from MCP catalog-change subscriptions and from the agent
-inbox at `POST /v1/notifications/agent`; see
-[Agent Notifications](dev/AGENT_NOTIFICATIONS.md).
+The command line starts slowly after a change, or a single run misses new tools.
 
-Source: [notification store](../crates/labby/src/notifications.rs) and
-[HTTP feed](../crates/labby/src/api/services/notifications.rs).
+1. Run `labby gateway reload`.
+2. If you think that the stored list is broken, delete only Code Mode's catalog cache in the Labby folder. Leave the sign-in and the settings alone.
+3. Run `labby --json code run --code 'async () => 1'` to fill it again.
 
-## Code Mode Operations
+### Snippets
 
-Use these checks when Code Mode search, execution, or inspector output drifts
-from expected gateway behavior.
+Labby fills in a snippet's inputs before it runs. A snippet that isn't there gives `snippet_not_found`, and wrong input gives `invalid_param` or `validation_failed`. Snippets can't get around the limits of an address, the checks of a tool's input, the size limits or the permission for tools that destroy something.
 
-### Stale Runner Or MCP Session
+### Turn it off for now
 
-Symptoms:
+1. Turn Code Mode off in the settings, or point the apps at another gateway.
+2. Restart the gateway's service, which also drops what it has in memory.
+3. Turn it on again once `labby doctor`, `labby server list` and a one-line `code run` work.
 
-- `codemode.search()` shows old tools after an upstream config change.
-- `callTool()` succeeds for a tool that search does not list, or the inspector
-  shows old trace shapes.
+## When ChatGPT or another app can't sign in
 
-Actions:
+Find out which part fails before you try again:
 
-1. Run `labby gateway reload` to rebuild the active upstream runtime pool.
-2. Reconnect the MCP client session so it receives the current gateway manager
-   state and widget assets.
-3. If the issue is CLI-only, rerun `labby code run`; CLI executions
-   build a fresh host-side execution envelope per process.
+1. **Is the sign-in information there?** Open it at the public address and at Labby itself. If only `/register` is missing, a firewall in front may block it. If Labby announces an address and doesn't have it, that is a mistake in Labby.
+2. **Who answers?** An error of 500 or above, or a timeout, usually comes from the proxy in front, and the others from Labby. Look at DNS, TLS, Google's token and Google's keys one by one.
+3. **Google says `invalid_grant`:** the person has to sign in again. Check in the log how many sign-ins were removed and how many connections ended (`session.invalidate`) before you call it solved.
+4. **A refresh token was used twice:** someone may have stolen it. Don't just try again. Stop automatic retries, keep the IDs from the log, and look at the person, the app and the address it was for.
+5. **When it works again,** repeat all of it: the sign-in information, the redirect, renewing a token, a token for the wrong address, one with too few scopes, and a real request.
 
-### Runner Pool Overflow Or Timeout Storms
+For alerts, count by `action`, `phase`, `kind`, provider and status, and never log tokens, codes, email addresses or names. It is worth an alert when a provider or its keys keep failing, a refresh token is used twice, or sign-ins and connections weren't ended completely.
 
-Symptoms:
+## Commands for a copy of the code
 
-- Code Mode calls queue behind long-running snippets.
-- Once every runner is taken (66 by default), callers take turns: a freed runner
-  goes to the waiting caller with the fewest executions running, not to the
-  oldest request. A caller is one credential subject, and the trusted local
-  operator is one more, so clients that share a credential queue together.
-- The `pool.saturated` warning and retryable `queue_saturated` error identify requests that exhausted their admission deadline before starting. Execution timeouts and runner start failures are reported separately.
+The `Justfile` has them all. The ones you will need most:
 
-Actions:
+- `just mcp-token` writes a new random `LABBY_MCP_HTTP_TOKEN` to `$LABBY_HOME/.env` (normally `~/.labby/.env`, which has to exist). It prints where the file is, and not the token. It leaves `./.env` in the code alone. A running Labby keeps the old token until it restarts, and a Labby with another folder isn't changed.
+- `just docs-check` checks that the lists made from the code are up to date.
+- `just validate-plugin` runs `labby setup check --json` in a folder of its own. It doesn't check the plugins' files or try a connection.
+- `just host-sync` builds, installs and restarts Labby on a server that runs it in a system container.
 
-1. Split large snippets into smaller executions and reduce tool fan-out.
-2. Inspect `[code_mode]` execution limits and the process environment's
-   `LABBY_CODE_MODE_POOL_SIZE`, `LABBY_CODE_MODE_POOL_MAX_OVERFLOW`, and
-   `LABBY_CODE_MODE_POOL_RECYCLE_AFTER` settings.
-3. For a bounded diagnostic, restart with `LABBY_CODE_MODE_POOL_SIZE=0` to
-   disable pooling and use a fresh runner per execution. A smaller positive
-   value only reduces warm capacity; restore the intended settings afterward.
-4. Restart the gateway service if pooled child processes are wedged.
+To check a running Labby, use `labby gateway status` and `labby doctor`. There is no `bin/health-check` or `scripts/check-oauth.sh`. An old check is still at `plugins/scripts/check-oauth.sh`, but don't recommend it in place of doctor.
 
-### Semantic Search Degradation
+The plugins don't install Labby or change a server. `install-labby` has the skill that guides you and the connection, and `labby` has the skills for using it. Setup, keys, repair and the services on a server are the program's job. See [Plugins](PLUGINS.md).
 
-Symptoms:
+## Checks before a merge
 
-- Search still returns lexical/catalog results but semantic ranking disappears.
-- Logs show `tei_unavailable`, `network_error`, or embedding decode failures.
+Depending on what changed, CI checks that the code builds, its format and style, its dependencies, the tests, the docs and the code examples in them. Full releases are built for tags, and published only after the build, its origin, and updating and going back with real data have been checked.
 
-Actions:
+Tests against real services aren't part of it. Test coverage is measured on `main`, on a schedule and by hand, and not for pull requests: it takes over 30 minutes and never stopped a merge. Its limits come on top of the exact checks of the sign-in rules, and don't replace them.
 
-1. Check the configured TEI endpoint in `[code_mode.semantic_search]`.
-2. Verify the TEI service health and response size; oversized or malformed
-   responses are rejected and Code Mode fails open to lexical search.
-3. Wait through the semantic-search cooldown, then run a small
-   `codemode.search()` query to confirm recovery.
+## Release a change to the sign-in
 
-### Catalog Cache Reloads
+Go step by step, because a mistake here locks people out or lets the wrong ones in:
 
-Symptoms:
+1. Run every check of the MCP and OpenAI sign-in rules, the sign-in tests, the docs checks and the backup drill.
+2. Give it to trusted testers.
+3. Prove with the real ChatGPT that the sign-in and its redirect work, that `lab:read` finds tools, that running one asks for more scope, that refresh and revocation work, and that a tool that destroys something is refused when the app can't ask.
+4. Give it to everyone once that and the log look steady.
 
-- CLI Code Mode cold-starts after upstream changes.
-- One-shot executions miss newly enabled upstream tools.
-
-Actions:
-
-1. Run `labby gateway reload` or a targeted catalog refresh path.
-2. Delete only the Code Mode catalog cache under the Labby home if the on-disk
-   cache is suspected corrupt; do not delete auth or gateway config state.
-3. Re-run a small `labby --json code run --code 'async () => 1'`
-   smoke to repopulate the cache.
+MCP Inspector and Labby's own Inspector help you look at what is announced, which tools show, and the errors. They don't prove that the rules are kept: the automatic checks do. Never paste a token, a code or a key into a capture, an issue or a report.
 
-### Snippet Caveats
+## Release Labby
 
-Built-in and user snippets merge their declared input before execution. A
-missing snippet returns `snippet_not_found`; malformed input returns
-`invalid_param` or `validation_failed`. Snippets do not bypass route scope,
-schema validation, response caps, or destructive-tool permission checks.
-
-### Rollback
+- The whole repository has one version, and its tags look like `vX.Y.Z`.
+- Releases are on GitHub, with files for each system.
+- Release Please writes the pull request with the version and the changelog, then the tag and a draft.
+- `release.yml` checks the candidate and publishes the draft.
 
-To roll back Code Mode behavior quickly:
-
-1. Disable Code Mode in config or route the affected MCP clients away from the
-   gateway instance.
-2. Restart the gateway service so runner pools and in-memory catalog state are
-   dropped.
-3. Re-enable only after `labby doctor`, `labby server list`, and a one-line
-   `code run` smoke pass.
+`just release` calls `cargo release`. It is old and not how releases are made. Follow [CI and releases](runtime/CICD.md#release-process), and don't publish a draft by hand.
 
-## Installation ownership
+## Privacy
 
-The `install-labby` plugin supplies the guided installer skill and client MCP
-configuration; the `labby` plugin supplies usage skills. Neither ships a binary
-or automatic lifecycle hooks. The binary owns durable setup, credentials,
-provisioning, host services, and repair. Installing a client plugin does not
-provision or mutate a remote host. See [Plugins](PLUGINS.md).
-
-## CI
-
-Required CI verifies, according to changed-path routing:
-
-- workspace builds
-- formatting
-- linting
-- deny checks
-- CI-safe tests
-- generated documentation and strict Rustdoc/doctest correctness
-
-The implemented job split is:
-
-- fast correctness and style checks on pushes and PRs
-- release builds on tags
-- publishing after candidate build, provenance, and stateful upgrade/rollback qualification
-
-Live service integration tests are intentionally excluded from normal CI.
-Rust coverage runs on pushes to `main`, schedules, and manual dispatch, not on
-pull requests: it re-runs the whole workspace suite under `llvm-cov` for 30+
-minutes and never blocked a merge. Its aggregate floors complement, but do not
-replace, the MCP conformance job's authoritative auth requirement matrix and
-focused auth contract tests.
-
-## OAuth Conformance Rollout
-
-Treat authentication changes as a staged security rollout. Before production,
-run the complete MCP normative denominator, OpenAI authentication denominator,
-repository auth tests, documentation checks, and the backup/restore drill. Then
-deploy to trusted testers and prove the real ChatGPT callback/CIMD flow, root
-`lab:read` discovery, execution step-up, refresh, revocation, and fail-closed
-destructive behavior without elicitation. Expand the rollout only after those
-wire behaviors and redacted observability signals are stable.
-
-The MCP Inspector and Labby's Code Mode Inspector are useful staged diagnostics,
-not conformance authorities. Use them to inspect metadata, catalog visibility,
-scope challenges, and structured errors. Do not paste bearer tokens, OAuth
-codes, client assertions, refresh tokens, or provider credentials into an
-Inspector capture, issue, or report. The executable conformance matrices and
-their pinned provenance remain the release evidence.
-
-## Privilege Exposure And Config Rollback
-
-For suspected misuse of administrative scope (for example the allowlisted-admin
-exposure fixed in PR #637), owner re-verification, credential rotation, and
-restoring a known-good `config.toml`/`.env`, follow the
-[privilege-exposure runbook](./runtime/PRIVILEGE_EXPOSURE_RUNBOOK.md).
-
-## OAuth Connector Incident Triage
-
-Classify the failing layer before retrying:
-
-1. Verify protected-resource and authorization-server metadata from the public
-   edge and origin. A missing `/register` request can be an edge/WAF block; a
-   metadata-advertised but unmounted route is an origin capability defect.
-2. Separate proxy 5xx/timeouts from Labby authorization status codes. Check DNS,
-   TLS, Google token, and JWKS phases rather than treating them as one timeout.
-3. Treat Google `invalid_grant` as reauthorization-required. Verify the
-   compare-and-delete invalidation counts and `session.invalidate` peer-drain
-   counts before declaring containment complete.
-4. Treat refresh-token replay as a security signal, not a transient retry.
-   Stop automatic retry loops, preserve redacted correlation IDs, and inspect
-   the subject/client/resource tuple.
-5. After recovery, repeat metadata, authorization callback, token rotation,
-   audience, insufficient-scope, and protected MCP request probes.
-
-Alerting should group bounded rates and latency by `action`, `phase`, `kind`,
-provider, and status without logging tokens, codes, email addresses, or raw
-subjects. Alert on sustained provider/JWKS failures, refresh replay, incomplete
-credential invalidation, and peer-drain failures.
-
-## Release Process
-
-Locked release expectations:
-
-- single workspace version
-- tagged releases
-- release artifacts per supported platform
-- GitHub Releases as the artifact distribution surface
-- Release Please for version/changelog PRs, stable tags, and draft releases
-- `release.yml` for candidate qualification and final draft promotion
-
-The legacy `just release` recipe invokes `cargo release`; it is not the
-automated release workflow. Follow [CI/CD](runtime/CICD.md#release-process)
-for publication and recovery rather than manually promoting a draft.
-
-Tag format should stay `vX.Y.Z`.
-
-## Privacy Rule
-
-Operator workflows must respect the project-wide privacy rule:
-
-- no telemetry
-- no analytics
-- no phone-home traffic except explicit service calls or explicit update operations
+Labby doesn't track anyone: no telemetry, no analytics, and no calls home. It goes online only for the services you use and the updates you ask for.

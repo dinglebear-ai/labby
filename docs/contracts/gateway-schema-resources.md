@@ -1,10 +1,12 @@
 ---
 title: "Contract: Gateway Schema Resources"
 created: "2026-07-30"
-updated: "2026-07-30"
+updated: "2027-01-02"
 ---
 
 # Contract: Gateway Schema Resources
+
+An agent can read which servers are connected to Labby, and which inputs their tools take, as resources under `lab://gateway/`. This page fixes their format.
 
 Status: implemented
 Surfaces: MCP, HTTP API
@@ -57,7 +59,7 @@ distinct error kind for "pool not configured".
 
 ## HTTP
 
-Mirrored via the existing action-dispatched gateway route. Both calls
+Mirrored through the existing action-dispatched gateway route. Both calls
 require the `lab:admin` scope, consistent with other gateway actions.
 
 ```
@@ -70,13 +72,13 @@ POST /v1/gateway
 
 Status codes (assigned by `ToolError::into_response()`):
 
-- `200` — body is the document itself; the action helper does not add a
+- `200`: body is the document itself; the action helper does not add a
   `result` wrapper.
-- `404` — `kind: "not_found"` when `<name>` is unknown or pool not
+- `404`: `kind: "not_found"` when `<name>` is unknown or pool not
   configured.
-- `422` — `kind: "missing_param"` when `gateway.schema` is called
+- `422`: `kind: "missing_param"` when `gateway.schema` is called
   without `params.name`.
-- `403` — `kind: "forbidden"` when caller lacks `lab:admin`.
+- `403`: `kind: "forbidden"` when caller lacks `lab:admin`.
 
 The two new actions appear in `gateway.help` output alongside the
 existing `gateway.discovered_*` actions.

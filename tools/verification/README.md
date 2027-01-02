@@ -1,5 +1,7 @@
 # Verification Workspace
 
+These tools check Labby's behavior against a model of how it should behave. They are separate from the product and never ship with it.
+
 This is the operational entry point for Labby's isolated verification workspace.
 The durable architecture and qualification boundaries live in
 [Verification and Compliance](../../docs/dev/VERIFICATION.md). The core parses
@@ -41,7 +43,7 @@ JSON Schema validation defaults to no HTTP/file resolution or TLS stack.
 `toolchain.toml` records exact external verifier identities and qualification
 status. Kani, Alloy, and TLC are enabled only after actual-tool positive and
 negative controls. Alloy and TLC verify the configured jar hashes before execution.
-Kani enforces exact version output from an operator-trusted executable; it does
+Kani enforces exact version output from an admin-trusted executable; it does
 not authenticate the driver or bundle by hash. Its recorded asset digest identifies
 the arm64 bundle used for historical qualification. Linux CI separately records
 the installed driver digest as provenance, without comparing it to that arm64 pin. Apalache remains disabled with an immutable image pin because no
@@ -55,7 +57,7 @@ is not evidence that a tool ran; T2/T3 retain separate execution artifacts.
 unknown fields, invalid IDs, namespace mismatches, duplicate IDs/handles,
 unsupported kinds, unknown backends, and unresolved model-scoped handles.
 Liveness requires declared fairness support. Validation never probes tool
-availability or executes a backend; unavailable tools can still register their
+availability or runs a backend; unavailable tools can still register their
 metadata. Missing checks remain explicitly available through `uncovered()`.
 
 Call `validate_evolution(previous)` when historical ID continuity matters.
@@ -121,7 +123,7 @@ cryptographic authenticity. Preserve the original execution exit status.
 T0/T1 workflows retain all four formats and attach Markdown to the job summary.
 The callable `verification-report.yml` can publish that retained Markdown as a
 PR comment only when a caller explicitly opts in with write permission; no
-caller enables it by default. It does not execute repository code, cannot publish
+caller enables it by default. It does not run repository code, cannot publish
 for fork PRs, and bounds the comment input. Snapshot tests pin all four renderers.
 
 TLC performs exhaustive model checking of the registered module/configuration.
@@ -287,7 +289,7 @@ invalidation, disconnect, replacement ownership, pre/post-dispatch cancellation
 with late completion, and the negative adapter. `LABBY_CONFORMANCE_EVIDENCE_DIR`
 retains each controlled trace, fingerprint, boundary observations, source/binary
 identity, and cleanup result. Positive traces must compare every position;
-the negative self-test must expose its exact expected divergence, not fabricate
+the negative self-test must show its exact expected divergence, not fabricate
 passing observations.
 
 The reusable `verification-conformance.yml` workflow is an unconditional

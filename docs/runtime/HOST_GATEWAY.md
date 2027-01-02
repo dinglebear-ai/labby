@@ -1,23 +1,20 @@
 ---
-title: "Labby Gateway Runtime"
+title: "Run Labby as a service on a server"
 created: "2026-07-30"
-updated: "2026-12-25"
+updated: "2027-01-02"
 ---
 
-# Labby Gateway Runtime
+# Run Labby as a service on a server
 
-Run the self-hosted Labby gateway on a dedicated amd64 Ubuntu 26.04 host or VM.
-Labby does not ship a Docker image or Compose deployment.
+This page shows how to set up a Linux server that runs Labby all the time, and how to update it, go back a version and fix it when it stops.
 
-Labby launches stdio MCP servers and agent CLIs at runtime, so the gateway needs
-a persistent system environment with normal package installation, systemd, SSH,
-user caches, and runtime-managed tools. A system container that you manage
-yourself works the same way: treat it as the host and run every command below
-inside it.
+You need a server or virtual machine of its own, with Ubuntu 26.04 and an amd64 processor. There is no Docker image or Compose file.
 
-## In-Box Provisioning
+Why a whole machine? Labby starts other programs while it runs: MCP servers that talk over stdin and stdout (stdio), and agents such as Claude Code and Codex. They need a normal system with installed packages, systemd, SSH and room for their caches. A system container that you look after yourself works too: treat it as the server and run every command on this page inside it.
 
-`labby setup --provision` owns the bounded environment floor:
+## Set up the server
+
+`labby setup --provision` installs everything that Labby needs on the server:
 
 ```bash
 labby setup --provision --dry-run
@@ -26,95 +23,69 @@ labby setup --provision --yes
 labby setup --provision --yes --skip-deps
 ```
 
-Provisioning needs root, a running systemd, Ubuntu 26.04 and an amd64 CPU. It
-checks all four first and changes nothing on another machine; `--dry-run` names
-what is missing, with `ok: false` and `problems` in `--json`. `--skip-deps` needs
-only root and systemd.
+Start with `--dry-run`, which shows what would happen and changes nothing. `--yes` skips the question before it starts.
 
-To auto-join the gateway to Tailscale during provisioning, provide an
-ephemeral, preauthorized auth key:
+The setup needs root, a running systemd, Ubuntu 26.04 and an amd64 processor. It checks all 4 first and changes nothing on another kind of machine. `--dry-run` names what is missing, with `ok: false` and `problems` in `--json`. With `--skip-deps` it needs only root and systemd.
+
+To join the server to your Tailscale network in the same step, pass an auth key that is ephemeral and preauthorized:
 
 ```bash
 TS_AUTHKEY=tskey-auth-... labby setup --provision --yes
 ```
 
-The key is passed to `tailscale up` through a root-only runtime file and removed
-after the join. Leave `TS_AUTHKEY` unset to skip the join; provisioning installs
-the Tailscale client either way. `--skip-deps` skips both.
+The key goes to `tailscale up` through a file that only root can read, and that file is removed afterwards. Leave `TS_AUTHKEY` out to skip joining. The Tailscale program is installed either way, unless you use `--skip-deps`, which skips both.
 
-Provisioning runs as root. Root actions are limited to:
+### What it does as root
 
-- the apt package floor (`git`, `openssh-client`, `gh`, `ca-certificates`, `curl`,
-  `jq`, `ripgrep`, `lsof`, `rsync`, `xz-utils`, `python3`, `zsh`, and `ffmpeg`);
-- creating the `labby` user, its home directories, and the managed `PATH` block in
-  its `.zprofile`, and giving that user ownership of everything in `/home/labby`.
-  The user logs in with zsh when `/usr/bin/zsh` exists, and otherwise with
-  `/bin/bash` or `/bin/sh`: `--skip-deps` and `labby setup --deployment native`
-  do not install zsh. An existing `labby` user keeps its login shell, unless that
-  is `/usr/bin/zsh` and zsh is not installed; it then gets the same fallback;
-- installing Go: `/usr/local/go` is deleted and replaced, and `go` and `gofmt` are
-  linked into `/usr/local/bin`. The plan prints this step as `[labby]` together
-  with Rust;
-- installing the Tailscale client, which adds Tailscale's apt repository, removing
-  leftover Tailscale state files with it, and the optional join;
-- cache cleanup: all downloaded apt packages and package lists of the host, and
-  the `labby` user's npm download cache;
-- the optional Android package step;
-- installing the running binary as `/usr/local/bin/labby` when that file is absent;
-- writing `/etc/systemd/system/labby.service`, and enabling and restarting the
-  service. `LABBY_HOST_WATCHDOG=1` adds the watchdog units described under
-  [System Service](#system-service). Two checks before the restart can change an
-  existing configuration: with OAuth active, a missing token encryption key is
-  [generated](OAUTH.md#credential-encryption-key-lifecycle); with the Microsandbox
-  runner, a changeable image name is replaced by its digest, and an image that the
-  `labby` user does not have yet is pulled by that digest.
+- It installs the apt package floor (`git`, `openssh-client`, `gh`, `ca-certificates`, `curl`, `jq`, `ripgrep`, `lsof`, `rsync`, `xz-utils`, `python3`, `zsh`, and `ffmpeg`).
+- It creates the user `labby` with its home folders and a `PATH` block in its `.zprofile`, and makes that user the owner of everything in `/home/labby`. The user gets zsh when `/usr/bin/zsh` exists, and otherwise `/bin/bash` or `/bin/sh`, because `--skip-deps` and `labby setup --deployment native` don't install zsh. If the user already exists, it keeps its shell. The one exception is `/usr/bin/zsh` when zsh isn't installed: it then gets bash or sh too.
+- It installs Go. This deletes and replaces `/usr/local/go`, and links `go` and `gofmt` into `/usr/local/bin`. The plan prints this step as `[labby]`, together with Rust.
+- It installs the Tailscale program. This adds Tailscale's apt repository and removes leftover Tailscale state files. It then joins your network if you passed a key.
+- It clears caches: all downloaded apt packages and package lists on the server, and the `labby` user's npm download cache.
+- It installs the Android packages, if you asked for them.
+- It copies the Labby you are running to `/usr/local/bin/labby`, if that file isn't there yet.
+- It writes `/etc/systemd/system/labby.service`, turns the service on and restarts it. `LABBY_HOST_WATCHDOG=1` adds the watchdog described under [System service](#system-service).
 
-User-space actions run as `labby` and install Node v24.x, `uv` (Python itself is
-the Ubuntu `python3` package), Rust, `claude`, `codex`, `gemini`, mise, chezmoi,
-and crgx.
+Two checks before the restart can change settings you already have:
 
-Provisioning does not install the optional Android SDK or `adb` by default. To
-add them, set `install_android_sdk = true` under `[setup]` in `config.toml`, or
-set `LABBY_ENABLE_ANDROID_SDK=1`; either one is enough. Provisioning does not
-expose root package/user/systemd mutation through MCP, HTTP, Code Mode, or
-remote admin actions.
+- If sign-in with OAuth is on and the key that protects stored tokens is missing, Labby [makes one](OAUTH.md#the-encryption-key).
+- If you use the Microsandbox runner and its image name can change over time, Labby replaces the name with the image's exact digest. If the `labby` user doesn't have that image yet, Labby downloads it.
+
+### What it does as the `labby` user
+
+It installs Node v24.x, `uv` (Python itself is Ubuntu's `python3` package), Rust, `claude`, `codex`, `gemini`, mise, chezmoi and crgx.
+
+### Add the Android tools
+
+The Android SDK and `adb` are not installed unless you ask. To add them, set `install_android_sdk = true` under `[setup]` in `config.toml`, or set `LABBY_ENABLE_ANDROID_SDK=1`. Either one is enough.
+
+Nobody can install system packages or change system users or services on the server over MCP, HTTP, Code Mode or the remote admin actions. Only this command does that.
 
 ### What Provisioning Trusts
 
-The action bodies, with their pinned versions and hashes, are in
-[`.config/provision/labby-host.yaml`](../../.config/provision/labby-host.yaml).
-[`provision-supply.json`](../../.config/provision/provision-supply.json) beside it
-lists the pins alone, and CI rejects a difference between the two. Read those
-files for the current values; this page only says what each pin covers.
-`crates/labby/src/dispatch/setup/provision.rs` embeds the plan in the binary and
-orders the steps. A step stops when a hash does not match.
+Most of what the setup downloads is checked against a hash, a fingerprint that changes if the file changes. When a hash doesn't match, that step stops. This table shows what is checked and what you still have to trust:
 
-| Installed | Checked against a hash in the plan | Still trusted at install time |
+| Installed | Checked against a hash in the plan | What you still trust |
 | --- | --- | --- |
-| apt packages, Android packages | Nothing; versions are not pinned | The host's configured apt sources |
-| Node, `uv`, Go | The whole archive | Nothing further |
-| Rust | The `rustup-init` program | The pinned toolchain version, which `rustup-init` downloads from its upstream |
-| `claude`, `codex`, `gemini` | The main npm package of each | The npm registry, for the packages these depend on, including the platform packages of `claude` and `codex`, and for any install script they run as `labby` |
-| mise | The installer script, which holds the hash of the tool's archive and checks it | Nothing further |
-| chezmoi, crgx | The installer script | The tool itself, which the script downloads from its upstream |
-| Tailscale | The installer script, which runs as root | Tailscale's apt repository and its signing key, which the script adds to the host, for the pinned client version |
+| apt packages, Android packages | Nothing. Their versions aren't fixed | The apt sources set up on the server |
+| Node, `uv`, Go | The whole archive | Nothing else |
+| Rust | The `rustup-init` program | The fixed toolchain version, which `rustup-init` downloads from the Rust project |
+| `claude`, `codex`, `gemini` | The main npm package of each | The npm registry, for the packages these need, including the platform packages of `claude` and `codex`, and any install script they run as `labby` |
+| mise | The installer script, which holds the hash of the tool's archive and checks it | Nothing else |
+| chezmoi, crgx | The installer script | The tool itself, which the script downloads from its project |
+| Tailscale | The installer script, which runs as root | Tailscale's apt repository and its signing key, which the script adds to the server, for the fixed client version |
 
-A step is skipped when its commands are already there (for Node, when they are
-v24.x). Provisioning then neither replaces that copy nor checks it against the plan.
+If a step's commands are already there, it is skipped (for Node, when it is v24.x). Labby then neither replaces that copy nor checks it.
 
-Use this path only when those upstreams are acceptable for the gateway host;
-otherwise install those runtimes from a controlled source and run
-`labby setup --provision --yes --skip-deps`, which only creates the user and
-installs the service.
+If you don't want to trust these sources on your server, install the tools yourself from a source you do trust. Then run `labby setup --provision --yes --skip-deps`, which only creates the user and installs the service.
 
-The Labby binary has its own checks. The release installer verifies the archive
-attestation's repository, release workflow, exact tag, and hosted-runner identity
-as well as the GitHub release checksum. It does so with the installed GitHub CLI
-when that is recent enough, and otherwise with a pinned copy whose hash it checks.
+The Labby program has its own checks. The release installer checks the GitHub release checksum and the archive's attestation, GitHub's signed record of where a file was built: the repository, the release workflow, the exact tag and that GitHub's own runner built it. It uses the GitHub CLI on the server if that is recent enough, and otherwise a fixed copy whose hash it checks.
 
-## System Service
+If you want the exact steps, versions and hashes, they are in [`.config/provision/labby-host.yaml`](../../.config/provision/labby-host.yaml). [`provision-supply.json`](../../.config/provision/provision-supply.json) beside it lists only the versions and hashes, and CI fails when the two differ. `crates/labby/src/dispatch/setup/provision.rs` builds the plan into the program and puts the steps in order.
 
-The default service is a hardened system unit:
+## System service
+
+Labby runs as a systemd service with tight limits on what it may touch:
 
 ```bash
 labby host service unit
@@ -122,84 +93,65 @@ labby host service install --install-self -y
 systemctl status labby --no-pager
 ```
 
-`labby host service install` writes or updates `/etc/systemd/system/labby.service`,
-installs the current binary when `--install-self` is provided, enables the unit,
-and restarts the service.
+- `labby host service unit` prints the service file.
+- `labby host service install` writes or updates `/etc/systemd/system/labby.service`, turns it on and restarts the service. With `--install-self` it also installs the Labby you are running.
 
-Installation is a prepare/commit/verify transaction. Before mutation it captures
-the exact prior unit bytes and enabled/active state. Unit verification, reload,
-enable, restart, or readiness failure restores that snapshot. A failed restore
-is reported together with the original activation error and requires operator
-reconciliation.
+### If an install or update fails
 
-Neither that restore nor a later rollback writes `.env`, its backups,
-`config.toml` or the service drop-ins. A failed activation can therefore leave a
-newly generated `LABBY_TOKEN_ENCRYPTION_KEY` or a pinned Microsandbox image in
-place. Both stay valid for the restored release, and stored provider credentials
-can already depend on the key.
+Before it changes anything, Labby saves the service file as it was, and whether the service was on and running. If checking, loading, turning on or restarting the service fails, or Labby doesn't become ready, everything goes back to that saved state. If going back fails too, you see both errors, and you have to sort out the service by hand.
 
-An older Labby can refuse the recovery journal of a newer one. When a rollback
-is cut off right after it put such a release back, `labby host service restart`
-stops with an error and changes nothing. Run `host service restart -y` once with
-the newer binary to settle the journal.
+Going back never touches `.env`, its backups, `config.toml` or the service's drop-in files. So after a failed install you may keep a new `LABBY_TOKEN_ENCRYPTION_KEY` or a Microsandbox image with a fixed digest. Both also work with the version you went back to. Don't remove the key: stored sign-ins may already depend on it.
 
-A successful `--install-self` upgrade retains the verified prior binary and its
-exact service state. Roll it back through the same host-service transaction:
+### Go back to the version before
+
+After an update with `--install-self`, Labby keeps the version before it and how its service was set up. To go back:
 
 ```bash
 labby host service rollback -y
 ```
 
-An upgrade or rollback can be cut off, for example by a dropped SSH session.
-`labby host service status` then reports `unfinished_change`. The next host-service
-command does not undo it: the installed release stays, also after a plain
-`restart`, and the release before it is retained. `labby host service install -y`
-completes the change, and `labby host service rollback -y` returns to the retained
-release.
+### If an update was cut off
 
-Set `LABBY_HOST_WATCHDOG=1` during installation to opt into an external bounded
-readiness owner. It probes the same listen address as the host-service commands:
-the unit reads `.env` on every run, and `labby host service install` and `restart`
-copy a changed `[mcp]` host or port from `config.toml` into an installed watchdog.
-Its three-second active probe runs every 30 seconds and pauses
-while `/run/labby-maintenance` exists or a restart or update of the service is
-under way. A failed probe waits five seconds,
-synchronously requests a restart, and probes completion with bounded 1, 2, 4,
-and 8 second backoff. Restart rejection, start-limit exhaustion, or continued
-unreadiness triggers `labby-watchdog-escalation.service`, which appends service
-state and the last 100 journal lines to
-`/var/lib/labby/watchdog/recovery-failures.log` and emits the
-`labby-watchdog-escalation` journal tag. The deployment's external notification
-owner must alert on that tag. The main unit's five-crash start limit prevents an
-unbounded restart loop.
+An update can be cut off, for example when your SSH connection drops. `labby host service status` then shows `unfinished_change`. Nothing is undone by itself: the new version stays, also after a plain `restart`, and the one before it is kept.
 
-`labby host service uninstall -y` stops, disables, and removes the watchdog
-timer, probe, and escalation units before it removes `labby.service`. It also
-removes watchdog units on a host where `labby.service` is already gone. The
-recovery log stays in place. If a watchdog unit cannot be stopped, disabled, or
-removed, uninstall stops there with an error and leaves `labby.service`
-installed. Fix the reported cause and run the command again.
+- To finish the update, run `labby host service install -y`.
+- To go back to the version before, run `labby host service rollback -y`.
 
-The stock unit limits the service to 4 GiB of memory and 1,000 tasks. Five
-starts within 60 seconds can exhaust its restart allowance. When the memory runs
-out, the kernel stops one process: an agent or a client's terminal before Labby.
-`OOMPolicy=continue` keeps the service and the other sessions running. The log
-then has an `agent exited` line with `signal: 9` for each session that ended.
-After a memory failure, inspect the effective limits, restart count and journal before recovery.
+An older Labby may not understand the notes that a newer one leaves about an unfinished update. If going back was cut off right after the older version was put in place, `labby host service restart` stops with an error and changes nothing. Run `host service restart -y` once with the newer program to settle it.
+
+### Let a watchdog restart Labby
+
+Set `LABBY_HOST_WATCHDOG=1` when you install the service to add a watchdog: a small check beside Labby that restarts it when it stops answering.
+
+- It checks every 30 seconds and gives Labby 3 seconds to answer. It uses the same address as the host service commands. It reads `.env` on every check, and `labby host service install` and `restart` copy a changed `[mcp]` host or port from `config.toml` into it.
+- It pauses while `/run/labby-maintenance` exists, or while the service is being restarted or updated.
+- After a failed check it waits 5 seconds, restarts the service, and then checks again after 1, 2, 4 and 8 seconds.
+- If the restart is refused, the service has used up its allowed starts, or Labby still isn't ready, `labby-watchdog-escalation.service` starts. It adds the state of the service and the last 100 log lines to `/var/lib/labby/watchdog/recovery-failures.log`, and writes a log entry with the tag `labby-watchdog-escalation`.
+
+The watchdog doesn't send you a message. Set up your own alert on that tag. The service itself stops trying after 5 crashes, so it can't restart forever.
+
+### Remove the service
+
+`labby host service uninstall -y` stops and removes the watchdog first and then `labby.service`. It also removes a watchdog whose `labby.service` is already gone. The watchdog's log stays. If a part of the watchdog can't be stopped or removed, the command stops with an error and leaves `labby.service` installed. Fix the cause it shows and run the command again.
+
+### If Labby runs out of memory
+
+The service may use up to 4 GiB of memory and 1,000 tasks. When the memory runs out, the system stops one process, and it picks an agent or an app's terminal before Labby. `OOMPolicy=continue` keeps Labby and the other sessions running. For each session that ended, the log has an `agent exited` line with `signal: 9`.
+
+5 starts within 60 seconds can use up the allowed restarts. Look at the limits, the number of restarts and the log before you start the service again:
 
 ```bash
 systemctl show labby.service -p MemoryMax -p MemoryHigh -p TasksMax -p Result -p NRestarts
 journalctl -u labby.service -b
 ```
 
-For an `oom-kill` followed by `start-limit-hit`, reduce the Code Mode pool size
-and overflow, or the agent host's `max_running_sessions` (see
-[Supported Sections](CONFIG.md#supported-sections)), to fit the host's memory
-budget, then run
-`systemctl reset-failed labby.service` and `systemctl start labby.service`.
-Verify the service and its loopback `/ready` response.
+If you see `oom-kill` and then `start-limit-hit`:
 
-The unit runs:
+1. Make the Code Mode pool and its overflow smaller, or lower the agent host's `max_running_sessions`, so that they fit the server's memory. See [Supported sections](CONFIG.md#supported-sections).
+2. Run `systemctl reset-failed labby.service` and `systemctl start labby.service`.
+3. Check the service, and that `/ready` answers on the server itself.
+
+### What the service file holds
 
 ```text
 User=labby
@@ -212,91 +164,59 @@ FileDescriptorStoreMax=1
 WantedBy=multi-user.target
 ```
 
-It also applies the hardening baseline from the implementation plan, including
-`ProtectSystem=strict`, `NoNewPrivileges=true`, `PrivateTmp=true`, restricted
-address families, and explicit `ReadWritePaths` for the `labby` user's runtime
-state.
+It also sets `ProtectSystem=strict`, `NoNewPrivileges=true`, `PrivateTmp=true`, a short list of allowed network address families, and `ReadWritePaths` with the folders that the `labby` user may write to.
 
-Readiness verification requires both an active `labby.service` unit and a
-successful `/ready` response. The probe uses the configured listen address
-(`LABBY_MCP_HTTP_HOST`, then `mcp.host`), or loopback when that is a wildcard or
-unset. This prevents stale processes from masking failed service restarts.
+### Check that Labby is ready
 
-`labby host service status` exits 0 only when the service is installed and its
-loopback `/ready` answers. It exits 1 when the service is not installed, stopped,
-or not ready, and still prints the full report on stdout. Older releases exit 0
-in those cases too. A script that needs the reason reads the fields of
-`labby host service status --json`:
+After an install or restart, Labby counts as ready only when `labby.service` is active and `/ready` answers with success. The second check matters because an old process could otherwise hide a failed restart. Labby asks at the address it is set to listen on (`LABBY_MCP_HTTP_HOST`, then `mcp.host`), or at the server's own loopback address if that is a wildcard or not set.
 
-| Field | Value for a running service | Otherwise |
+`labby host service status` exits with 0 only when the service is installed and `/ready` answers on the server. If the service isn't installed, is stopped or isn't ready, it exits with 1 and still prints the full report. Older releases exit with 0 in those cases too. A script that needs the reason can read these fields from `labby host service status --json`:
+
+| Field | When the service runs | Otherwise |
 |---|---|---|
-| `installed` | `true` | `false` when the unit file is absent |
+| `installed` | `true` | `false` when there is no service file |
 | `active_state` | `"active"` | another systemd state such as `"inactive"` or `"failed"`, or `null` when not installed |
-| `local_ready` | `true` | `false` when `/ready` refuses or another process answers it, `null` when there is no answer or its owner is unknown |
-| `local_ready_error` | `null` | the reason, when one is known |
+| `local_ready` | `true` | `false` when `/ready` says no or another process answers it, `null` when nothing answers or Labby can't tell which process did |
+| `local_ready_error` | `null` | the reason, when it is known |
 
 ```bash
 sudo labby host service status --json |
   jq -e '.installed and .active_state == "active" and .local_ready == true' >/dev/null
 ```
 
-`local_ready` is a single probe. After `systemctl start`, wait for `/ready` first.
-A degraded process counts as ready here, as it does for `curl -f`.
+`local_ready` is a single check. After `systemctl start`, wait for `/ready` first. Labby also counts as ready here when part of it needs attention, just as it does for `curl -f`.
 
-`/ready` returns 503 with `status: "not_ready"` and `pending` until the
-readiness predicates pass. After that it returns 200 with `status: "ready"`
-only when nothing is degraded. It returns 200 with `status: "degraded"` and a
-`degraded` list of stable codes when an optional subsystem is unavailable. The
-codes are:
+### What `/ready` answers
 
-- `access_setup_pending` and `access_blocked`, read from the access store on
-  each probe;
-- `file_stash_unavailable`, for an enabled [File Stash](../services/STASH.md)
-  whose store is blocked. While its startup recovery runs, `/ready` is 503;
-- the codes recorded when a subsystem failed during startup, which are defined
-  in `crates/labby/src/runtime_health.rs`, for example `artifacts_unavailable`,
-  `access_unavailable`, `usage_telemetry_unavailable`,
-  `browser_sessions_unavailable`, `agent_notifications_unavailable`,
-  `log_file_unavailable`, and `gateway_import_degraded`;
-- `state_storage_unwritable`, which is checked while the server runs and clears
-  once the state directories accept writes again.
+- **503 with `status: "not_ready"`** and `pending`: Labby is still starting.
+- **200 with `status: "ready"`**: everything works.
+- **200 with `status: "degraded"`** and a list of codes in `degraded`: Labby works, but an optional part needs attention.
 
-`curl -f` accepts a degraded process. A gate that must refuse degraded deploys
-checks `status == "ready"`. For the cause, run `doctor system.checks`
-(`capability:<code>` findings) or `labby setup check` (`config` check). A File
-Stash that recovery blocked after startup has no finding there; its cause is in
-the server log.
+The codes are:
 
-See [Readiness codes](../services/DOCTOR.md#readiness-codes).
+- `access_setup_pending` and `access_blocked`, read from the access database on each check.
+- `file_stash_unavailable`, when the [Stash](../services/STASH.md) is on but its storage is blocked. While the Stash repairs itself at startup, `/ready` is 503.
+- Codes for a part that failed at startup, listed in `crates/labby/src/runtime_health.rs`. Examples are `artifacts_unavailable`, `access_unavailable`, `usage_telemetry_unavailable`, `browser_sessions_unavailable`, `agent_notifications_unavailable`, `log_file_unavailable` and `gateway_import_degraded`.
+- `state_storage_unwritable`, checked while the server runs. It goes away when Labby can write to its folders again.
 
-### Restarts
+`curl -f` accepts a Labby that needs attention. A check that must not accept it has to look for `status == "ready"`.
 
-A restart does not close the HTTP port. The unit has a file descriptor store
-(`FileDescriptorStoreMax=1`), and Labby leaves its listener there under the name
-`labby-http`. New connections wait in the kernel's queue until the next process
-takes them, so a reverse proxy sees a slow answer and not HTTP 502. The proxy's
-read timeout must be longer than a restart.
+To find the cause, run `doctor system.checks` (look for `capability:<code>`) or `labby setup check` (look for the `config` check). If the Stash got blocked after startup, neither shows it: the cause is in the server log. [Readiness codes](../services/DOCTOR.md#readiness-codes) explains each code.
 
-On a stop signal Labby ends notification subscriptions at once and gives running
-calls up to 30 seconds. A call that is still running then is cut, and its
-outcome is unknown to the caller. A connection that was accepted just before the
-signal gets one second to send its first request, which is then answered.
+### What happens during a restart
 
-- The store works only for `systemctl restart` and automatic restarts.
-  `systemctl stop` closes the port.
-- A unit written by an older Labby has no store. Run
-  `labby host service install -y` once; the restart after that one is the first
-  that keeps the port open.
-- A Labby from before this feature cannot take the kept port and fails to start
-  with `Address already in use`. After you put such a binary in place by hand,
-  use `systemctl stop labby.service` and `systemctl start labby.service`, not
-  `restart`.
-- macOS (launchd), and the Unix-socket transport, keep no port. There a restart
-  refuses connections until the new process listens.
+A restart keeps Labby's HTTP port open. Labby hands its open port to systemd under the name `labby-http` (`FileDescriptorStoreMax=1` makes that possible), and new connections wait there until the new process takes them. Your reverse proxy sees a slow answer, not HTTP 502. Its read timeout must be longer than a restart takes.
 
-## Post-Provision Checklist
+When Labby is told to stop, it ends notification subscriptions at once and gives running calls up to 30 seconds. A call that still runs after that is cut off, and the app that made it can't know how it ended. A connection that was accepted just before gets 1 second to send its first request, which Labby then answers.
 
-After bootstrap or provisioning:
+Some cases are different:
+
+- Only `systemctl restart` and automatic restarts keep the port open. `systemctl stop` closes it.
+- A service file from an older Labby can't do this. Run `labby host service install -y` once. The restart after that one is the first that keeps the port open.
+- A Labby from before this feature can't take over the port and fails to start with `Address already in use`. If you put such a version in place by hand, use `systemctl stop labby.service` and `systemctl start labby.service`, not `restart`.
+- On macOS (launchd), and when Labby listens on a Unix socket, the port isn't kept. A restart there refuses connections until the new process listens.
+
+## Check the server after setup
 
 ```bash
 systemctl status labby --no-pager
@@ -304,7 +224,7 @@ curl -fsS http://127.0.0.1:8765/ready
 sudo su - labby
 ```
 
-Then run the interactive agent logins inside that `labby` shell:
+The last command opens a shell as the `labby` user. Sign in to each agent there:
 
 ```bash
 claude login
@@ -312,42 +232,30 @@ codex login
 gemini
 ```
 
-When Tailscale is enabled:
+If you use Tailscale, this shows the server's address:
 
 ```bash
 tailscale ip -4
 ```
 
-## Update The Service
+## Update the service
 
-`labby host update` installs a verified release into `~/.local/bin` (or
-`--install-dir`). `--dry-run` looks the release up and names it with the path,
-and fails when it is not published for this host. The command does not replace
-the `/usr/local/bin/labby` that the system service runs. Update the service in
-two steps on the gateway host:
+Updating takes 2 commands on the server:
 
 ```bash
 labby host update
 sudo "$HOME/.local/bin/labby" host service restart --install-self --yes
 ```
 
-Add `--channel dev` to the first command for the dev channel. That choice is saved
-beside the binary, and later updates keep it until you pass another `--channel`.
-The second command
-copies that binary to `/usr/local/bin/labby`, restarts the service, waits for
-`/ready`, and restores the previous binary and unit if any step fails. It first
-waits, for up to 30 minutes, until no agent turn, Code Mode script, request or
-terminal command runs; `--wait <MINUTES>` changes that and `--now` cuts them off.
-If the new version does not come up, the state from before the update is put
-back, too. See [In-place updates](../design/IN_PLACE_UPDATES.md). After a
-successful update, `sudo labby host service rollback --yes` returns to the
-retained previous release.
+The first command downloads and checks a release and puts it in `~/.local/bin` (or `--install-dir`). It doesn't touch `/usr/local/bin/labby`, which the service runs. With `--dry-run` it only looks up the release and shows its name and path, and it fails if there is none for this kind of machine. Add `--channel dev` for the dev channel. That choice is saved beside the program, and later updates keep it until you pass another `--channel`.
 
-## Local Development Shortcut
+The second command copies that program to `/usr/local/bin/labby`, restarts the service and waits for `/ready`. If a step fails, it puts the old program and service file back. First it waits, for up to 30 minutes, until no agent, Code Mode script, request or terminal command is running. `--wait <MINUTES>` changes how long, and `--now` cuts them off.
 
-For source checkouts, a local host service can still be useful while iterating,
-but it uses the same system unit. Build and install the binary into
-`/usr/local/bin`, then restart the service:
+If the new version doesn't come up, Labby's data from before the update is put back too. See [In-place updates](../design/IN_PLACE_UPDATES.md). After an update that worked, `sudo labby host service rollback --yes` takes you back to the version before.
+
+## Try your own build on the server
+
+If you work on Labby's code, you can run your own build as the same service:
 
 ```bash
 cargo build --workspace --features labby/product --bin labby
@@ -355,17 +263,12 @@ sudo install -D -m 755 target/debug/labby /usr/local/bin/labby
 sudo labby host service restart -y
 ```
 
-Do not rely on `systemd --user`, linger, or `XDG_RUNTIME_DIR` for the supported
-self-hosted runtime.
+Don't use `systemd --user`, linger or `XDG_RUNTIME_DIR` for this. Only the system service is supported.
 
-For production, use the release workflow and retain a verified pre-upgrade state
-export.
+On a server that people rely on, use a release, and [back up Labby's data](DISASTER_RECOVERY.md) before you update.
 
-## Dependency Diagnostics
+## If a command is missing
 
-The gateway runtime floor covers `npx`, `uvx`, `python`, `ssh`, and `ffmpeg`.
-Missing commands are diagnosed from the bounded upstream stderr/health path and
-reported as redacted hints. On a provisioned host, `ffmpeg: command not found`
-means the package-floor converger is incomplete or has drifted; rerun the
-provision dry run and reconcile the declared plan rather than treating it as an
-optional leaf dependency.
+MCP servers on this machine often need `npx`, `uvx`, `python`, `ssh` or `ffmpeg`. When one is missing, Labby finds that out from the server's error output and shows a hint without any secrets in it.
+
+On a server you set up with `labby setup --provision`, `ffmpeg: command not found` means that the setup didn't finish or that something was removed later. Run `labby setup --provision --dry-run` to see what is missing, and then run the setup again.

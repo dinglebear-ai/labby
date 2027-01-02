@@ -1,12 +1,12 @@
 ---
 title: "Rustdoc"
 created: "2026-08-18"
-updated: "2026-08-18"
+updated: "2027-01-02"
 ---
 
 # Rustdoc
 
-This document is the source of truth for Labby's Rust API-documentation build and verification contract.
+This page explains how to build and check the documentation that lives in the Rust code.
 
 ## Goals
 
@@ -63,7 +63,7 @@ The secondary Rustdoc pass targets the non-colliding fixture and all examples. C
 
 ## Strict Correctness Policy
 
-Workspace Rustdoc lints are configured in the root `Cargo.toml`. The fleet contract retains the legacy Rust-table spelling of `missing_crate_level_docs`, while the canonical `rustdoc::missing_crate_level_docs` lint is also enabled. The strict build denies:
+Workspace Rustdoc lints are configured in the root `Cargo.toml`. The shared repository contract retains the legacy Rust-table spelling of `missing_crate_level_docs`, while the canonical `rustdoc::missing_crate_level_docs` lint is also enabled. The strict build denies:
 
 - missing crate-level documentation;
 - broken intra-doc links;

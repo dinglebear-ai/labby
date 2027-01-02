@@ -1,5 +1,7 @@
 # labby-model
 
+This crate holds small models of how parts of Labby should behave. Tests compare the real Labby with them.
+
 `labby-model` contains deterministic, transport-free development models of
 selected Labby behavior. It supplies state machines for replay, bounded
 exploration, and comparison with product observations. Production code must
@@ -11,7 +13,7 @@ path dependency belongs to the separately managed
 can build that pure leaf without building that workspace's runner, host,
 or verifier backends. [Cargo.toml](Cargo.toml) declares no features, runtime,
 network, or filesystem dependencies. Model transitions do not read ambient
-configuration, start services, or execute page callbacks.
+configuration, start services, or run page callbacks.
 
 ## Targets and public interfaces
 

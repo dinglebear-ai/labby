@@ -173,7 +173,7 @@ async function stageProtectedRouteThroughUi(page: Page, name: string, loadout: s
   await page.locator('a[data-menurow]').filter({ hasText: 'Settings' }).click()
   await page.getByRole('link', { name: 'Ways to connect', exact: true }).click()
   const panel = page.locator('[data-protected-routes-panel]')
-  await panel.getByLabel('Name').fill(name)
+  await panel.getByLabel('Name', { exact: true }).fill(name)
   await panel.getByLabel('Public name').fill('browser.invalid')
   await panel.getByLabel('Public path').fill('/mcp')
   await panel.getByLabel('Loadout').click()
@@ -184,7 +184,7 @@ async function stageProtectedRouteThroughUi(page: Page, name: string, loadout: s
   const response = await mutation
   assert.equal(response.status(), 200, `Protected address staging returned ${response.status()}: ${await response.text()}`)
   await assert.doesNotReject(panel.getByText(name, { exact: true }).first().waitFor({ state: 'visible', timeout: 10_000 }))
-  await assert.doesNotReject(panel.getByText(/saved for restart/i).waitFor({ state: 'visible', timeout: 10_000 }))
+  await assert.doesNotReject(panel.getByText(/waiting for a restart/i).waitFor({ state: 'visible', timeout: 10_000 }))
 }
 
 async function removeProtectedRouteThroughUi(page: Page, name: string) {
@@ -204,7 +204,7 @@ async function exerciseArtifactLibraryThroughUi(page: Page, csrfToken: string, n
   await page.getByRole('button', { name: 'New skill', exact: true }).first().click()
   await page.getByLabel('Skill name').fill(name)
   await page.getByLabel('Contents').fill(`---\nname: ${name}\ndescription: Live browser Artifact lifecycle\n---\n\n# First revision\n`)
-  await page.getByRole('button', { name: 'Validate', exact: true }).click()
+  await page.getByRole('button', { name: 'Check', exact: true }).click()
   await assert.doesNotReject(page.getByText('Skill is valid').waitFor({ state: 'visible', timeout: 10_000 }))
   let mutation = page.waitForResponse(response => response.request().method() === 'POST'
     && new URL(response.url()).pathname === '/v1/artifacts'

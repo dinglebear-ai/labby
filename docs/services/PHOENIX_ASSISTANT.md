@@ -1,29 +1,24 @@
 ---
-title: Phoenix Assistant
+title: "Phoenix, the chat in Labby's web page"
 created: "2026-09-16"
-updated: "2026-12-29"
+updated: "2027-01-02"
 ---
 
-# Phoenix Assistant
+# Phoenix, the chat in Labby's web page
 
-Phoenix is the conversational surface inside Labby's web UI. It is an AHP client
-of Labby's agent host (`/v1/agent-host`, see [Agent host](AGENT_HOST.md)) and has
-no other backend: it starts sessions of Claude, Codex or any other configured
-agent there, mirrors their state with the protocol's own reducers, and shows each
-tool approval for the operator to answer, since the host never
-approves by itself. Sessions start in the working folder on the host that
-the operator sets in Phoenix settings, which each [machine](#other-machines) has its own of,
-and Phoenix stops watching a session when
-it leaves it, so the host can stop idle adapters. A dropped connection is reopened
-with a new client id and fresh snapshots, not AHP reconnect replay. A turn goes on in
-the host while the connection is down, so Phoenix looks for it by its id on the next one
-(see [When the connection drops](#when-the-connection-drops)).
+Phoenix is the chat panel in Labby's web console. You talk to Claude, Codex or another agent there, see what it does as it happens, and say yes or no before it uses a tool that needs your approval. Labby never approves for you.
 
-A page of the web UI whose address has `chat=<session URI>` opens Phoenix with that chat,
-and `machine=<name>` names the linked machine that it runs on, as in
-`/?chat=ahp-session%3A%2F<id>&machine=attic`. The address is read when the page
-loads, and the parameters then leave it, so a reload does not open the chat again.
-Another AHP client can use this to link to the session that it shows.
+The agents run on the computer where Labby runs, in the working folder you choose in Phoenix settings. Each [machine](#other-machines) has its own. To set up accounts first, see [Run coding agents through Labby](AGENT_HOST.md#accounts).
+
+You can link to a chat: a page of the web console whose address has `chat=<session URI>` opens Phoenix with that chat,
+and `machine=<name>` names the linked machine it runs on, as in
+`/?chat=ahp-session%3A%2F<id>&machine=attic`. Phoenix reads the address when the page
+loads and then takes these parts out, so a reload doesn't open the chat again.
+Other apps can use this to link to the chat they show.
+
+**For people who work on the code:** Phoenix is an AHP client of the agent host (`/v1/agent-host`) and has no other server behind it. It keeps its copy of a chat up to date with the protocol's own reducers. It stops following a chat when it leaves it, so Labby can stop agents that nobody uses. After a dropped connection it connects anew with a new client ID and asks for the chat as it is now, and doesn't use AHP's own reconnect. A turn goes on while the connection is down, so Phoenix then looks for it by its ID (see [When the connection drops](#when-the-connection-drops)).
+
+## Approvals and questions
 
 The approval card shows all of the input that the host sends with the call: a
 command, a path, the old and new text of an edit, each field in full. Long input
@@ -51,7 +46,7 @@ back, and the agent is told that it was refused. A call that was approved to run
 ask again this way.
 
 An approval or a question comes into view once, a question first when both wait, and
-the conversation then stays where the operator scrolls it until the answer is given.
+the conversation then stays where you scroll it until the answer is given.
 A button points to another one that arrives meanwhile, of either kind. An approval
 goes from the panel while its answer is on the way. When the answer could not be
 sent, or the host refuses it, the approval comes back and the reason is reported in
@@ -82,13 +77,15 @@ settings also closes it. The thread menu says that there are no threads only onc
 host has listed them. Until then it says that they are loading, or why they could not be
 read, next to the ones listed before.
 
-The operator answers an agent's question there: picks from its choices, or types an
-answer where the agent allows one, or declines. When an answer misses something the
+When an agent asks you something, you pick from its choices, type an
+answer where the agent allows one, or decline. When an answer misses something the
 agent requires, the host asks again and says what, with the answers kept. When the host
 refuses an answer, the question stays open with what was typed and says why. A link that the agent asks
-to have opened shows its whole address and site, and the operator opens it and
-says so, or declines. Phoenix does not open one that is no web address or that
+to have opened shows its whole address and site, and you open it and
+say so, or decline. Phoenix does not open one that is no web address or that
 has a name or password in it.
+
+## Choose the agent and its settings
 
 One button in the composer names the agent and its model, and opens every
 setting that agent offers: account, model, effort, mode and any option of its
@@ -118,7 +115,7 @@ the host has not told of one yet.
 
 ## Other machines
 
-**Threads** also lets the operator pick a linked Labby or a [device](AGENT_HOST.md#devices),
+**Threads** also lets you pick a linked Labby or a [device](AGENT_HOST.md#devices),
 when there is one. Phoenix then shows the chats there and starts new ones there. Each machine
 has a connection, chats, drafts, agent settings and a working folder of its own. When a
 machine cannot be opened, the panel says why, and offers the sign-in for a linked Labby, also
@@ -176,8 +173,8 @@ When the word at the cursor starts with a character that the host announces, `/`
 what completes it (AHP `completions`, see [Agent host](AGENT_HOST.md)) and lists the
 answer above the composer. It has no commands, files or agents of its own to
 offer. The host answers a `/` that starts the message with the open chat's agent's own
-commands. It answers an `@` with the files and folders where the chat works, and with the
-operator's other chats there (see [Mentions](AGENT_HOST.md#mentions)). There is no list for a
+commands. It answers an `@` with the files and folders where the chat works, and with
+your other chats there (see [Mentions](AGENT_HOST.md#mentions)). There is no list for a
 new chat, or for a path later in the message. The composer names `@` only where the host
 announces it and there is a chat to complete it. Messages over 16,384 characters are not completed.
 
@@ -213,8 +210,8 @@ says that it is connecting until it knows. The panel then shows one of these rea
 
 | Reason | What to do |
 | --- | --- |
-| Labby does not run the agent host | Configure API authentication, and use a build with the `gateway` feature |
-| The sign-in lacks `lab:admin` | Sign in as a Labby administrator |
+| Labby does not run the agent host | Set up sign-in for the API, and use a build with the `gateway` feature |
+| The sign-in lacks `lab:admin` | Sign in as an admin |
 | The caller has no Claude or Codex account, and no other agent is configured | Follow the panel's **Open Agent accounts** link, add an account there and reopen Phoenix, or configure an agent that brings its own login |
 | The caller's accounts could not be read | The panel shows the server's error |
 | The host has no agents | Install `claude-agent-acp` or `codex-acp` for the user that runs Labby |
@@ -223,7 +220,9 @@ says that it is connecting until it knows. The panel then shows one of these rea
 
 Phoenix cannot start code reviews, read account diagnostics or show MCP Apps inline.
 
-## Conversation invariants
+## Rules the panel must keep
+
+For people who work on the code:
 
 - The composer remains editable while a turn is running.
 - Submitting during an active turn steers that turn.
@@ -235,8 +234,8 @@ Phoenix cannot start code reviews, read account diagnostics or show MCP Apps inl
 - Pasting files into the composer adds them to the attachment tray.
 - Assistant text, reasoning, tools, questions and errors appear at the point in the timeline where the host reported them.
 - Consecutive calls of the same activity key collapse into one graph node. Details stay collapsed by default.
-- Tool and event nodes are icon-only at rest; labels and details are available through accessible labels, title and hover affordances, and expansion.
-- Reasoning is available as the agent emits it, but collapsed by default. Labby does not fabricate hidden model reasoning.
+- Tool and event nodes are icon-only at rest; labels and details are available through labels for screen readers, on hover, and by opening them.
+- Reasoning is available as the agent emits it, but collapsed by default. Labby never makes up reasoning that the agent didn't send.
 
 `apps/web/lib/api/phoenix-agent-host-projection.ts` turns AHP chat state into the
 messages and events the panel renders, in the host's order. A tool invoked between
@@ -249,8 +248,7 @@ turn above an earlier one.
 - PNG, JPEG and WebP images, and MP3, WAV, MP4 and WebM audio, up to 5 MiB each.
 - UTF-8 text and code files up to 512 KiB, sent as text with the file name.
 
-Unsupported binary files are rejected with a visible explanation rather than
-silently dropped. A turn requires text or at least one valid attachment, and takes
+Phoenix refuses other binary files and says why, and never drops one silently. A turn requires text or at least one valid attachment, and takes
 at most four; Phoenix says when it leaves out more. Files, folders and chats
 [named with `@`](#commands-and-mentions-while-typing) do not count among those: they stay where
 they are, and only their address goes with the message. The agent host refuses a message
@@ -262,9 +260,9 @@ Use the agent's own context report when the host passes one on. Otherwise sum th
 latest input and output counters. The meter is hidden until a session reports
 usage.
 
-## Verification oracles
+## What the tests check
 
-The focused suite covers:
+For people who work on the code. The tests for Phoenix cover:
 
 - multi-part assistant responses cannot lose their first chunk;
 - chronological `text -> tool -> text` rendering;
@@ -289,6 +287,4 @@ The focused suite covers:
 - approvals without options, or without one that denies (same file);
 - a tool result that waits for approval, in the open chat and of a subagent (same file).
 
-Browser regression coverage should additionally exercise paste, steering while
-streaming, expansion and collapse, keyboard focus, and screenshot comparison
-against the approved Phoenix mock.
+Tests in a real browser should also try pasting, steering a running turn, opening and closing details, where the keyboard focus goes, and a picture compared with the approved Phoenix mock.

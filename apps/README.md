@@ -1,6 +1,6 @@
 # Apps
 
-Frontend applications that live in-repo but are not part of the Rust workspace yet.
+Two apps in this repository aren't written in Rust:
 
-- `web/`: Next.js operator UI embedded by the gateway (`gateway-admin` package)
-- `chrome/`: browser extension (`@dinglebear-ai/labby-browser-extension` package)
+- `web/`: Labby's web page, made with Next.js. Labby carries it inside its own program. The package is called `gateway-admin`.
+- `chrome/`: the Chrome extension that lets Labby use what a website offers to agents. The package is called `@dinglebear-ai/labby-browser-extension`.

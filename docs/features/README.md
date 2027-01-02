@@ -1,9 +1,9 @@
-# Feature Docs
+# Features that aren't built yet
 
-This directory contains focused documentation for active feature work that is not yet part of the shipped product contract. Shipped behavior belongs in the service, surface, runtime, developer, or contract documentation instead.
+These pages describe features that we only plan or are still building. Once one is there, its description moves to the page of the service it belongs to.
 
-| Feature | Status |
+| Feature | Where it stands |
 | --- | --- |
-| [Code Mode retained results](./codemode-retained-results/README.md) | Proposal tracked by [#274](https://github.com/dinglebear-ai/labby/issues/274); retained-result fetch/slice API is absent from the audited implementation |
+| [Keep Code Mode results](./codemode-retained-results/README.md) | Proposed in [#274](https://github.com/dinglebear-ai/labby/issues/274). You can't fetch a kept result, or a part of one, yet. |
 
-Completed plans and branch-specific implementation artifacts are intentionally removed once they stop describing current main. Git history retains them for archaeology.
+Finished plans are removed here. Git's history keeps them.

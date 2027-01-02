@@ -1,11 +1,13 @@
 ---
 title: "Artifact Distribution and Personal Labby Sync"
 created: "2026-08-22"
-updated: "2026-12-23"
+updated: "2027-01-02"
 status: "design"
 ---
 
 # Artifact Distribution and Personal Labby Sync
+
+This page describes how a person could copy a skill or another artifact from one Labby to another, or keep it in step with the original.
 
 ## Purpose
 
@@ -19,7 +21,7 @@ This document specifies the broader distribution target, outside the first Proje
 
 ## Protocol freeze gate
 
-Before remote transfer code lands, a versioned contract MUST freeze source/destination cryptographic identity and key rotation; authenticated pull-versus-push direction; endpoint/address revalidation including DNS rebinding, private/link-local/Unix targets and redirects; one-time exact-revision capability fields; atomic nonce consumption; destination idempotency; expiry/skew; payload/decompression/time/concurrency bounds; and crash/timeout reconciliation.
+Before remote transfer code lands, a versioned contract MUST freeze source/destination cryptographic identity and key rotation; authenticated pull-versus-push direction; address revalidation including DNS rebinding, private/link-local/Unix targets and redirects; one-time exact-revision capability fields; atomic nonce consumption; destination idempotency; expiry/skew; payload/decompression/time/concurrency bounds; and crash/timeout reconciliation.
 
 The preferred threat-minimal starting point is destination-authenticated pull using a capability bound to source instance, destination public key, actor, mode, exact digest/length, policy revision, nonce, issuance, and expiry. Conceptual redirect/replay tests are not sufficient until this protocol is frozen.
 
