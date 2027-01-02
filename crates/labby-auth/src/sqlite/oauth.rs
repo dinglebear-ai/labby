@@ -107,8 +107,7 @@ impl SqliteStore {
                     row.access_token_expires_at,
                     i64::from(row.refresh_token_present),
                 ],
-            )
-            .map_err(sqlite_error)?;
+            )?;
             Ok(())
         })
         .await
@@ -149,8 +148,7 @@ impl SqliteStore {
                 "DELETE FROM upstream_oauth_credentials
                  WHERE upstream_name = ?1 AND subject = ?2",
                 params![upstream_name, subject],
-            )
-            .map_err(sqlite_error)?;
+            )?;
             Ok(())
         })
         .await
@@ -166,28 +164,22 @@ impl SqliteStore {
         let upstream_name = upstream_name.to_string();
         let subject = subject.to_string();
         self.with_conn(move |conn| {
-            let transaction = conn.transaction().map_err(sqlite_error)?;
-            transaction
-                .execute(
-                    "DELETE FROM upstream_oauth_credentials
+            let transaction = conn.transaction()?;
+            transaction.execute(
+                "DELETE FROM upstream_oauth_credentials
                      WHERE upstream_name = ?1 AND subject = ?2",
-                    params![upstream_name, subject],
-                )
-                .map_err(sqlite_error)?;
-            transaction
-                .execute(
-                    "DELETE FROM upstream_oauth_dynamic_clients
+                params![upstream_name, subject],
+            )?;
+            transaction.execute(
+                "DELETE FROM upstream_oauth_dynamic_clients
                      WHERE upstream_name = ?1 AND subject = ?2",
-                    params![upstream_name, subject],
-                )
-                .map_err(sqlite_error)?;
-            transaction
-                .execute(
-                    "DELETE FROM upstream_oauth_state
+                params![upstream_name, subject],
+            )?;
+            transaction.execute(
+                "DELETE FROM upstream_oauth_state
                      WHERE upstream_name = ?1 AND subject = ?2",
-                    params![upstream_name, subject],
-                )
-                .map_err(sqlite_error)?;
+                params![upstream_name, subject],
+            )?;
             transaction.commit().map_err(sqlite_error)
         })
         .await
@@ -245,8 +237,7 @@ impl SqliteStore {
                     row.token_endpoint,
                     row.redirect_uri,
                 ],
-            )
-            .map_err(sqlite_error)?;
+            )?;
             Ok(())
         })
         .await
@@ -341,8 +332,7 @@ impl SqliteStore {
                  WHERE csrf_token = ?1
                    AND expires_at > ?2",
                 params![csrf_token, now],
-            )
-            .map_err(sqlite_error)?;
+            )?;
             Ok(())
         })
         .await
@@ -355,8 +345,7 @@ impl SqliteStore {
             conn.execute(
                 "DELETE FROM upstream_oauth_state WHERE csrf_token = ?1",
                 params![csrf_token],
-            )
-            .map_err(sqlite_error)?;
+            )?;
             Ok(())
         })
         .await
@@ -413,8 +402,7 @@ impl SqliteStore {
                    AND subject = ?2
                    AND csrf_token = ?3",
                 params![upstream_name, subject, csrf_token],
-            )
-            .map_err(sqlite_error)?;
+            )?;
             Ok(())
         })
         .await
@@ -438,8 +426,7 @@ impl SqliteStore {
                     client_id = excluded.client_id,
                     created_at = excluded.created_at",
                 params![upstream_name, subject, client_id, now],
-            )
-            .map_err(sqlite_error)?;
+            )?;
             Ok(())
         })
         .await

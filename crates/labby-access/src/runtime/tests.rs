@@ -548,11 +548,11 @@ async fn team_stash_rechecks_membership_while_an_open_handle_and_personal_scope_
                 connection.execute(
                     "INSERT INTO principals(principal_id,organization_id,kind,status,display_name,created_at,updated_at) VALUES('member-principal','bootstrap-local','user','active',NULL,2,2)",
                     [],
-                ).map_err(super::super::store::map_sqlite_error)?;
+                )?;
                 connection.execute(
                     "INSERT INTO principal_links(link_id,principal_id,link_kind,issuer,subject,credential_id,status,verification_generation,link_generation,created_at,updated_at) VALUES('member-link','member-principal','external','https://accounts.google.com',?1,NULL,'active',1,1,2,2)",
                     params!["member"],
-                ).map_err(super::super::store::map_sqlite_error)?;
+                )?;
                 Ok(())
             })
             .await

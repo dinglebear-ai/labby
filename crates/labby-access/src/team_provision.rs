@@ -106,14 +106,12 @@ pub(super) fn provision_allowlisted(
 ) -> AccessStoreResult<TeamMemberProvisionOutcome> {
     let project_id = super::bootstrap::PROJECT_ID;
     let now = unix_now()?;
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(map_sqlite_error)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // An identity that already holds an Initial Team membership was admitted
     // before. Admitting it again must never rewrite that membership's role or
     // grant platform administration, so the gate runs before any write.
     if existing_initial_team_member(&transaction, identity)? {
-        transaction.commit().map_err(map_sqlite_error)?;
+        transaction.commit()?;
         return Ok(TeamMemberProvisionOutcome::AlreadyActive);
     }
     let (outcome, principal_id, organization_id, organization_epoch) = provision_in_transaction(
@@ -129,7 +127,7 @@ pub(super) fn provision_allowlisted(
     if outcome == TeamMemberProvisionOutcome::AlreadyActive {
         // The helper wrote nothing on this path, so committing only releases
         // the transaction.
-        transaction.commit().map_err(map_sqlite_error)?;
+        transaction.commit()?;
         return Ok(outcome);
     }
     transaction
@@ -144,17 +142,14 @@ pub(super) fn provision_allowlisted(
                 role.as_str(),
                 now
             ],
-        )
-        .map_err(map_sqlite_error)?;
+        )?;
     // Mirrors `team::advance_team_membership_epoch`: a missing or deleted team
     // must fail the whole admission rather than silently skip the epoch bump.
-    let epoch_updates = transaction
-        .execute(
-            "UPDATE groups SET membership_epoch=membership_epoch+1,updated_at=?1
+    let epoch_updates = transaction.execute(
+        "UPDATE groups SET membership_epoch=membership_epoch+1,updated_at=?1
              WHERE organization_id=?2 AND group_id=?3 AND status!='deleted'",
-            params![now, organization_id, INITIAL_TEAM_ID],
-        )
-        .map_err(map_sqlite_error)?;
+        params![now, organization_id, INITIAL_TEAM_ID],
+    )?;
     if epoch_updates != 1 {
         return Err(AccessStoreError::TeamUnavailable);
     }
@@ -165,17 +160,14 @@ pub(super) fn provision_allowlisted(
                  VALUES(?1,'active',1,?1,?2,?2,NULL)
                  ON CONFLICT(principal_id) DO UPDATE SET status='active',authority_epoch=platform_administrators.authority_epoch+1,updated_at=excluded.updated_at,revoked_at=NULL",
                 params![principal_id, now],
-            )
-            .map_err(map_sqlite_error)?;
+            )?;
     }
-    let revision: i64 = transaction
-        .query_row(
-            "UPDATE access_metadata SET global_revision=global_revision+1,updated_at=?1
+    let revision: i64 = transaction.query_row(
+        "UPDATE access_metadata SET global_revision=global_revision+1,updated_at=?1
              WHERE singleton=1 RETURNING global_revision",
-            [now],
-            |row| row.get(0),
-        )
-        .map_err(map_sqlite_error)?;
+        [now],
+        |row| row.get(0),
+    )?;
     // Keyed by revision like `team::audit`, so a re-admission after a hard
     // delete never collides with the earlier admission's audit row.
     let target_fingerprint = hex::encode(Sha256::digest(format!(
@@ -195,10 +187,9 @@ pub(super) fn provision_allowlisted(
                 organization_epoch,
                 admitted_by.audit_metadata(role).to_string()
             ],
-        )
-        .map_err(map_sqlite_error)?;
+        )?;
     super::identity_move::remember_admitted_address(&transaction, identity, email)?;
-    transaction.commit().map_err(map_sqlite_error)?;
+    transaction.commit()?;
     Ok(TeamMemberProvisionOutcome::Created)
 }
 
@@ -246,9 +237,7 @@ pub(super) fn revoke_sign_in(
 ) -> AccessStoreResult<AllowlistRevocationOutcome> {
     let project_id = super::bootstrap::PROJECT_ID;
     let now = unix_now()?;
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(map_sqlite_error)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // Any link or Principal status qualifies: a suspended identity still names
     // the Principal whose allowlist grants must go.
     let principal: Option<(String, String)> = transaction
@@ -259,10 +248,9 @@ pub(super) fn revoke_sign_in(
             params![issuer, subject],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .optional()
-        .map_err(map_sqlite_error)?;
+        .optional()?;
     let Some((principal_id, organization_id)) = principal else {
-        transaction.commit().map_err(map_sqlite_error)?;
+        transaction.commit()?;
         return Ok(AllowlistRevocationOutcome::default());
     };
     // Opt-in onboarding grants a Member role on its own Team. It goes first;
@@ -276,16 +264,14 @@ pub(super) fn revoke_sign_in(
             revoked_by_fingerprint,
             now,
         )?;
-    let team_owner: bool = transaction
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM team_memberships
+    let team_owner: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM team_memberships
              WHERE organization_id=?1 AND team_id=?2 AND principal_id=?3 AND role='owner')",
-            params![organization_id, INITIAL_TEAM_ID, principal_id],
-            |row| row.get(0),
-        )
-        .map_err(map_sqlite_error)?;
+        params![organization_id, INITIAL_TEAM_ID, principal_id],
+        |row| row.get(0),
+    )?;
     if team_owner {
-        transaction.commit().map_err(map_sqlite_error)?;
+        transaction.commit()?;
         return Ok(AllowlistRevocationOutcome {
             team_membership: onboarded_team_membership,
             ..Default::default()
@@ -296,25 +282,20 @@ pub(super) fn revoke_sign_in(
             "UPDATE team_memberships SET status='revoked',membership_epoch=membership_epoch+1,updated_at=?1,revoked_at=?1
              WHERE organization_id=?2 AND team_id=?3 AND principal_id=?4 AND status!='revoked'",
             params![now, organization_id, INITIAL_TEAM_ID, principal_id],
-        )
-        .map_err(map_sqlite_error)?
+        )?
         == 1;
-    let project_membership = transaction
-        .execute(
-            "UPDATE project_memberships SET status='disabled',updated_at=?1
+    let project_membership = transaction.execute(
+        "UPDATE project_memberships SET status='disabled',updated_at=?1
              WHERE organization_id=?2 AND project_id=?3 AND principal_id=?4
                AND status!='disabled' AND role!='owner'",
-            params![now, organization_id, project_id, principal_id],
-        )
-        .map_err(map_sqlite_error)?
-        == 1;
+        params![now, organization_id, project_id, principal_id],
+    )? == 1;
     let platform_administrator = transaction
         .execute(
             "UPDATE platform_administrators SET status='revoked',authority_epoch=authority_epoch+1,updated_at=?1,revoked_at=?1
              WHERE principal_id=?2 AND status!='revoked'",
             params![now, principal_id],
-        )
-        .map_err(map_sqlite_error)?
+        )?
         == 1;
     let outcome = AllowlistRevocationOutcome {
         team_membership,
@@ -322,7 +303,7 @@ pub(super) fn revoke_sign_in(
         platform_administrator,
     };
     if !outcome.revoked_anything() {
-        transaction.commit().map_err(map_sqlite_error)?;
+        transaction.commit()?;
         return Ok(AllowlistRevocationOutcome {
             team_membership: onboarded_team_membership,
             ..outcome
@@ -331,32 +312,26 @@ pub(super) fn revoke_sign_in(
     if team_membership {
         // Mirrors `team::advance_team_membership_epoch`: a missing or deleted
         // team fails the whole revocation rather than skipping the epoch bump.
-        let epoch_updates = transaction
-            .execute(
-                "UPDATE groups SET membership_epoch=membership_epoch+1,updated_at=?1
+        let epoch_updates = transaction.execute(
+            "UPDATE groups SET membership_epoch=membership_epoch+1,updated_at=?1
                  WHERE organization_id=?2 AND group_id=?3 AND status!='deleted'",
-                params![now, organization_id, INITIAL_TEAM_ID],
-            )
-            .map_err(map_sqlite_error)?;
+            params![now, organization_id, INITIAL_TEAM_ID],
+        )?;
         if epoch_updates != 1 {
             return Err(AccessStoreError::TeamUnavailable);
         }
     }
-    let revision: i64 = transaction
-        .query_row(
-            "UPDATE access_metadata SET global_revision=global_revision+1,updated_at=?1
+    let revision: i64 = transaction.query_row(
+        "UPDATE access_metadata SET global_revision=global_revision+1,updated_at=?1
              WHERE singleton=1 RETURNING global_revision",
-            [now],
-            |row| row.get(0),
-        )
-        .map_err(map_sqlite_error)?;
-    let organization_epoch: i64 = transaction
-        .query_row(
-            "SELECT policy_epoch FROM organizations WHERE organization_id=?1",
-            [&organization_id],
-            |row| row.get(0),
-        )
-        .map_err(map_sqlite_error)?;
+        [now],
+        |row| row.get(0),
+    )?;
+    let organization_epoch: i64 = transaction.query_row(
+        "SELECT policy_epoch FROM organizations WHERE organization_id=?1",
+        [&organization_id],
+        |row| row.get(0),
+    )?;
     let target_fingerprint = hex::encode(Sha256::digest(format!(
         "team_membership\0{INITIAL_TEAM_ID}\0{principal_id}"
     )));
@@ -380,9 +355,8 @@ pub(super) fn revoke_sign_in(
                 })
                 .to_string()
             ],
-        )
-        .map_err(map_sqlite_error)?;
-    transaction.commit().map_err(map_sqlite_error)?;
+        )?;
+    transaction.commit()?;
     Ok(AllowlistRevocationOutcome {
         team_membership: team_membership || onboarded_team_membership,
         ..outcome
@@ -472,8 +446,7 @@ fn existing_initial_team_member(
             params![issuer, subject],
             |row| row.get(0),
         )
-        .optional()
-        .map_err(map_sqlite_error)?;
+        .optional()?;
     let Some(principal_id) = principal_id else {
         return Ok(false);
     };
@@ -483,8 +456,7 @@ fn existing_initial_team_member(
             params![INITIAL_TEAM_ID, principal_id],
             |row| row.get(0),
         )
-        .optional()
-        .map_err(map_sqlite_error)?;
+        .optional()?;
     Ok(existing.is_some())
 }
 
@@ -496,15 +468,13 @@ fn provision_with_role(
     initial_role: InitialRole,
 ) -> AccessStoreResult<TeamMemberProvisionOutcome> {
     let now = unix_now()?;
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(map_sqlite_error)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (outcome, _, _, _) =
         provision_in_transaction(&transaction, identity, project_id, initial_role, now)?;
     if let (TeamMemberProvisionOutcome::Created, Some(email)) = (outcome, email) {
         super::identity_move::remember_admitted_address(&transaction, identity, email)?;
     }
-    transaction.commit().map_err(map_sqlite_error)?;
+    transaction.commit()?;
     Ok(outcome)
 }
 
@@ -536,8 +506,7 @@ fn provision_in_transaction(
                 [project_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
             )
-            .optional()
-            .map_err(map_sqlite_error)?
+            .optional()?
             .ok_or(AccessStoreError::NotAuthorized)?;
     if project_status != "active" || organization_status != "active" {
         return Err(AccessStoreError::NotAuthorized);
@@ -551,21 +520,18 @@ fn provision_in_transaction(
             params![issuer, subject],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
-        .optional()
-        .map_err(map_sqlite_error)?;
+        .optional()?;
     let identity_fingerprint = identity.safe_fingerprint().replace(':', "-");
     let principal_id = match existing {
         Some((principal_id, link_status, principal_status)) => {
             if link_status != "active" || principal_status != "active" {
                 return Err(AccessStoreError::NotAuthorized);
             }
-            let principal_org: String = transaction
-                .query_row(
-                    "SELECT organization_id FROM principals WHERE principal_id=?1",
-                    [&principal_id],
-                    |row| row.get(0),
-                )
-                .map_err(map_sqlite_error)?;
+            let principal_org: String = transaction.query_row(
+                "SELECT organization_id FROM principals WHERE principal_id=?1",
+                [&principal_id],
+                |row| row.get(0),
+            )?;
             if principal_org != organization_id {
                 return Err(AccessStoreError::NotAuthorized);
             }
@@ -577,11 +543,11 @@ fn provision_in_transaction(
             transaction.execute(
                 "INSERT INTO principals(principal_id,organization_id,kind,status,display_name,created_at,updated_at) VALUES(?1,?2,'user','active',NULL,?3,?3)",
                 params![principal_id, organization_id, now],
-            ).map_err(map_sqlite_error)?;
+            )?;
             transaction.execute(
                 "INSERT INTO principal_links(link_id,principal_id,link_kind,issuer,subject,credential_id,status,verification_generation,link_generation,created_at,updated_at) VALUES(?1,?2,'external',?3,?4,NULL,'active',1,1,?5,?5)",
                 params![link_id, principal_id, issuer, subject, now],
-            ).map_err(map_sqlite_error)?;
+            )?;
             principal_id
         }
     };
@@ -592,8 +558,7 @@ fn provision_in_transaction(
             params![organization_id, project_id, principal_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .optional()
-        .map_err(map_sqlite_error)?;
+        .optional()?;
     match membership {
         Some((role, status))
             if status == "active"
@@ -614,18 +579,18 @@ fn provision_in_transaction(
             transaction.execute(
                 "INSERT INTO project_memberships(membership_id,organization_id,project_id,principal_id,role,status,created_by,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,'active',?6,?7,?7)",
                 params![membership_id, organization_id, project_id, principal_id, role, creator, now],
-            ).map_err(map_sqlite_error)?;
+            )?;
             let revision: i64 = transaction.query_row(
                 "UPDATE access_metadata SET global_revision=global_revision+1,updated_at=?1 WHERE singleton=1 RETURNING global_revision",
                 [now],
                 |row| row.get(0),
-            ).map_err(map_sqlite_error)?;
+            )?;
             // Keyed by revision like `team::audit`, so re-admission after a
             // membership clean-up never collides on the audit PRIMARY KEY.
             transaction.execute(
                 "INSERT INTO access_audit(event_id,occurred_at,correlation_id,actor_principal_id,organization_id,project_id,action,target_kind,target_fingerprint,decision,reason_code,policy_epoch,metadata_json) VALUES(?1,?2,NULL,?3,?4,?5,'access.team_member.provision','project_membership',?6,'allow','verified_team_admission',?7,?8)",
                 params![format!("team-provision-{revision}-{}", &scoped_fingerprint[..16]), now, principal_id, organization_id, project_id, scoped_fingerprint, organization_epoch, serde_json::json!({"role": role}).to_string()],
-            ).map_err(map_sqlite_error)?;
+            )?;
             Ok((
                 TeamMemberProvisionOutcome::Created,
                 principal_id,

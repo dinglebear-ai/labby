@@ -689,12 +689,9 @@ async fn read_current_binding(
         .with_connection(move |connection| {
             // The read pool may share the writer's connection; scope the
             // shortened busy timeout to this read and always restore it.
-            let prior_busy_ms: i64 = connection
-                .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
-                .map_err(super::store::map_sqlite_error)?;
-            connection
-                .busy_timeout(CREDENTIAL_READ_BUSY_TIMEOUT)
-                .map_err(super::store::map_sqlite_error)?;
+            let prior_busy_ms: i64 =
+                connection.query_row("PRAGMA busy_timeout", [], |row| row.get(0))?;
+            connection.busy_timeout(CREDENTIAL_READ_BUSY_TIMEOUT)?;
             let result = query_current_binding(connection, &credential_id, now);
             let restored = connection
                 .busy_timeout(Duration::from_millis(
@@ -862,8 +859,7 @@ fn query_current_binding(
             rusqlite::params![credential_id, now],
             |row| CurrentBindingRow::decode(row, credential_id),
         )
-        .optional()
-        .map_err(super::store::map_sqlite_error)?
+        .optional()?
         .ok_or(AccessStoreError::NotAuthorized)
 }
 

@@ -1061,7 +1061,6 @@ mod tests {
     use super::{PeerCatalogAudience, PeerContract};
     use crate::mcp::route_scope::McpRouteScope;
     use crate::registry::ToolRegistry;
-    use std::collections::BTreeMap;
 
     #[cfg(feature = "gateway")]
     #[test]
@@ -1238,31 +1237,11 @@ mod tests {
             .expect("listener");
         let address = listener.local_addr().expect("address");
         let upstream = crate::config::UpstreamConfig {
-            secret_env: Default::default(),
-            display_name: None,
-            lifecycle: None,
-            enabled: true,
             name: "cold-oauth-contract".to_string(),
             url: Some(format!("http://{address}/mcp")),
-            transport: None,
-            socket_path: None,
-            headers: Default::default(),
-            headers_env: Default::default(),
-            agent_host_url: None,
-            bearer_token_env: None,
-            command: None,
-            args: Vec::new(),
-            env: BTreeMap::new(),
             proxy_resources: false,
             proxy_prompts: false,
-            proxy_skills: false,
             proxy_apps: false,
-            share_with_members: false,
-            expose_tools: None,
-            expose_resources: None,
-            expose_prompts: None,
-            expose_skills: None,
-            code_mode_hint: None,
             oauth: Some(crate::config::UpstreamOauthConfig {
                 mode: crate::config::UpstreamOauthMode::AuthorizationCodePkce,
                 registration: crate::config::UpstreamOauthRegistration::Preregistered {
@@ -1274,8 +1253,7 @@ mod tests {
                 additional_endpoint_origins: vec![],
                 prefer_client_metadata_document: None,
             }),
-            imported_from: None,
-            priority: 1.0,
+            ..crate::config::UpstreamConfig::default()
         };
         let pool = Arc::new(crate::dispatch::upstream::pool::UpstreamPool::new());
         let runtime = crate::dispatch::gateway::manager::GatewayRuntimeHandle::default();

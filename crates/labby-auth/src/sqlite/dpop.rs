@@ -89,13 +89,11 @@ impl SqliteStore {
     ) -> Result<(), AuthError> {
         let (hash, jkt) = (hash_token(refresh_token), jkt.to_owned());
         self.with_conn(move |conn| {
-            let bound = conn
-                .execute(
-                    "UPDATE refresh_tokens SET dpop_jkt = ?2
+            let bound = conn.execute(
+                "UPDATE refresh_tokens SET dpop_jkt = ?2
                      WHERE refresh_token_hash = ?1 AND (dpop_jkt IS NULL OR dpop_jkt = ?2)",
-                    params![hash, jkt],
-                )
-                .map_err(sqlite_error)?;
+                params![hash, jkt],
+            )?;
             if bound == 1 {
                 Ok(())
             } else {

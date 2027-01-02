@@ -770,8 +770,8 @@ async fn startup_backfill_labels_only_active_human_project_owners() {
         .await
         .unwrap();
     let labels = store.with_connection(|connection| {
-            let mut statement = connection.prepare("SELECT principal_id,display_name FROM principals WHERE organization_id='org' ORDER BY principal_id").map_err(map_sqlite_error)?;
-            let rows = statement.query_map([], |row| Ok((row.get::<_,String>(0)?,row.get::<_,Option<String>>(1)?))).map_err(map_sqlite_error)?;
+            let mut statement = connection.prepare("SELECT principal_id,display_name FROM principals WHERE organization_id='org' ORDER BY principal_id")?;
+            let rows = statement.query_map([], |row| Ok((row.get::<_,String>(0)?,row.get::<_,Option<String>>(1)?)))?;
             rows.collect::<Result<Vec<_>,_>>().map_err(map_sqlite_error)
         }).await.unwrap();
     assert_eq!(

@@ -65,28 +65,21 @@ async fn membership_rows(
     store
             .with_connection(|connection| {
                 let mut teams = connection
-                    .prepare("SELECT team_id, role FROM team_memberships WHERE principal_id LIKE 'team-member-%' ORDER BY team_id")
-                    .map_err(map_sqlite_error)?;
+                    .prepare("SELECT team_id, role FROM team_memberships WHERE principal_id LIKE 'team-member-%' ORDER BY team_id")?;
                 let teams = teams
-                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-                    .map_err(map_sqlite_error)?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(map_sqlite_error)?;
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
                 let mut projects = connection
-                    .prepare("SELECT project_id, role FROM project_memberships WHERE principal_id LIKE 'team-member-%' ORDER BY project_id")
-                    .map_err(map_sqlite_error)?;
+                    .prepare("SELECT project_id, role FROM project_memberships WHERE principal_id LIKE 'team-member-%' ORDER BY project_id")?;
                 let projects = projects
-                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-                    .map_err(map_sqlite_error)?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(map_sqlite_error)?;
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
                 let admins: i64 = connection
                     .query_row(
                         "SELECT count(*) FROM platform_administrators WHERE status='active' AND principal_id LIKE 'team-member-%'",
                         [],
                         |r| r.get(0),
-                    )
-                    .map_err(map_sqlite_error)?;
+                    )?;
                 Ok((teams, projects, admins))
             })
             .await
@@ -506,13 +499,10 @@ async fn allowlist_provision_audit_event_ids_are_unique_per_admission() {
                 let mut statement = connection
                     .prepare(
                         "SELECT event_id FROM access_audit WHERE action='access.allowlist.provision' ORDER BY event_id",
-                    )
-                    .map_err(map_sqlite_error)?;
+                    )?;
                 let ids = statement
-                    .query_map([], |row| row.get(0))
-                    .map_err(map_sqlite_error)?
-                    .collect::<rusqlite::Result<Vec<String>>>()
-                    .map_err(map_sqlite_error)?;
+                    .query_map([], |row| row.get(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()?;
                 Ok(ids)
             })
             .await

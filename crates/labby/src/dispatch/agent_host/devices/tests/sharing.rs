@@ -105,6 +105,7 @@ impl Main {
             relay: Some(relay),
             links: peers::Links::new(None, "ana", None),
             devices: Ok(fixture.devices.clone()),
+            approvals: Err(ToolError::internal_message("no approvals here")),
             caller: Default::default(),
             host: None,
         };
@@ -302,6 +303,7 @@ async fn a_device_somebody_else_adds_under_another_name_stops_borrowing() {
         links: peers::Links::new(None, "bob", None),
         caller: agent_host::usage::UsageCaller::default(),
         devices: Ok(main.fixture.devices.clone()),
+        approvals: Err(ToolError::internal_message("no approvals here")),
         host: None,
     };
     let params = json!({"name": "box", "ssh": "dev.lan"});

@@ -165,35 +165,17 @@ pub(crate) fn required_capability(action: &str) -> Option<Capability> {
 }
 
 const fn string(name: &'static str) -> ParamSpec {
-    ParamSpec {
-        name,
-        ty: "string",
-        required: true,
-        description: "",
-    }
+    ParamSpec::required(name, "string", "")
 }
 const fn integer(name: &'static str) -> ParamSpec {
-    ParamSpec {
-        name,
-        ty: "integer",
-        required: true,
-        description: "",
-    }
+    ParamSpec::required(name, "integer", "")
 }
 const fn action(
     name: &'static str,
     description: &'static str,
     params: &'static [ParamSpec],
 ) -> ActionSpec {
-    ActionSpec {
-        name,
-        description,
-        destructive: false,
-        requires_admin: false,
-        params,
-        returns: "object",
-        output_schema: None,
-    }
+    ActionSpec::new(name, description, "object").params(params)
 }
 /// Installation-scoped administration: the shared evaluator demands
 /// `platform.manage`, so the transport ceiling must carry `lab:admin`.
@@ -202,15 +184,9 @@ const fn admin_action(
     description: &'static str,
     params: &'static [ParamSpec],
 ) -> ActionSpec {
-    ActionSpec {
-        name,
-        description,
-        destructive: false,
-        requires_admin: true,
-        params,
-        returns: "object",
-        output_schema: None,
-    }
+    ActionSpec::new(name, description, "object")
+        .admin()
+        .params(params)
 }
 
 #[derive(Clone)]
@@ -827,15 +803,11 @@ mod tests {
             sign_ins: sign_ins.cloned(),
             identity,
             // A caller with no scopes at all still learns who they are.
-            ceiling: AuthorityCeiling::from_auth_context(&labby_auth::AuthContext {
-                sub: "caller".into(),
-                actor_key: None,
-                scopes: Vec::new(),
-                issuer: "labby-jwt".into(),
-                via_session: false,
-                csrf_token: None,
-                email: None,
-            }),
+            ceiling: AuthorityCeiling::from_auth_context(&labby_auth::AuthContext::new(
+                "caller",
+                Vec::new(),
+                "labby-jwt",
+            )),
             installation_id: String::new(),
             #[cfg(feature = "gateway")]
             gateway_manager: None,

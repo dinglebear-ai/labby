@@ -79,7 +79,7 @@ fn active_target(c: &rusqlite::Connection, a: &OwnerLinkApproval) -> AccessStore
          AND u.kind='user' AND u.status='active' AND o.status='active'
          AND m.role='owner' AND m.status='active' AND p.status='active'",
         params![a.principal_id,a.organization_id,a.project_id,a.loadout_id], |row| row.get(0),
-    ).optional().map_err(map_sqlite_error)?.ok_or(AccessStoreError::NotAuthorized)
+    ).optional()?.ok_or(AccessStoreError::NotAuthorized)
 }
 
 fn audit(
@@ -96,8 +96,7 @@ fn audit(
     let metadata = serde_json::to_string(a).map_err(|_| AccessStoreError::MalformedVocabulary)?;
     c.execute("INSERT INTO access_audit(event_id,occurred_at,actor_principal_id,organization_id,project_id,action,target_kind,target_fingerprint,decision,reason_code,policy_epoch,metadata_json)
         VALUES(?1,unixepoch(),?2,?3,?4,?5,'principal_link',?6,'allow','explicit_operator_approval',?7,?8)",
-        params![format!("{prefix}:{}",a.approval_id),a.principal_id,a.organization_id,a.project_id,action,a.identity_fingerprint,epoch,metadata])
-        .map_err(map_sqlite_error)?;
+        params![format!("{prefix}:{}",a.approval_id),a.principal_id,a.organization_id,a.project_id,action,a.identity_fingerprint,epoch,metadata])?;
     Ok(())
 }
 
@@ -105,12 +104,8 @@ impl AccessStore {
     /// Offline operator-only entrypoint. Never expose this method via HTTP/MCP.
     pub async fn prepare_owner_link(&self, approval: OwnerLinkApproval) -> AccessStoreResult<()> {
         self.with_connection(move |c| {
-            let tx = c
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(map_sqlite_error)?;
-            let now = tx
-                .query_row("SELECT unixepoch()", [], |r| r.get(0))
-                .map_err(map_sqlite_error)?;
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let now = tx.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
             approval.validate(now)?;
             let epoch = active_target(&tx, &approval)?;
             audit(&tx, &approval, false, epoch)?;
@@ -128,7 +123,7 @@ impl AccessStore {
     ) -> AccessStoreResult<OwnerLinkApproval> {
         self.with_connection(move |c| {
             let metadata:String=c.query_row("SELECT metadata_json FROM access_audit WHERE action='access.owner_link.prepare' AND decision='allow' AND target_fingerprint=?1 ORDER BY occurred_at DESC,event_id DESC LIMIT 1",
-                [identity_fingerprint(&identity)?],|r|r.get(0)).optional().map_err(map_sqlite_error)?.ok_or(AccessStoreError::NotAuthorized)?;
+                [identity_fingerprint(&identity)?],|r|r.get(0)).optional()?.ok_or(AccessStoreError::NotAuthorized)?;
             let approval:OwnerLinkApproval=serde_json::from_str(&metadata).map_err(|_|AccessStoreError::MalformedVocabulary)?;
             if approval.installation_id!=installation {return Err(AccessStoreError::NotAuthorized);}
             active_target(c,&approval)?;
@@ -144,29 +139,29 @@ impl AccessStore {
         self.with_connection(move |c| {
             let PrincipalLink::External{issuer,subject}=identity.principal_link() else {return Err(AccessStoreError::NotAuthorized)};
             if identity_fingerprint(&identity)?!=approval.identity_fingerprint {return Err(AccessStoreError::NotAuthorized);}
-            let tx=c.transaction_with_behavior(TransactionBehavior::Immediate).map_err(map_sqlite_error)?;
+            let tx=c.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let stored:String=tx.query_row("SELECT metadata_json FROM access_audit WHERE event_id=?1 AND action='access.owner_link.prepare' AND decision='allow'",
-                [format!("owner-link-prepare:{}",approval.approval_id)],|r|r.get(0)).optional().map_err(map_sqlite_error)?.ok_or(AccessStoreError::NotAuthorized)?;
+                [format!("owner-link-prepare:{}",approval.approval_id)],|r|r.get(0)).optional()?.ok_or(AccessStoreError::NotAuthorized)?;
             let stored:OwnerLinkApproval=serde_json::from_str(&stored).map_err(|_|AccessStoreError::MalformedVocabulary)?;
             if stored!=approval {return Err(AccessStoreError::NotAuthorized);}
             let epoch=active_target(&tx,&approval)?;
             let existing:Option<(String,String)>=tx.query_row("SELECT principal_id,status FROM principal_links WHERE link_kind='external' AND issuer=?1 AND subject=?2",
-                params![issuer,subject],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(map_sqlite_error)?;
+                params![issuer,subject],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
             if existing.as_ref().is_some_and(|(principal,status)|principal!=&approval.principal_id || status!="active") {return Err(AccessStoreError::NotAuthorized);}
             let consumed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM access_audit WHERE event_id=?1 AND action='access.owner_link.consume')",
-                [format!("owner-link-consume:{}",approval.approval_id)],|r|r.get(0)).map_err(map_sqlite_error)?;
+                [format!("owner-link-consume:{}",approval.approval_id)],|r|r.get(0))?;
             if consumed {
                 if existing.is_none() {return Err(AccessStoreError::NotAuthorized);}
                 return tx.commit().map_err(map_sqlite_error);
             }
-            let now:i64=tx.query_row("SELECT unixepoch()",[],|r|r.get(0)).map_err(map_sqlite_error)?;
+            let now:i64=tx.query_row("SELECT unixepoch()",[],|r|r.get(0))?;
             if approval.expires_at<=now {return Err(AccessStoreError::NotAuthorized);}
             if existing.is_none() {
                 tx.execute("INSERT INTO principal_links(link_id,principal_id,link_kind,issuer,subject,credential_id,status,verification_generation,link_generation,created_at,updated_at) VALUES(?1,?2,'external',?3,?4,NULL,'active',1,1,unixepoch(),unixepoch())",
-                    params![format!("owner-link:{}",approval.approval_id),approval.principal_id,issuer,subject]).map_err(map_sqlite_error)?;
+                    params![format!("owner-link:{}",approval.approval_id),approval.principal_id,issuer,subject])?;
             }
             audit(&tx,&approval,true,epoch)?;
-            tx.execute("UPDATE access_metadata SET global_revision=global_revision+1,updated_at=unixepoch() WHERE singleton=1",[]).map_err(map_sqlite_error)?;
+            tx.execute("UPDATE access_metadata SET global_revision=global_revision+1,updated_at=unixepoch() WHERE singleton=1",[])?;
             tx.commit().map_err(map_sqlite_error)
         }).await
     }

@@ -9,31 +9,27 @@ use tokio::io::AsyncReadExt as _;
 pub(crate) const MAX_DOCUMENT_BYTES: usize = 512 * 1024;
 const TEXT_CHUNK_BYTES: usize = 16 * 1024;
 
-pub(crate) const FOLDER_PARAM: ParamSpec = ParamSpec {
-    name: "folder",
-    ty: "string",
-    required: false,
-    description: "Virtual folder, such as dinglebear-ai/labby; empty selects Unfiled",
-};
+pub(crate) const FOLDER_PARAM: ParamSpec = ParamSpec::optional(
+    "folder",
+    "string",
+    "Virtual folder, such as dinglebear-ai/labby; empty selects Unfiled",
+);
 pub(crate) const SAVE_PARAMS: &[ParamSpec] = &[
-    ParamSpec {
-        name: "filename",
-        ty: "string",
-        required: true,
-        description: "Display filename; saving a name again in the same folder keeps what it held as an older version",
-    },
-    ParamSpec {
-        name: "content",
-        ty: "string",
-        required: true,
-        description: "The document itself as UTF-8 text, at most 512 KiB. Never base64 and never one part of a file: use stash.upload_link for a file on a disk",
-    },
-    ParamSpec {
-        name: "format",
-        ty: "markdown|text",
-        required: false,
-        description: "Document format; defaults to markdown",
-    },
+    ParamSpec::required(
+        "filename",
+        "string",
+        "Display filename; saving a name again in the same folder keeps what it held as an older version",
+    ),
+    ParamSpec::required(
+        "content",
+        "string",
+        "The document itself as UTF-8 text, at most 512 KiB. Never base64 and never one part of a file: use stash.upload_link for a file on a disk",
+    ),
+    ParamSpec::optional(
+        "format",
+        "markdown|text",
+        "Document format; defaults to markdown",
+    ),
     FOLDER_PARAM,
     files::EXPIRES_IN_PARAM,
     files::SAVED_BY_PARAM,
@@ -43,50 +39,36 @@ pub(crate) const SAVE_PARAMS: &[ParamSpec] = &[
     OWNER_ID_PARAM,
 ];
 pub(crate) const READ_PARAMS: &[ParamSpec] = &[
-    ParamSpec {
-        name: "uri",
-        ty: "string",
-        required: true,
-        description: "Stable stash://me/files/{id} resource URI",
-    },
-    ParamSpec {
-        name: "cursor",
-        ty: "string",
-        required: false,
-        description: "Continuation from the preceding text read",
-    },
+    ParamSpec::required("uri", "string", "Stable stash://me/files/{id} resource URI"),
+    ParamSpec::optional(
+        "cursor",
+        "string",
+        "Continuation from the preceding text read",
+    ),
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
 ];
 pub(crate) const MOVE_PARAMS: &[ParamSpec] = &[
-    ParamSpec {
-        name: "file_id",
-        ty: "string",
-        required: true,
-        description: "Opaque file ID; moving preserves its resource URI",
-    },
-    ParamSpec {
-        name: "folder",
-        ty: "string",
-        required: true,
-        description: "Destination virtual folder; empty moves to Unfiled. A file moved out of a temp folder or the agents folder is kept",
-    },
+    ParamSpec::required(
+        "file_id",
+        "string",
+        "Opaque file ID; moving preserves its resource URI",
+    ),
+    ParamSpec::required(
+        "folder",
+        "string",
+        "Destination virtual folder; empty moves to Unfiled. A file moved out of a temp folder or the agents folder is kept",
+    ),
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
 ];
 pub(crate) const FOLDERS_PARAMS: &[ParamSpec] = &[
-    ParamSpec {
-        name: "cursor",
-        ty: "string",
-        required: false,
-        description: "Folder continuation from the preceding folder page",
-    },
-    ParamSpec {
-        name: "limit",
-        ty: "integer",
-        required: false,
-        description: PAGE_SIZE,
-    },
+    ParamSpec::optional(
+        "cursor",
+        "string",
+        "Folder continuation from the preceding folder page",
+    ),
+    ParamSpec::optional("limit", "integer", PAGE_SIZE),
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
 ];

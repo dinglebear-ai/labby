@@ -24,130 +24,93 @@ pub(crate) const ACTION_NAMES: &[&str] = &[
     "artifacts.refresh",
 ];
 
-const ARTIFACT: ParamSpec = ParamSpec {
-    name: "artifact_id",
-    ty: "string",
-    required: true,
-    description: "Canonical Skill Artifact id",
-};
-const REVISION: ParamSpec = ParamSpec {
-    name: "expected_revision_id",
-    ty: "string",
-    required: true,
-    description: "Expected immutable revision precondition",
-};
-const VERSION: ParamSpec = ParamSpec {
-    name: "expected_library_version",
-    ty: "integer",
-    required: true,
-    description: "Expected committed Skill Library version",
-};
-const IDEM: ParamSpec = ParamSpec {
-    name: "idempotency_key",
-    ty: "string",
-    required: true,
-    description: "Bounded request idempotency key (maximum 256 bytes)",
-};
+const ARTIFACT: ParamSpec =
+    ParamSpec::required("artifact_id", "string", "Canonical Skill Artifact id");
+const REVISION: ParamSpec = ParamSpec::required(
+    "expected_revision_id",
+    "string",
+    "Expected immutable revision precondition",
+);
+const VERSION: ParamSpec = ParamSpec::required(
+    "expected_library_version",
+    "integer",
+    "Expected committed Skill Library version",
+);
+const IDEM: ParamSpec = ParamSpec::required(
+    "idempotency_key",
+    "string",
+    "Bounded request idempotency key (maximum 256 bytes)",
+);
 const PAGE: &[ParamSpec] = &[
-    ParamSpec {
-        name: "cursor",
-        ty: "string",
-        required: false,
-        description: "Opaque bounded pagination cursor",
-    },
-    ParamSpec {
-        name: "limit",
-        ty: "integer",
-        required: false,
-        description: "Page size, default 50 and maximum 100",
-    },
+    ParamSpec::optional("cursor", "string", "Opaque bounded pagination cursor"),
+    ParamSpec::optional("limit", "integer", "Page size, default 50 and maximum 100"),
 ];
 const SEARCH_PARAMS: &[ParamSpec] = &[
-    ParamSpec {
-        name: "query",
-        ty: "string",
-        required: true,
-        description: "Non-empty metadata query, maximum 256 bytes",
-    },
+    ParamSpec::required(
+        "query",
+        "string",
+        "Non-empty metadata query, maximum 256 bytes",
+    ),
     PAGE[0],
     PAGE[1],
 ];
-const FILES: ParamSpec = ParamSpec {
-    name: "files",
-    ty: "array",
-    required: true,
-    description: "Bounded logical UTF-8 Skill files; bodies are never returned by list/history",
-};
-const VISIBILITY: ParamSpec = ParamSpec {
-    name: "visibility",
-    ty: "string",
-    required: false,
-    description: "Creation scope: private by default, or explicitly shared",
-};
-const SOURCE: ParamSpec = ParamSpec {
-    name: "source",
-    ty: "object",
-    required: true,
-    description: "Server connection id plus exact immutable source, Artifact, and revision selector; never bytes, paths, endpoints, or credentials",
-};
-const SOURCES: ParamSpec = ParamSpec {
-    name: "sources",
-    ty: "array",
-    required: true,
-    description: "One to 100 exact immutable source selectors; each acquisition is committed before the next begins",
-};
-const ASSIGNMENT_OPTIONAL: ParamSpec = ParamSpec {
-    name: "assignment_id",
-    ty: "string",
-    required: false,
-    description: "Exact source Assignment/share whose distribution ceiling should be evaluated",
-};
-const ASSIGNMENT_REQUIRED: ParamSpec = ParamSpec {
-    name: "assignment_id",
-    ty: "string",
-    required: true,
-    description: "Exact active source Assignment/share authorizing managed byte materialization",
-};
-const UPDATE_POLICY: ParamSpec = ParamSpec {
-    name: "update_policy",
-    ty: "string",
-    required: true,
-    description: "Follow policy. Only pinned is accepted",
-};
+const FILES: ParamSpec = ParamSpec::required(
+    "files",
+    "array",
+    "Bounded logical UTF-8 Skill files; bodies are never returned by list/history",
+);
+const VISIBILITY: ParamSpec = ParamSpec::optional(
+    "visibility",
+    "string",
+    "Creation scope: private by default, or explicitly shared",
+);
+const SOURCE: ParamSpec = ParamSpec::required(
+    "source",
+    "object",
+    "Server connection id plus exact immutable source, Artifact, and revision selector; never bytes, paths, endpoints, or credentials",
+);
+const SOURCES: ParamSpec = ParamSpec::required(
+    "sources",
+    "array",
+    "One to 100 exact immutable source selectors; each acquisition is committed before the next begins",
+);
+const ASSIGNMENT_OPTIONAL: ParamSpec = ParamSpec::optional(
+    "assignment_id",
+    "string",
+    "Exact source Assignment/share whose distribution ceiling should be evaluated",
+);
+const ASSIGNMENT_REQUIRED: ParamSpec = ParamSpec::required(
+    "assignment_id",
+    "string",
+    "Exact active source Assignment/share authorizing managed byte materialization",
+);
+const UPDATE_POLICY: ParamSpec = ParamSpec::required(
+    "update_policy",
+    "string",
+    "Follow policy. Only pinned is accepted",
+);
 const IMPORT_PARAMS: &[ParamSpec] = &[SOURCE, VERSION, IDEM];
 const IMPORT_BATCH_PARAMS: &[ParamSpec] = &[SOURCES, VERSION, IDEM];
 const TRANSFER_OPTIONS_PARAMS: &[ParamSpec] = &[SOURCE, ASSIGNMENT_OPTIONAL];
 const PIN_PARAMS: &[ParamSpec] = &[SOURCE, ASSIGNMENT_REQUIRED, IDEM];
 const FOLLOW_PARAMS: &[ParamSpec] = &[SOURCE, ASSIGNMENT_REQUIRED, IDEM, UPDATE_POLICY];
-const FORK_NAME: ParamSpec = ParamSpec {
-    name: "name",
-    ty: "string",
-    required: true,
-    description: "Name for the new caller-owned Personal Artifact",
-};
-const FORK_TITLE: ParamSpec = ParamSpec {
-    name: "title",
-    ty: "string",
-    required: false,
-    description: "Optional title for the new Personal Artifact",
-};
+const FORK_NAME: ParamSpec = ParamSpec::required(
+    "name",
+    "string",
+    "Name for the new caller-owned Personal Artifact",
+);
+const FORK_TITLE: ParamSpec = ParamSpec::optional(
+    "title",
+    "string",
+    "Optional title for the new Personal Artifact",
+);
 const FOLLOW_UPDATE_PARAMS: &[ParamSpec] = &[SOURCE, IDEM];
 const FORK_PERSONAL_PARAMS: &[ParamSpec] =
     &[SOURCE, ASSIGNMENT_REQUIRED, FORK_NAME, FORK_TITLE, IDEM];
 const HISTORY_PARAMS: &[ParamSpec] = &[
     ARTIFACT,
-    ParamSpec {
-        name: "cursor",
-        ty: "string",
-        required: false,
-        description: "Opaque bounded pagination cursor",
-    },
-    ParamSpec {
-        name: "limit",
-        ty: "integer",
-        required: false,
-        description: "Page size, default 50 and maximum 100",
-    },
+    ParamSpec::optional("cursor", "string", "Opaque bounded pagination cursor"),
+    ParamSpec::optional("limit", "integer", "Page size, default 50 and maximum 100"),
 ];
 
 pub(crate) const ACTIONS: &[ActionSpec] = &[
@@ -183,18 +146,8 @@ pub(crate) const ACTIONS: &[ActionSpec] = &[
         "VersionedRevisionFile",
         &[
             ARTIFACT,
-            ParamSpec {
-                name: "revision_id",
-                ty: "string",
-                required: true,
-                description: "Immutable revision id",
-            },
-            ParamSpec {
-                name: "path",
-                ty: "string",
-                required: true,
-                description: "Manifest-bound logical file path",
-            },
+            ParamSpec::required("revision_id", "string", "Immutable revision id"),
+            ParamSpec::required("path", "string", "Manifest-bound logical file path"),
         ],
     ),
     spec(
@@ -211,15 +164,7 @@ pub(crate) const ACTIONS: &[ActionSpec] = &[
         false,
         false,
         "SkillValidation",
-        &[
-            ParamSpec {
-                name: "name",
-                ty: "string",
-                required: true,
-                description: "Skill name",
-            },
-            FILES,
-        ],
+        &[ParamSpec::required("name", "string", "Skill name"), FILES],
     ),
     spec(
         "artifacts.create",
@@ -228,12 +173,7 @@ pub(crate) const ACTIONS: &[ActionSpec] = &[
         false,
         "SkillMutationReceipt",
         &[
-            ParamSpec {
-                name: "name",
-                ty: "string",
-                required: true,
-                description: "Skill name",
-            },
+            ParamSpec::required("name", "string", "Skill name"),
             FILES,
             VISIBILITY,
             VERSION,

@@ -383,34 +383,29 @@ impl AccessStore {
         }
         self.with_connection(move |connection| {
             let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(map_sqlite_error)?;
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
             let organization_id = transaction
                 .query_row(
                     "SELECT p.organization_id FROM principals p JOIN principal_links l ON l.principal_id=p.principal_id JOIN organizations o ON o.organization_id=p.organization_id WHERE l.credential_id=?1 AND l.status='active' AND p.status='active' AND o.status='active'",
                     [&owner_credential_id],
                     |row| row.get::<_, String>(0),
-                )
-                .map_err(map_sqlite_error)?;
+                )?;
             let _revision: i64 = transaction
                 .query_row(
                     "UPDATE access_metadata SET global_revision=global_revision+1,updated_at=unixepoch() WHERE singleton=1 RETURNING global_revision",
                     [],
                     |row| row.get(0),
-                )
-                .map_err(map_sqlite_error)?;
+                )?;
             transaction
                 .execute(
                     "INSERT INTO principals(principal_id,organization_id,kind,status,display_name,created_at,updated_at) VALUES(?1,?2,'user','active',?3,unixepoch(),unixepoch())",
                     rusqlite::params![principal_id, organization_id, display_name],
-                )
-                .map_err(map_sqlite_error)?;
+                )?;
             transaction
                 .execute(
                     "INSERT INTO principal_links(link_id,principal_id,link_kind,issuer,subject,credential_id,status,verification_generation,link_generation,created_at,updated_at) VALUES(?1,?2,'local_credential',NULL,NULL,?3,'active',1,1,unixepoch(),unixepoch())",
                     rusqlite::params![format!("credential-link:{recipient_credential_id}"), principal_id, recipient_credential_id],
-                )
-                .map_err(map_sqlite_error)?;
+                )?;
             transaction.commit().map_err(map_sqlite_error)
         })
         .await
@@ -506,8 +501,7 @@ impl AccessStore {
                     "SELECT EXISTS(SELECT 1 FROM principals owner JOIN principals recipient ON recipient.organization_id=owner.organization_id JOIN organizations o ON o.organization_id=owner.organization_id WHERE owner.principal_id=?1 AND owner.status='active' AND recipient.principal_id=?2 AND recipient.status='active' AND o.status='active')",
                     rusqlite::params![resolved.as_str(), recipient_for_query],
                     |row| row.get::<_, bool>(0),
-                )
-                .map_err(map_sqlite_error)?;
+                )?;
             if !active {
                 return Err(AccessStoreError::IdentityUnavailable);
             }
@@ -555,18 +549,16 @@ impl AccessStore {
             let pattern = format!("%{}%", query.replace('%', "\\%").replace('_', "\\_"));
             let mut statement = connection.prepare(
                 "SELECT candidate.principal_id, candidate.display_name FROM principals owner JOIN principals candidate ON candidate.organization_id=owner.organization_id WHERE owner.principal_id=?1 AND owner.status='active' AND candidate.status='active' AND candidate.principal_id<>owner.principal_id AND candidate.display_name IS NOT NULL AND candidate.display_name LIKE ?2 ESCAPE '\\' COLLATE NOCASE ORDER BY candidate.display_name,candidate.principal_id LIMIT ?3"
-            ).map_err(map_sqlite_error)?;
-            let rows = statement
-                .query_map(
-                    rusqlite::params![owner.as_str(), pattern, i64::try_from(limit).unwrap_or(20)],
-                    |row| {
-                        Ok(super::FileStashRecipient {
-                            principal_id: row.get(0)?,
-                            display_name: row.get(1)?,
-                        })
-                    },
-                )
-                .map_err(map_sqlite_error)?;
+            )?;
+            let rows = statement.query_map(
+                rusqlite::params![owner.as_str(), pattern, i64::try_from(limit).unwrap_or(20)],
+                |row| {
+                    Ok(super::FileStashRecipient {
+                        principal_id: row.get(0)?,
+                        display_name: row.get(1)?,
+                    })
+                },
+            )?;
             rows.collect::<Result<Vec<_>, _>>()
                 .map_err(map_sqlite_error)
         });
@@ -808,9 +800,8 @@ impl AccessStore {
         self.skill_library_authorizations
             .fetch_add(1, Ordering::Relaxed);
         self.with_connection(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(map_sqlite_error)?;
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let snapshot = super::authorization::authorize_library_in_transaction(
                 &transaction,
                 &identity,
@@ -917,8 +908,7 @@ impl AccessStore {
     async fn pragma_for_test(&self, name: &'static str) -> AccessStoreResult<String> {
         self.with_connection(move |connection| {
             let value = connection
-                .query_row(&format!("PRAGMA {name}"), [], |row| row.get::<_, Value>(0))
-                .map_err(map_sqlite_error)?;
+                .query_row(&format!("PRAGMA {name}"), [], |row| row.get::<_, Value>(0))?;
             Ok(match value {
                 Value::Text(value) => value,
                 Value::Integer(value) => value.to_string(),
@@ -931,15 +921,12 @@ impl AccessStore {
     #[cfg(any(test, feature = "testkit"))]
     async fn tables_for_test(&self) -> AccessStoreResult<Vec<String>> {
         self.with_connection(|connection| {
-            let mut statement = connection
-                .prepare(
-                    "SELECT name FROM sqlite_schema
+            let mut statement = connection.prepare(
+                "SELECT name FROM sqlite_schema
                      WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
-                )
-                .map_err(map_sqlite_error)?;
+            )?;
             statement
-                .query_map([], |row| row.get(0))
-                .map_err(map_sqlite_error)?
+                .query_map([], |row| row.get(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(map_sqlite_error)
         })
@@ -1049,11 +1036,9 @@ fn open_connection(
     backfill_owner_display_labels(&mut connection)?;
     validate_store_file(path)?;
     validate_sidecars(path)?;
-    let validation = connection
-        .transaction_with_behavior(TransactionBehavior::Deferred)
-        .map_err(map_sqlite_error)?;
+    let validation = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
     super::integrity::validate(&validation)?;
-    validation.commit().map_err(map_sqlite_error)?;
+    validation.commit()?;
     Ok(connection)
 }
 
@@ -1070,45 +1055,31 @@ fn open_existing_current_connection(path: &Path) -> AccessStoreResult<Connection
     validate_store_file(path)?;
 
     let mut connection = open_nofollow(path)?;
-    connection
-        .busy_timeout(BUSY_TIMEOUT)
-        .map_err(map_sqlite_error)?;
-    let journal_mode = connection
-        .query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))
-        .map_err(map_sqlite_error)?;
+    connection.busy_timeout(BUSY_TIMEOUT)?;
+    let journal_mode =
+        connection.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))?;
     if !journal_mode.eq_ignore_ascii_case("wal") {
         return Err(AccessStoreError::IntegrityViolation {
             check: "journal_mode",
         });
     }
-    connection
-        .pragma_update(None, "synchronous", "FULL")
-        .map_err(map_sqlite_error)?;
-    let synchronous = connection
-        .query_row("PRAGMA synchronous", [], |row| row.get::<_, i64>(0))
-        .map_err(map_sqlite_error)?;
+    connection.pragma_update(None, "synchronous", "FULL")?;
+    let synchronous = connection.query_row("PRAGMA synchronous", [], |row| row.get::<_, i64>(0))?;
     if synchronous != 2 {
         return Err(AccessStoreError::IntegrityViolation {
             check: "synchronous",
         });
     }
-    connection
-        .pragma_update(None, "foreign_keys", "ON")
-        .map_err(map_sqlite_error)?;
-    let foreign_keys = connection
-        .query_row("PRAGMA foreign_keys", [], |row| row.get::<_, i64>(0))
-        .map_err(map_sqlite_error)?;
+    connection.pragma_update(None, "foreign_keys", "ON")?;
+    let foreign_keys =
+        connection.query_row("PRAGMA foreign_keys", [], |row| row.get::<_, i64>(0))?;
     if foreign_keys != 1 {
         return Err(AccessStoreError::IntegrityViolation {
             check: "foreign_keys",
         });
     }
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Deferred)
-        .map_err(map_sqlite_error)?;
-    let version = transaction
-        .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
-        .map_err(map_sqlite_error)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
+    let version = transaction.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?;
     if version > super::migrations::SCHEMA_VERSION {
         return Err(AccessStoreError::UnsupportedSchema {
             found: version,
@@ -1124,19 +1095,17 @@ fn open_existing_current_connection(path: &Path) -> AccessStoreResult<Connection
     validate_sidecars(path)?;
     reject_rollback_journal(path)?;
     super::integrity::validate(&transaction)?;
-    let bootstrap_generation = transaction
-        .query_row(
-            "SELECT bootstrap_generation FROM access_metadata WHERE singleton = 1",
-            [],
-            |row| row.get::<_, i64>(0),
-        )
-        .map_err(map_sqlite_error)?;
+    let bootstrap_generation = transaction.query_row(
+        "SELECT bootstrap_generation FROM access_metadata WHERE singleton = 1",
+        [],
+        |row| row.get::<_, i64>(0),
+    )?;
     if bootstrap_generation != 1 {
         return Err(AccessStoreError::IntegrityViolation {
             check: "bootstrap_required",
         });
     }
-    transaction.commit().map_err(map_sqlite_error)?;
+    transaction.commit()?;
     validate_store_file(path)?;
     validate_sidecars(path)?;
     reject_rollback_journal(path)?;
@@ -1147,7 +1116,7 @@ fn backfill_owner_display_labels(connection: &mut Connection) -> AccessStoreResu
     connection.execute(
         "UPDATE principals AS p SET display_name=(SELECT substr(o.name,1,122)||' owner' FROM organizations o WHERE o.organization_id=p.organization_id AND o.status='active'),updated_at=unixepoch() WHERE p.kind='user' AND p.status='active' AND (p.display_name IS NULL OR trim(p.display_name)='') AND EXISTS(SELECT 1 FROM project_memberships m JOIN projects project ON project.organization_id=m.organization_id AND project.project_id=m.project_id WHERE m.organization_id=p.organization_id AND m.principal_id=p.principal_id AND m.role='owner' AND m.status='active' AND project.status='active') AND EXISTS(SELECT 1 FROM organizations o WHERE o.organization_id=p.organization_id AND o.status='active')",
         [],
-    ).map_err(map_sqlite_error)?;
+    )?;
     Ok(())
 }
 
@@ -1297,21 +1266,12 @@ fn create_restricted_database(path: &Path) -> AccessStoreResult<()> {
 }
 
 fn configure_connection(connection: Connection) -> AccessStoreResult<Connection> {
-    connection
-        .busy_timeout(BUSY_TIMEOUT)
-        .map_err(map_sqlite_error)?;
-    connection
-        .pragma_update(None, "journal_mode", "WAL")
-        .map_err(map_sqlite_error)?;
-    connection
-        .pragma_update(None, "synchronous", "FULL")
-        .map_err(map_sqlite_error)?;
-    connection
-        .pragma_update(None, "foreign_keys", "ON")
-        .map_err(map_sqlite_error)?;
-    let foreign_keys = connection
-        .query_row("PRAGMA foreign_keys", [], |row| row.get::<_, i64>(0))
-        .map_err(map_sqlite_error)?;
+    connection.busy_timeout(BUSY_TIMEOUT)?;
+    connection.pragma_update(None, "journal_mode", "WAL")?;
+    connection.pragma_update(None, "synchronous", "FULL")?;
+    connection.pragma_update(None, "foreign_keys", "ON")?;
+    let foreign_keys =
+        connection.query_row("PRAGMA foreign_keys", [], |row| row.get::<_, i64>(0))?;
     if foreign_keys != 1 {
         return Err(AccessStoreError::IntegrityViolation {
             check: "foreign_keys",
@@ -1396,6 +1356,12 @@ fn restrict_permissions(path: &Path) -> AccessStoreResult<()> {
 #[cfg(all(not(unix), test))]
 fn restrict_permissions(_path: &Path) -> AccessStoreResult<()> {
     Ok(())
+}
+
+impl From<rusqlite::Error> for AccessStoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        map_sqlite_error(error)
+    }
 }
 
 pub fn map_sqlite_error(error: rusqlite::Error) -> AccessStoreError {

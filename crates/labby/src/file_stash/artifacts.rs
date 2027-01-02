@@ -133,8 +133,7 @@ pub(super) fn commit(c: &Connection, upload: Upload<'_>, new: &NewArtifact) -> R
             params![upload.owner, new.artifact_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .optional()
-        .map_err(FileStashStoreError::sqlite)?;
+        .optional()?;
     let Some((file_id, version)) = known else {
         let (name, key) = free_name(c, &upload)?;
         c.execute(
@@ -163,14 +162,12 @@ pub(super) fn commit(c: &Connection, upload: Upload<'_>, new: &NewArtifact) -> R
             now,
             new.agent
         ],
-    )
-    .map_err(FileStashStoreError::sqlite)?;
+    )?;
     let version = version + 1;
     c.execute(
         "UPDATE artifacts SET title=?2,agent=?3,session=?4,chat=?5,digest=?6,version=?7,saved_at=?8 WHERE file_id=?1",
         params![file_id, new.title, new.agent, new.session, new.chat, new.digest, version, now],
-    )
-    .map_err(FileStashStoreError::sqlite)?;
+    )?;
     let pruned = prune(c, &file_id)?;
     Ok(Committed { file_id, pruned })
 }
@@ -190,8 +187,7 @@ fn free_name(c: &Connection, upload: &Upload<'_>) -> Result<(String, String)> {
                 "SELECT EXISTS(SELECT 1 FROM name_claims WHERE owner_principal_id=?1 AND collision_key=?2)",
                 params![upload.owner, key],
                 |row| row.get(0),
-            )
-            .map_err(FileStashStoreError::sqlite)?;
+            )?;
         if !taken {
             return Ok((name, key));
         }
@@ -222,12 +218,8 @@ pub(super) fn numbered(name: &str, number: u32) -> String {
 
 /// The blobs of the versions before the newest one.
 pub(super) fn version_blobs(c: &Connection, file_id: &str) -> Result<Vec<String>> {
-    let mut statement = c
-        .prepare("SELECT blob_key FROM file_versions WHERE file_id=?1")
-        .map_err(FileStashStoreError::sqlite)?;
-    let rows = statement
-        .query_map([file_id], |row| row.get(0))
-        .map_err(FileStashStoreError::sqlite)?;
+    let mut statement = c.prepare("SELECT blob_key FROM file_versions WHERE file_id=?1")?;
+    let rows = statement.query_map([file_id], |row| row.get(0))?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
         .map_err(FileStashStoreError::sqlite)
 }
@@ -241,21 +233,19 @@ impl FileStashStore {
         new: NewArtifact,
     ) -> Result<()> {
         self.with_settling_connection(move |connection| {
-            let tx = connection.transaction().map_err(FileStashStoreError::sqlite)?;
+            let tx = connection.transaction()?;
             let changed = tx
                 .execute(
                     "UPDATE pending_uploads SET folder=?2,content_type=?3 WHERE upload_id=?1 AND state='pending'",
                     params![upload_id, FOLDER, content_type],
-                )
-                .map_err(FileStashStoreError::sqlite)?;
+                )?;
             if changed != 1 {
                 return Err(FileStashStoreError::Integrity);
             }
             tx.execute(
                 "INSERT INTO pending_artifacts(upload_id,artifact_id,title,agent,session,chat,digest) VALUES(?1,?2,?3,?4,?5,?6,?7)",
                 params![upload_id, new.artifact_id, new.title, new.agent, new.session, new.chat, new.digest],
-            )
-            .map_err(FileStashStoreError::sqlite)?;
+            )?;
             tx.commit().map_err(FileStashStoreError::sqlite)
         })
         .await
@@ -303,8 +293,7 @@ impl FileStashStore {
                 .prepare(&format!(
                     "SELECT {CURRENT_VERSION},f.size_bytes,f.content_type,{CURRENT_SAVED_AT},f.blob_key,f.saved_by FROM files f LEFT JOIN artifacts a ON a.file_id=f.file_id WHERE f.file_id=?2 AND f.owner_principal_id=?1 AND {LIVE} AND {visible_f} \
                      UNION ALL SELECT v.version,v.size_bytes,v.content_type,v.created_at,v.blob_key,v.saved_by FROM file_versions v JOIN files f ON f.file_id=v.file_id WHERE v.file_id=?2 AND f.owner_principal_id=?1 AND {LIVE} AND {visible_f} ORDER BY 1 DESC",visible_f=super::store::visible_to("f.",3),
-                ))
-                .map_err(FileStashStoreError::sqlite)?;
+                ))?;
             let rows = statement
                 .query_map(
                     params![owner, file_id, reader.filter()],
@@ -318,11 +307,9 @@ impl FileStashStore {
                             saved_by: row.get(5)?,
                         })
                     },
-                )
-                .map_err(FileStashStoreError::sqlite)?;
+                )?;
             let versions = rows
-                .collect::<std::result::Result<Vec<_>, _>>()
-                .map_err(FileStashStoreError::sqlite)?;
+                .collect::<std::result::Result<Vec<_>, _>>()?;
             if versions.is_empty() {
                 return Err(FileStashStoreError::NotFound);
             }

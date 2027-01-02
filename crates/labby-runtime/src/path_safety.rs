@@ -15,8 +15,8 @@
 //!   where it was a private function.  Stash dispatch (and future modules that
 //!   walk user-supplied paths) import from here instead of duplicating the
 //!   logic.
-//! - `canonicalize_and_reject_read_path` / `canonicalize_and_reject_write_path`
-//!   — separate policy entry points for local filesystem reads and writes.
+//! - `canonicalize_and_reject_read_path`
+//!   — policy entry point for local filesystem reads.
 //! - `resolve_store_root` — policy for the directory Labby keeps its own state
 //!   in, which the operator chooses.
 //! - `reject_existing_symlink_ancestors` — rejects writes whose existing
@@ -229,13 +229,6 @@ pub fn resolve_store_root(path: &Path) -> Result<PathBuf, ToolError> {
 pub fn canonicalize_and_reject_read_path(path: &Path) -> Result<PathBuf, ToolError> {
     let canonical = canonicalize_verifiable_path(path)?;
     reject_path_against_denylist(&canonical, path, SENSITIVE_READ_PATH_DENYLIST)?;
-    Ok(canonical)
-}
-
-/// Canonicalize a local write destination and reject sensitive roots.
-pub fn canonicalize_and_reject_write_path(path: &Path) -> Result<PathBuf, ToolError> {
-    let canonical = canonicalize_verifiable_path(path)?;
-    reject_path_against_denylist(&canonical, path, SENSITIVE_WRITE_PATH_DENYLIST)?;
     Ok(canonical)
 }
 

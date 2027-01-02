@@ -467,4 +467,4 @@ Implementation is not security-complete when unit tests merely demonstrate expec
 - explanation/audit redaction; and
 - single-user migration/bootstrap behavior.
 
-All findings are tracked in PROGRESS.md until resolved or explicitly deferred with rationale and containment.
+Every finding must be resolved or explicitly deferred with rationale and containment.

@@ -62,21 +62,17 @@ pub(super) fn bootstrap_owner(
     connection: &mut Connection,
     input: &BootstrapOwnerInput,
 ) -> AccessStoreResult<BootstrapOutcome> {
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(super::store::map_sqlite_error)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (generation, stored_fingerprint, global_revision): (i64, Option<String>, i64) = transaction.query_row(
         "SELECT bootstrap_generation, bootstrap_identity_fingerprint, global_revision FROM access_metadata WHERE singleton=1", [],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).map_err(super::store::map_sqlite_error)?;
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
     let fingerprint = input.identity.safe_fingerprint();
     if generation == 1 {
         super::integrity::validate_bootstrap_state(&transaction, generation)?;
         if stored_fingerprint.as_deref() == Some(&fingerprint)
             && existing_state_matches(&transaction, input)?
         {
-            transaction
-                .commit()
-                .map_err(super::store::map_sqlite_error)?;
+            transaction.commit()?;
             return Ok(BootstrapOutcome::AlreadyApplied);
         }
         return Err(AccessStoreError::BootstrapConflict);
@@ -107,9 +103,7 @@ pub(super) fn bootstrap_owner(
     if let Some(email) = &input.email {
         super::identity_move::remember_admitted_address(&transaction, &input.identity, email)?;
     }
-    transaction
-        .commit()
-        .map_err(super::store::map_sqlite_error)?;
+    transaction.commit()?;
     Ok(BootstrapOutcome::Created)
 }
 
@@ -173,8 +167,8 @@ fn existing_state_matches(
     let identity_matches = match input.identity.principal_link() {
         PrincipalLink::External { issuer, subject } => connection.query_row("SELECT count(*)=1 FROM principal_links WHERE link_id='bootstrap-owner-link' AND principal_id=?1 AND link_kind='external' AND issuer=?2 AND subject=?3 AND credential_id IS NULL AND status='active'", params![PRINCIPAL_ID,issuer,subject], |r| r.get(0)),
         PrincipalLink::LocalCredential { credential_id } => connection.query_row("SELECT count(*)=1 FROM principal_links WHERE link_id='bootstrap-owner-link' AND principal_id=?1 AND link_kind='local_credential' AND credential_id=?2 AND issuer IS NULL AND subject IS NULL AND status='active'", params![PRINCIPAL_ID,credential_id], |r| r.get(0)),
-    }.map_err(super::store::map_sqlite_error)?;
-    let shape: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM organizations WHERE organization_id=?1 AND name=?2 AND status='active') AND EXISTS(SELECT 1 FROM principals WHERE principal_id=?3 AND organization_id=?1 AND kind='user' AND status='active') AND EXISTS(SELECT 1 FROM projects WHERE project_id=?4 AND organization_id=?1 AND name=?5 AND status='active') AND EXISTS(SELECT 1 FROM project_memberships WHERE membership_id='bootstrap-owner-membership' AND organization_id=?1 AND project_id=?4 AND principal_id=?3 AND role='owner' AND status='active') AND EXISTS(SELECT 1 FROM platform_administrators WHERE principal_id=?3 AND status='active' AND authority_epoch=1 AND granted_by=?3) AND EXISTS(SELECT 1 FROM groups WHERE group_id='bootstrap-initial-team' AND organization_id=?1 AND kind='team' AND status='active') AND EXISTS(SELECT 1 FROM team_memberships WHERE membership_id='bootstrap-initial-team-owner' AND organization_id=?1 AND team_id='bootstrap-initial-team' AND principal_id=?3 AND role='owner' AND status='active') AND EXISTS(SELECT 1 FROM access_audit WHERE event_id='bootstrap-owner-audit' AND actor_principal_id=?3 AND organization_id=?1 AND project_id=?4 AND action='access.bootstrap_owner' AND decision='allow' AND reason_code='explicit_owner_bootstrap') AND EXISTS(SELECT 1 FROM access_audit WHERE event_id='bootstrap-platform-admin-audit' AND actor_principal_id=?3 AND organization_id=?1 AND action='access.platform_admin.bootstrap') AND EXISTS(SELECT 1 FROM access_audit WHERE event_id='bootstrap-initial-team-audit' AND actor_principal_id=?3 AND organization_id=?1 AND action='access.team.bootstrap')", params![ORGANIZATION_ID,input.organization_name,PRINCIPAL_ID,PROJECT_ID,input.project_name], |r| r.get(0)).map_err(super::store::map_sqlite_error)?;
+    }?;
+    let shape: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM organizations WHERE organization_id=?1 AND name=?2 AND status='active') AND EXISTS(SELECT 1 FROM principals WHERE principal_id=?3 AND organization_id=?1 AND kind='user' AND status='active') AND EXISTS(SELECT 1 FROM projects WHERE project_id=?4 AND organization_id=?1 AND name=?5 AND status='active') AND EXISTS(SELECT 1 FROM project_memberships WHERE membership_id='bootstrap-owner-membership' AND organization_id=?1 AND project_id=?4 AND principal_id=?3 AND role='owner' AND status='active') AND EXISTS(SELECT 1 FROM platform_administrators WHERE principal_id=?3 AND status='active' AND authority_epoch=1 AND granted_by=?3) AND EXISTS(SELECT 1 FROM groups WHERE group_id='bootstrap-initial-team' AND organization_id=?1 AND kind='team' AND status='active') AND EXISTS(SELECT 1 FROM team_memberships WHERE membership_id='bootstrap-initial-team-owner' AND organization_id=?1 AND team_id='bootstrap-initial-team' AND principal_id=?3 AND role='owner' AND status='active') AND EXISTS(SELECT 1 FROM access_audit WHERE event_id='bootstrap-owner-audit' AND actor_principal_id=?3 AND organization_id=?1 AND project_id=?4 AND action='access.bootstrap_owner' AND decision='allow' AND reason_code='explicit_owner_bootstrap') AND EXISTS(SELECT 1 FROM access_audit WHERE event_id='bootstrap-platform-admin-audit' AND actor_principal_id=?3 AND organization_id=?1 AND action='access.platform_admin.bootstrap') AND EXISTS(SELECT 1 FROM access_audit WHERE event_id='bootstrap-initial-team-audit' AND actor_principal_id=?3 AND organization_id=?1 AND action='access.team.bootstrap')", params![ORGANIZATION_ID,input.organization_name,PRINCIPAL_ID,PROJECT_ID,input.project_name], |r| r.get(0))?;
     Ok(identity_matches && shape)
 }
 

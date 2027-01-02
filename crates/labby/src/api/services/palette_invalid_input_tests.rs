@@ -4,20 +4,8 @@ use super::{
 use axum::{http::StatusCode, response::IntoResponse};
 use serde_json::json;
 
-const EXAMPLE: ActionSpec = ActionSpec {
-    name: "example.read",
-    description: "Pure parameter fixture",
-    destructive: false,
-    requires_admin: false,
-    params: &[ParamSpec {
-        name: "count",
-        ty: "integer",
-        required: true,
-        description: "Example count",
-    }],
-    returns: "object",
-    output_schema: None,
-};
+const EXAMPLE: ActionSpec = ActionSpec::new("example.read", "Pure parameter fixture", "object")
+    .params(&[ParamSpec::required("count", "integer", "Example count")]);
 
 fn assert_invalid(error: ToolError, field: &str) {
     assert_eq!(

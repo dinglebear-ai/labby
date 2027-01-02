@@ -2,25 +2,18 @@
 
 use super::*;
 
-pub(super) const REPLACE_PARAM: ParamSpec = ParamSpec {
-    name: "replace",
-    ty: "boolean",
-    required: false,
-    description: "Whether a name you already have in this folder is saved over; defaults to true. The file keeps its ID and URI, and what it held stays as an older version (the last 10 versions are kept, this one included). With false an existing name conflicts. An agent's saved artifact is never saved over",
-};
+pub(super) const REPLACE_PARAM: ParamSpec = ParamSpec::optional(
+    "replace",
+    "boolean",
+    "Whether a name you already have in this folder is saved over; defaults to true. The file keeps its ID and URI, and what it held stays as an older version (the last 10 versions are kept, this one included). With false an existing name conflicts. An agent's saved artifact is never saved over",
+);
 pub(super) const RESTORE_PARAMS: &[ParamSpec] = &[
-    ParamSpec {
-        name: "file_id",
-        ty: "string",
-        required: true,
-        description: "Opaque immutable file ID",
-    },
-    ParamSpec {
-        name: "version",
-        ty: "integer",
-        required: true,
-        description: "Number of the older version, from stash.versions",
-    },
+    ParamSpec::required("file_id", "string", "Opaque immutable file ID"),
+    ParamSpec::required(
+        "version",
+        "integer",
+        "Number of the older version, from stash.versions",
+    ),
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
 ];

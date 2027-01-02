@@ -3,25 +3,18 @@
 use super::*;
 use crate::file_stash::{NewArtifact, StashVersion};
 
-pub(super) const ARTIFACT_PARAM: ParamSpec = ParamSpec {
-    name: "artifact_id",
-    ty: "string",
-    required: false,
-    description: "Only the caller's artifact with this ID, which its canvas has as `instanceId`",
-};
+pub(super) const ARTIFACT_PARAM: ParamSpec = ParamSpec::optional(
+    "artifact_id",
+    "string",
+    "Only the caller's artifact with this ID, which its canvas has as `instanceId`",
+);
 pub(super) const ACCESS_PARAMS: &[ParamSpec] = &[
-    ParamSpec {
-        name: "file_id",
-        ty: "string",
-        required: true,
-        description: "Opaque immutable file ID",
-    },
-    ParamSpec {
-        name: "allowed",
-        ty: "boolean",
-        required: true,
-        description: "Whether agents may find and read the file",
-    },
+    ParamSpec::required("file_id", "string", "Opaque immutable file ID"),
+    ParamSpec::required(
+        "allowed",
+        "boolean",
+        "Whether agents may find and read the file",
+    ),
     OWNER_KIND_PARAM,
     OWNER_ID_PARAM,
 ];

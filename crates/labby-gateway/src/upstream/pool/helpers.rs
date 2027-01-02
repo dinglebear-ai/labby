@@ -579,16 +579,6 @@ pub fn upstream_discovery_concurrency(config_value: Option<usize>) -> usize {
         .unwrap_or(DEFAULT_UPSTREAM_DISCOVERY_CONCURRENCY)
 }
 
-pub(super) fn is_websocket_url(url: &str) -> bool {
-    matches!(
-        url::Url::parse(url)
-            .ok()
-            .map(|parsed| parsed.scheme().to_string())
-            .as_deref(),
-        Some("ws" | "wss")
-    )
-}
-
 pub(super) fn upstream_name_is_uri_safe(name: &str) -> bool {
     !name.contains('/') && !name.contains('?') && !name.contains('#')
 }
@@ -985,34 +975,11 @@ mod tests {
 
     fn test_upstream_config() -> UpstreamConfig {
         UpstreamConfig {
-            secret_env: Default::default(),
-            display_name: None,
-            lifecycle: None,
-            enabled: true,
             name: "test".into(),
-            url: None,
-            transport: None,
-            socket_path: None,
-            headers: Default::default(),
-            headers_env: Default::default(),
-            agent_host_url: None,
-            bearer_token_env: None,
-            command: None,
-            args: vec![],
-            env: std::collections::BTreeMap::new(),
             proxy_resources: false,
             proxy_prompts: false,
-            expose_tools: None,
-            expose_resources: None,
-            expose_prompts: None,
-            proxy_skills: false,
             proxy_apps: false,
-            share_with_members: false,
-            expose_skills: None,
-            code_mode_hint: None,
-            oauth: None,
-            imported_from: None,
-            priority: 1.0,
+            ..UpstreamConfig::default()
         }
     }
 

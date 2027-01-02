@@ -63,13 +63,9 @@ impl Labby {
             router = router
                 .layer(Extension(person(who)))
                 .layer(Extension(AuthContext {
-                    sub: who.into(),
-                    issuer: "https://accounts.google.com".into(),
-                    scopes: vec![scope.into()],
-                    actor_key: None,
-                    email: None,
                     via_session: true,
                     csrf_token: Some("token".into()),
+                    ..AuthContext::new(who, vec![scope.into()], "https://accounts.google.com")
                 }));
         }
         let mut request =

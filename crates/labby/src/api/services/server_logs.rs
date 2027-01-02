@@ -164,13 +164,12 @@ mod tests {
 
     fn auth(scopes: &[&str]) -> AuthContext {
         AuthContext {
-            sub: "server-logs-test".to_string(),
-            actor_key: None,
-            scopes: scopes.iter().map(|scope| (*scope).to_string()).collect(),
-            issuer: "test".to_string(),
-            via_session: false,
-            csrf_token: None,
             email: Some("server-logs@example.com".to_string()),
+            ..AuthContext::new(
+                "server-logs-test",
+                scopes.iter().map(|scope| (*scope).to_string()).collect(),
+                "test",
+            )
         }
     }
 

@@ -82,15 +82,7 @@ mod tests {
         ] {
             assert!(action_requires_admin(action), "{action}");
         }
-        let user = Extension(AuthContext {
-            sub: "u".into(),
-            actor_key: None,
-            scopes: vec!["lab".into()],
-            issuer: "test".into(),
-            via_session: false,
-            csrf_token: None,
-            email: None,
-        });
+        let user = Extension(AuthContext::new("u", vec!["lab".into()], "test"));
         assert!(require_admin("skill_sources.list", Some(&user)).is_err());
         assert!(require_admin("skill_sources.list", None).is_err());
         let admin = Extension(AuthContext {

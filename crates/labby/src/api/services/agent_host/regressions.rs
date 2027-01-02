@@ -404,3 +404,117 @@ async fn an_open_socket_ends_with_its_grant() {
     assert_eq!(unnamed.check().await, EventAuthorityDecision::Current);
     assert_eq!(named.ended().await, SIGNED_OUT);
 }
+
+/// What agents may do unasked is a person's to say: not an agent's, whatever
+/// it was given.
+#[tokio::test]
+async fn approval_rules_are_changed_by_a_person_who_signed_in() {
+    use crate::access::test_support::browser;
+
+    const REFUSED: &str = "not with an access credential";
+    let ask = async |action: &str, scope: &str, session: bool, who: Option<VerifiedIdentity>| {
+        let (state, mut auth) = unreadable();
+        auth.scopes = vec![scope.into()];
+        auth.via_session = session;
+        let params = if action == "relay.join" {
+            // Another Labby's rules come with its settings.
+            serde_json::json!({"code": "made-up", "follow_settings": true})
+        } else {
+            serde_json::json!({"tool": "Bash", "match": "git status"})
+        };
+        let request =
+            serde_json::json!({"action": format!("agent_host.{action}"), "params": params});
+        let request = Json(serde_json::from_value(request).unwrap());
+        let (auth, who) = (Some(Extension(auth)), who.map(Extension));
+        let refused = handle_action(
+            State(state),
+            None,
+            HeaderMap::new(),
+            auth,
+            who,
+            None,
+            request,
+        );
+        refused
+            .await
+            .map(|_| ())
+            .map_err(|error| error.error.to_string())
+    };
+    let credential =
+        || VerifiedIdentity::local_credential(Authenticator::ProductCredential, "made-up").unwrap();
+    for change in [
+        "approvals.add",
+        "approvals.set",
+        "approvals.remove",
+        "approvals.import",
+        "relay.follow_settings",
+        "relay.join",
+    ] {
+        // An access credential, and a browser's session that came from one.
+        // Nor an old token that does not say whose it is.
+        for (session, who) in [(false, Some(credential())), (true, None), (false, None)] {
+            let refused = ask(change, "lab:admin", session, who).await.unwrap_err();
+            assert!(refused.contains(REFUSED), "{change}: {refused}");
+        }
+        // What an agent's own token and a reader's have.
+        for scope in ["lab", "lab:read", "mcp:tools"] {
+            let refused = ask(change, scope, true, Some(browser("ana")))
+                .await
+                .unwrap_err();
+            assert!(refused.contains("lab:admin"), "{change}: {refused}");
+        }
+        // Someone who signed in gets as far as being looked up.
+        let other = ask(change, "lab:admin", true, Some(browser("ana")))
+            .await
+            .unwrap_err();
+        assert!(
+            !other.contains(REFUSED) && !other.contains("requires"),
+            "{change}: {other}"
+        );
+    }
+    // To look is no change.
+    let list = ask("approvals.list", "lab:admin", false, Some(credential())).await;
+    assert!(list.err().is_none_or(|refused| !refused.contains(REFUSED)));
+}
+
+#[test]
+fn only_a_person_who_signed_in_answers_an_agent_for_good() {
+    use labby_agent_host::host::Rights;
+    let credential =
+        VerifiedIdentity::local_credential(Authenticator::ProductCredential, "made-up").unwrap();
+    let token = VerifiedIdentity::local_credential(Authenticator::StaticBearer, "made-up").unwrap();
+    let caller = |via_session: bool| AuthContext {
+        sub: "made-up".into(),
+        actor_key: None,
+        scopes: vec!["lab:admin".into()],
+        issuer: "local".into(),
+        via_session,
+        csrf_token: None,
+        email: None,
+    };
+    for (session, who, may) in [
+        (false, Some(&credential), Rights::Once),
+        // A browser's session that came from one.
+        (true, None, Rights::Once),
+        (true, Some(&credential), Rights::Once),
+        // This Labby's own token.
+        (false, Some(&token), Rights::ForGood),
+        // A browser that signed in with it.
+        (true, Some(&token), Rights::ForGood),
+        // An old token that does not say whose it is.
+        (false, None, Rights::Once),
+    ] {
+        let none = HeaderMap::new();
+        assert_eq!(
+            rights(&caller(session), who, &none),
+            may,
+            "{session} {who:?}"
+        );
+        // A Labby that opens this one for somebody who may not says so.
+        let once = HeaderMap::from_iter([(
+            axum::http::HeaderName::from_static(accounts::devices::ONCE),
+            axum::http::HeaderValue::from_static("1"),
+        )]);
+        assert_eq!(rights(&caller(session), who, &once), Rights::Once);
+    }
+}

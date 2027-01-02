@@ -3,27 +3,23 @@ use rusqlite::Connection;
 use super::error::{AccessStoreError, AccessStoreResult};
 
 pub(super) fn validate(connection: &Connection) -> AccessStoreResult<()> {
-    let quick_check = connection
-        .query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))
-        .map_err(super::store::map_sqlite_error)?;
+    let quick_check =
+        connection.query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))?;
     if quick_check != "ok" {
         return Err(integrity("quick_check"));
     }
 
-    let foreign_key_failure = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
-            [],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(super::store::map_sqlite_error)?;
+    let foreign_key_failure = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
     if foreign_key_failure {
         return Err(integrity("foreign_key_check"));
     }
 
-    let application_id = connection
-        .query_row("PRAGMA application_id", [], |row| row.get::<_, i64>(0))
-        .map_err(super::store::map_sqlite_error)?;
+    let application_id =
+        connection.query_row("PRAGMA application_id", [], |row| row.get::<_, i64>(0))?;
     if application_id != super::migrations::APPLICATION_ID {
         return Err(integrity("application_id"));
     }
@@ -86,13 +82,9 @@ pub(super) fn validate_v1_before_migration(connection: &Connection) -> AccessSto
         return Err(integrity("schema_metadata"));
     }
     let actual = schema_manifest(connection)?;
-    let canonical = Connection::open_in_memory().map_err(super::store::map_sqlite_error)?;
-    canonical
-        .execute_batch(super::migrations::V1_METADATA_SCHEMA)
-        .map_err(super::store::map_sqlite_error)?;
-    canonical
-        .execute_batch(super::migrations::DOMAIN_SCHEMA)
-        .map_err(super::store::map_sqlite_error)?;
+    let canonical = Connection::open_in_memory()?;
+    canonical.execute_batch(super::migrations::V1_METADATA_SCHEMA)?;
+    canonical.execute_batch(super::migrations::DOMAIN_SCHEMA)?;
     if actual != schema_manifest(&canonical)? {
         return Err(integrity("schema_manifest"));
     }
@@ -103,7 +95,7 @@ pub(super) fn validate_bootstrap_state(
     connection: &Connection,
     generation: i64,
 ) -> AccessStoreResult<()> {
-    let reserved: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM organizations WHERE organization_id='bootstrap-local') OR EXISTS(SELECT 1 FROM principals WHERE principal_id='bootstrap-owner') OR EXISTS(SELECT 1 FROM principal_links WHERE link_id='bootstrap-owner-link') OR EXISTS(SELECT 1 FROM projects WHERE project_id='bootstrap-default') OR EXISTS(SELECT 1 FROM project_memberships WHERE membership_id='bootstrap-owner-membership') OR EXISTS(SELECT 1 FROM access_audit WHERE event_id='bootstrap-owner-audit')", [], |r| r.get(0)).map_err(super::store::map_sqlite_error)?;
+    let reserved: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM organizations WHERE organization_id='bootstrap-local') OR EXISTS(SELECT 1 FROM principals WHERE principal_id='bootstrap-owner') OR EXISTS(SELECT 1 FROM principal_links WHERE link_id='bootstrap-owner-link') OR EXISTS(SELECT 1 FROM projects WHERE project_id='bootstrap-default') OR EXISTS(SELECT 1 FROM project_memberships WHERE membership_id='bootstrap-owner-membership') OR EXISTS(SELECT 1 FROM access_audit WHERE event_id='bootstrap-owner-audit')", [], |r| r.get(0))?;
     if generation == 0 {
         return if reserved {
             Err(integrity("bootstrap_state"))
@@ -111,7 +103,7 @@ pub(super) fn validate_bootstrap_state(
             Ok(())
         };
     }
-    let canonical: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM organizations WHERE organization_id='bootstrap-local' AND status='active') AND EXISTS(SELECT 1 FROM principals WHERE principal_id='bootstrap-owner' AND organization_id='bootstrap-local' AND kind='user' AND status='active') AND EXISTS(SELECT 1 FROM principal_links WHERE link_id='bootstrap-owner-link' AND principal_id='bootstrap-owner' AND status='active' AND verification_generation=1 AND link_generation=1) AND EXISTS(SELECT 1 FROM projects WHERE project_id='bootstrap-default' AND organization_id='bootstrap-local' AND status='active') AND EXISTS(SELECT 1 FROM project_memberships WHERE membership_id='bootstrap-owner-membership' AND organization_id='bootstrap-local' AND project_id='bootstrap-default' AND principal_id='bootstrap-owner' AND role='owner' AND status='active' AND created_by='bootstrap-owner') AND EXISTS(SELECT 1 FROM access_audit WHERE event_id='bootstrap-owner-audit' AND actor_principal_id='bootstrap-owner' AND organization_id='bootstrap-local' AND project_id='bootstrap-default' AND action='access.bootstrap_owner' AND decision='allow' AND reason_code='explicit_owner_bootstrap' AND target_fingerprint=(SELECT bootstrap_identity_fingerprint FROM access_metadata WHERE singleton=1))", [], |r| r.get(0)).map_err(super::store::map_sqlite_error)?;
+    let canonical: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM organizations WHERE organization_id='bootstrap-local' AND status='active') AND EXISTS(SELECT 1 FROM principals WHERE principal_id='bootstrap-owner' AND organization_id='bootstrap-local' AND kind='user' AND status='active') AND EXISTS(SELECT 1 FROM principal_links WHERE link_id='bootstrap-owner-link' AND principal_id='bootstrap-owner' AND status='active' AND verification_generation=1 AND link_generation=1) AND EXISTS(SELECT 1 FROM projects WHERE project_id='bootstrap-default' AND organization_id='bootstrap-local' AND status='active') AND EXISTS(SELECT 1 FROM project_memberships WHERE membership_id='bootstrap-owner-membership' AND organization_id='bootstrap-local' AND project_id='bootstrap-default' AND principal_id='bootstrap-owner' AND role='owner' AND status='active' AND created_by='bootstrap-owner') AND EXISTS(SELECT 1 FROM access_audit WHERE event_id='bootstrap-owner-audit' AND actor_principal_id='bootstrap-owner' AND organization_id='bootstrap-local' AND project_id='bootstrap-default' AND action='access.bootstrap_owner' AND decision='allow' AND reason_code='explicit_owner_bootstrap' AND target_fingerprint=(SELECT bootstrap_identity_fingerprint FROM access_metadata WHERE singleton=1))", [], |r| r.get(0))?;
     if canonical
         && persisted_link_fingerprint(connection)?.as_deref()
             == connection
@@ -119,8 +111,7 @@ pub(super) fn validate_bootstrap_state(
                     "SELECT bootstrap_identity_fingerprint FROM access_metadata WHERE singleton=1",
                     [],
                     |r| r.get::<_, Option<String>>(0),
-                )
-                .map_err(super::store::map_sqlite_error)?
+                )?
                 .as_deref()
     {
         Ok(())
@@ -135,7 +126,7 @@ fn persisted_link_fingerprint(connection: &Connection) -> AccessStoreResult<Opti
         "SELECT link_kind, issuer, subject, credential_id FROM principal_links WHERE link_id='bootstrap-owner-link'",
         [],
         |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?)),
-    ).map_err(super::store::map_sqlite_error)?;
+    )?;
     let link = match row {
         (kind, Some(issuer), Some(subject), None) if kind == "external" => {
             PrincipalLink::External { issuer, subject }
@@ -162,9 +153,8 @@ pub(super) fn validate_team_authority(
     connection: &Connection,
     generation: i64,
 ) -> AccessStoreResult<()> {
-    let reserved: bool = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM platform_administrators
+    let reserved: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM platform_administrators
                             WHERE principal_id='bootstrap-owner')
                  OR EXISTS(SELECT 1 FROM groups
                            WHERE group_id='bootstrap-initial-team')
@@ -173,10 +163,9 @@ pub(super) fn validate_team_authority(
                  OR EXISTS(SELECT 1 FROM access_audit
                            WHERE event_id IN ('bootstrap-platform-admin-audit',
                                               'bootstrap-initial-team-audit'))",
-            [],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(super::store::map_sqlite_error)?;
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
     if generation == 0 {
         return if reserved {
             Err(integrity("team_bootstrap_state"))
@@ -188,9 +177,8 @@ pub(super) fn validate_team_authority(
     // and statuses are ordinary mutable state (member changes, suspensions,
     // later administrator grants), so they are not pinned: only existence,
     // identity, and the audit trail are structural.
-    let canonical: bool = connection
-        .query_row(
-            "SELECT EXISTS(
+    let canonical: bool = connection.query_row(
+        "SELECT EXISTS(
                  SELECT 1 FROM platform_administrators
                  WHERE principal_id='bootstrap-owner' AND authority_epoch >= 1
                    AND granted_by='bootstrap-owner')
@@ -220,20 +208,17 @@ pub(super) fn validate_team_authority(
                    AND actor_principal_id='bootstrap-owner'
                    AND action='access.team.bootstrap'
                    AND reason_code='canonical_bootstrap_principal')",
-            [],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(super::store::map_sqlite_error)?;
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
     // The installation must retain at least one active platform administrator
     // once bootstrapped; the bootstrap owner may be revoked only after another
     // administrator exists.
-    let administered: bool = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM platform_administrators WHERE status='active')",
-            [],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(super::store::map_sqlite_error)?;
+    let administered: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM platform_administrators WHERE status='active')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
     if canonical && administered {
         Ok(())
     } else {
@@ -261,13 +246,11 @@ fn map_metadata_error(error: rusqlite::Error) -> AccessStoreError {
 fn schema_manifest(
     connection: &Connection,
 ) -> AccessStoreResult<Vec<(String, String, String, String)>> {
-    let mut statement = connection
-        .prepare(
-            "SELECT type, name, tbl_name, sql FROM sqlite_schema
+    let mut statement = connection.prepare(
+        "SELECT type, name, tbl_name, sql FROM sqlite_schema
              WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
              ORDER BY type, name, tbl_name",
-        )
-        .map_err(super::store::map_sqlite_error)?;
+    )?;
     statement
         .query_map([], |row| {
             Ok((
@@ -276,8 +259,7 @@ fn schema_manifest(
                 row.get::<_, String>(2)?,
                 normalize_sql(&row.get::<_, String>(3)?),
             ))
-        })
-        .map_err(super::store::map_sqlite_error)?
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(super::store::map_sqlite_error)
 }

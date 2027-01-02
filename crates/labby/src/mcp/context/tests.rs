@@ -214,15 +214,11 @@ fn noop_dispatch(
 }
 
 fn make_auth(scopes: &[&str]) -> labby_auth::auth_context::AuthContext {
-    labby_auth::auth_context::AuthContext {
-        sub: "test-user".to_string(),
-        actor_key: None,
-        scopes: scopes.iter().map(|s| s.to_string()).collect(),
-        issuer: "https://lab.example.com".to_string(),
-        via_session: false,
-        csrf_token: None,
-        email: None,
-    }
+    labby_auth::auth_context::AuthContext::new(
+        "test-user",
+        scopes.iter().map(|s| s.to_string()).collect(),
+        "https://lab.example.com",
+    )
 }
 
 #[test]
@@ -260,13 +256,12 @@ fn gateway_builtin_actions_require_admin_scope() {
         dispatch: noop_dispatch,
     };
     let read_only = labby_auth::auth_context::AuthContext {
-        sub: "alice".to_string(),
-        actor_key: None,
-        scopes: vec!["lab".to_string()],
-        issuer: "https://lab.example.com".to_string(),
         via_session: true,
-        csrf_token: None,
-        email: None,
+        ..labby_auth::auth_context::AuthContext::new(
+            "alice",
+            vec!["lab".to_string()],
+            "https://lab.example.com",
+        )
     };
     let admin = labby_auth::auth_context::AuthContext {
         scopes: vec!["lab:admin".to_string()],
@@ -384,13 +379,12 @@ fn every_registered_action_uses_its_catalog_admin_metadata() {
 #[test]
 fn code_mode_scope_allows_read_but_tool_execute_does_not() {
     let base = labby_auth::auth_context::AuthContext {
-        sub: "alice".to_string(),
-        actor_key: None,
-        scopes: vec!["lab:read".to_string()],
-        issuer: "https://lab.example.com".to_string(),
         via_session: true,
-        csrf_token: None,
-        email: None,
+        ..labby_auth::auth_context::AuthContext::new(
+            "alice",
+            vec!["lab:read".to_string()],
+            "https://lab.example.com",
+        )
     };
     let lab = labby_auth::auth_context::AuthContext {
         scopes: vec!["lab".to_string()],
@@ -431,13 +425,12 @@ fn setup_state_and_destructive_actions_require_admin_scope() {
         .find(|service| service.name == "setup")
         .expect("setup service");
     let read_only = labby_auth::auth_context::AuthContext {
-        sub: "alice".to_string(),
-        actor_key: None,
-        scopes: vec!["lab".to_string()],
-        issuer: "https://lab.example.com".to_string(),
         via_session: true,
-        csrf_token: None,
-        email: None,
+        ..labby_auth::auth_context::AuthContext::new(
+            "alice",
+            vec!["lab".to_string()],
+            "https://lab.example.com",
+        )
     };
     let admin = labby_auth::auth_context::AuthContext {
         scopes: vec!["lab:admin".to_string()],
@@ -602,13 +595,12 @@ fn absent_auth_on_the_in_process_transport_is_not_trusted() {
     // An explicit admin scope still works over the in-process peer, so the fix
     // does not depend on the transport when the caller actually proved scope.
     let admin = labby_auth::auth_context::AuthContext {
-        sub: "admin".to_string(),
-        actor_key: None,
-        scopes: vec!["lab:admin".to_string()],
-        issuer: "https://lab.example.com".to_string(),
         via_session: true,
-        csrf_token: None,
-        email: None,
+        ..labby_auth::auth_context::AuthContext::new(
+            "admin",
+            vec!["lab:admin".to_string()],
+            "https://lab.example.com",
+        )
     };
     assert!(tool_execute_builtin_action_allowed(
         &entry,
@@ -673,13 +665,12 @@ fn an_authenticated_admin_is_never_denied_a_builtin() {
         dispatch: noop_dispatch,
     };
     let admin = labby_auth::auth_context::AuthContext {
-        sub: "admin".to_string(),
-        actor_key: None,
-        scopes: vec!["lab:admin".to_string()],
-        issuer: "https://lab.example.com".to_string(),
         via_session: true,
-        csrf_token: None,
-        email: None,
+        ..labby_auth::auth_context::AuthContext::new(
+            "admin",
+            vec!["lab:admin".to_string()],
+            "https://lab.example.com",
+        )
     };
     let admin_propagated =
         PropagatedCallerAuth::scoped(vec!["lab:admin".to_string()], Some("admin".to_string()));
@@ -764,13 +755,12 @@ fn propagation_does_not_reopen_the_escalation() {
 #[cfg(feature = "gateway")]
 fn a_real_auth_context_is_never_widened_by_propagated_facts() {
     let read_only = labby_auth::auth_context::AuthContext {
-        sub: "alice".to_string(),
-        actor_key: None,
-        scopes: vec!["lab".to_string()],
-        issuer: "https://lab.example.com".to_string(),
         via_session: true,
-        csrf_token: None,
-        email: None,
+        ..labby_auth::auth_context::AuthContext::new(
+            "alice",
+            vec!["lab".to_string()],
+            "https://lab.example.com",
+        )
     };
     // Even handed an admin-claiming `_meta`, a request that carried its own
     // non-admin context stays non-admin.

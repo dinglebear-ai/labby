@@ -1,88 +1,58 @@
 use labby_primitives::action::{ActionSpec, ParamSpec};
 
 pub const ACTIONS: &[ActionSpec] = &[
-    ActionSpec {
-        name: "help",
-        description: "Show this action catalog",
-        destructive: false,
-        requires_admin: false,
-        returns: "Catalog",
-        output_schema: None,
-        params: &[],
-    },
-    ActionSpec {
-        name: "schema",
-        description: "Return the parameter schema for a named action",
-        destructive: false,
-        requires_admin: false,
-        returns: "Schema",
-        output_schema: None,
-        params: &[ParamSpec {
-            name: "action",
-            ty: "string",
-            required: true,
-            description: "Action name to describe",
-        }],
-    },
-    ActionSpec {
-        name: "capabilities.status",
-        description: "Report configuration and runtime degradations that disable or limit Labby capabilities",
-        destructive: false,
-        requires_admin: false,
-        returns: "DoctorReport",
-        output_schema: Some(labby_primitives::action::schema_for::<super::types::Report>),
-        params: &[],
-    },
-    ActionSpec {
-        name: "system.checks",
-        description: "Run local system probes: env vars, disk, ports, config files",
-        destructive: false,
-        requires_admin: false,
-        returns: "DoctorReport",
-        output_schema: Some(labby_primitives::action::schema_for::<super::types::Report>),
-        params: &[],
-    },
-    ActionSpec {
-        name: "audit.full",
-        description: "Run system, auth, gateway-upstream, and OAuth-relay checks; streams results",
-        destructive: false,
-        requires_admin: false,
-        returns: "stream<Finding>",
-        output_schema: Some(labby_primitives::action::schema_for::<super::types::Report>),
-        params: &[],
-    },
-    ActionSpec {
-        name: "auth.check",
-        description: "Check auth/OAuth configuration and optionally probe Authelia discovery and JWKS",
-        destructive: false,
-        requires_admin: false,
-        returns: "DoctorReport",
-        output_schema: Some(labby_primitives::action::schema_for::<super::types::Report>),
-        params: &[ParamSpec {
-            name: "live",
-            ty: "boolean",
-            required: false,
-            description: "When true and Authelia is selected, probe its discovery and JWKS endpoints",
-        }],
-    },
-    ActionSpec {
-        name: "access.check",
-        description: "Inspect access-control store readiness and safety without modifying it",
-        destructive: false,
-        requires_admin: false,
-        returns: "DoctorReport",
-        output_schema: Some(labby_primitives::action::schema_for::<super::types::Report>),
-        params: &[],
-    },
-    ActionSpec {
-        name: "proxy.preflight",
-        description: "Validate persisted stdio-proxy configuration and read-only local dependencies",
-        destructive: false,
-        requires_admin: false,
-        returns: "DoctorReport",
-        output_schema: Some(labby_primitives::action::schema_for::<super::types::Report>),
-        params: &[],
-    },
+    ActionSpec::new("help", "Show this action catalog", "Catalog"),
+    ActionSpec::new(
+        "schema",
+        "Return the parameter schema for a named action",
+        "Schema",
+    )
+    .params(&[ParamSpec::required(
+        "action",
+        "string",
+        "Action name to describe",
+    )]),
+    ActionSpec::new(
+        "capabilities.status",
+        "Report configuration and runtime degradations that disable or limit Labby capabilities",
+        "DoctorReport",
+    )
+    .output(labby_primitives::action::schema_for::<super::types::Report>),
+    ActionSpec::new(
+        "system.checks",
+        "Run local system probes: env vars, disk, ports, config files",
+        "DoctorReport",
+    )
+    .output(labby_primitives::action::schema_for::<super::types::Report>),
+    ActionSpec::new(
+        "audit.full",
+        "Run system, auth, gateway-upstream, and OAuth-relay checks; streams results",
+        "stream<Finding>",
+    )
+    .output(labby_primitives::action::schema_for::<super::types::Report>),
+    ActionSpec::new(
+        "auth.check",
+        "Check auth/OAuth configuration and optionally probe Authelia discovery and JWKS",
+        "DoctorReport",
+    )
+    .params(&[ParamSpec::optional(
+        "live",
+        "boolean",
+        "When true and Authelia is selected, probe its discovery and JWKS endpoints",
+    )])
+    .output(labby_primitives::action::schema_for::<super::types::Report>),
+    ActionSpec::new(
+        "access.check",
+        "Inspect access-control store readiness and safety without modifying it",
+        "DoctorReport",
+    )
+    .output(labby_primitives::action::schema_for::<super::types::Report>),
+    ActionSpec::new(
+        "proxy.preflight",
+        "Validate persisted stdio-proxy configuration and read-only local dependencies",
+        "DoctorReport",
+    )
+    .output(labby_primitives::action::schema_for::<super::types::Report>),
     ActionSpec {
         name: "proxy.check",
         description: "Check public Lab and protected MCP proxy endpoints from caller-visible URLs. \
@@ -94,24 +64,21 @@ pub const ACTIONS: &[ActionSpec] = &[
         returns: "DoctorReport",
         output_schema: Some(labby_primitives::action::schema_for::<super::types::Report>),
         params: &[
-            ParamSpec {
-                name: "app_url",
-                ty: "string",
-                required: true,
-                description: "Public Lab app URL, e.g. https://lab.example.com",
-            },
-            ParamSpec {
-                name: "mcp_url",
-                ty: "string",
-                required: true,
-                description: "Public MCP gateway URL, e.g. https://mcp.example.com",
-            },
-            ParamSpec {
-                name: "route",
-                ty: "string",
-                required: true,
-                description: "Protected MCP public route path, e.g. /telemetry",
-            },
+            ParamSpec::required(
+                "app_url",
+                "string",
+                "Public Lab app URL, e.g. https://lab.example.com",
+            ),
+            ParamSpec::required(
+                "mcp_url",
+                "string",
+                "Public MCP gateway URL, e.g. https://mcp.example.com",
+            ),
+            ParamSpec::required(
+                "route",
+                "string",
+                "Protected MCP public route path, e.g. /telemetry",
+            ),
             ParamSpec {
                 name: "backend_url",
                 ty: "string",
@@ -130,11 +97,10 @@ pub const ACTIONS: &[ActionSpec] = &[
         requires_admin: true,
         returns: "DoctorReport",
         output_schema: Some(labby_primitives::action::schema_for::<super::types::Report>),
-        params: &[ParamSpec {
-            name: "probe_targets",
-            ty: "boolean",
-            required: false,
-            description: "When true, perform bounded TCP reachability probes for registered target hosts",
-        }],
+        params: &[ParamSpec::optional(
+            "probe_targets",
+            "boolean",
+            "When true, perform bounded TCP reachability probes for registered target hosts",
+        )],
     },
 ];

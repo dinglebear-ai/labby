@@ -18,7 +18,7 @@ use futures::future::BoxFuture;
 use labby_agent_host::accounts::{
     Accounts, Asking, Catalog, Joined, Lender, Machine, MadeBy, NextAccount, Purpose, UsageWindow,
 };
-use labby_agent_host::host::Connection;
+use labby_agent_host::host::{Connection, Rights};
 use labby_agent_host::usage::{Usage, UsageRow};
 use labby_agent_host::{AccountId, AgentHostError, OwnerId, SecretValue};
 use serde::{Deserialize, Serialize};
@@ -166,6 +166,11 @@ pub struct SyncAnswer {
     /// Read apart, since loans do not wait for them.
     #[serde(default)]
     settings: Option<Value>,
+    /// The owner's approval rules, for a machine that follows the settings.
+    /// `None` from one that is older or could not read them: the machine then
+    /// keeps those it has. Read apart too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approvals: Option<Value>,
 }
 
 /// The main Labby's answer to a [`labby_agent_host::accounts::LimitReport`].
@@ -277,7 +282,8 @@ pub fn start(
                     let (host, _) = opened.map_err(|error| {
                         AgentHostError::Unavailable(error.user_message().to_owned())
                     })?;
-                    Ok(host.connector()(owner, None))
+                    // A chat on the other machine can use its key too.
+                    Ok(host.connector()(owner, None, Rights::Once))
                 })
             });
             let open_usage: OpenUsage = Arc::new(move || {
@@ -670,7 +676,11 @@ impl Relay {
     }
 
     async fn choose_settings(&self, owner: &OwnerId, follow: bool) -> Result<(), ToolError> {
-        let _held = self.settings.hold().await;
+        let held = self.settings.hold().await;
+        // First, so that none is left where this fails.
+        if !follow {
+            self.settings.take_rules(owner, None, &held).await?;
+        }
         let labby = self
             .accounts
             .follow_settings(owner, follow)
@@ -685,6 +695,11 @@ impl Relay {
         );
         self.settings.say_followed(&self.accounts).await;
         Ok(())
+    }
+
+    /// Tell the machines that somebody's approval rules changed here.
+    pub(super) fn rules_changed(&self) {
+        self.hub.tell_all(&ToMachine::Changed);
     }
 
     /// Tell the machines when this Labby's settings are others than they were
@@ -713,7 +728,8 @@ impl Relay {
             }
             None => false,
         };
-        let _held = self.settings.hold().await;
+        let held = self.settings.hold().await;
+        self.settings.take_rules(owner, None, &held).await?;
         self.accounts
             .forget_joined(owner)
             .await

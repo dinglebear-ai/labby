@@ -18,9 +18,7 @@ pub(super) fn run_migrations_with_fault(conn: &Connection, fault: &str) -> Resul
 }
 
 fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), AuthError> {
-    let current: i64 = conn
-        .query_row("PRAGMA user_version;", [], |row| row.get(0))
-        .map_err(sqlite_error)?;
+    let current: i64 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
     if current > SCHEMA_VERSION {
         return Err(AuthError::Storage(format!(
             "auth database schema version {current} is newer than supported version {SCHEMA_VERSION}"
@@ -28,42 +26,36 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
     }
     if current < 1 {
         let columns: Vec<String> = {
-            let mut statement = conn
-                .prepare("PRAGMA table_info(refresh_tokens);")
-                .map_err(sqlite_error)?;
+            let mut statement = conn.prepare("PRAGMA table_info(refresh_tokens);")?;
             statement
-                .query_map([], |row| row.get::<_, String>(1))
-                .map_err(sqlite_error)?
-                .collect::<rusqlite::Result<_>>()
-                .map_err(sqlite_error)?
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<rusqlite::Result<_>>()?
         };
         if !columns.iter().any(|column| column == "refresh_token_hash") {
-            conn.execute_batch("ALTER TABLE refresh_tokens ADD COLUMN refresh_token_hash TEXT;")
-                .map_err(sqlite_error)?;
+            conn.execute_batch("ALTER TABLE refresh_tokens ADD COLUMN refresh_token_hash TEXT;")?;
             let rows: Vec<String> = {
-                let mut statement = conn.prepare("SELECT refresh_token FROM refresh_tokens WHERE refresh_token_hash IS NULL;").map_err(sqlite_error)?;
+                let mut statement = conn.prepare(
+                    "SELECT refresh_token FROM refresh_tokens WHERE refresh_token_hash IS NULL;",
+                )?;
                 statement
-                    .query_map([], |row| row.get(0))
-                    .map_err(sqlite_error)?
-                    .collect::<rusqlite::Result<_>>()
-                    .map_err(sqlite_error)?
+                    .query_map([], |row| row.get(0))?
+                    .collect::<rusqlite::Result<_>>()?
             };
             for plaintext in rows {
-                conn.execute("UPDATE refresh_tokens SET refresh_token_hash = ?1 WHERE refresh_token = ?2 AND refresh_token_hash IS NULL;", params![hash_token(&plaintext), plaintext]).map_err(sqlite_error)?;
+                conn.execute("UPDATE refresh_tokens SET refresh_token_hash = ?1 WHERE refresh_token = ?2 AND refresh_token_hash IS NULL;", params![hash_token(&plaintext), plaintext])?;
             }
             warn!(
                 "migration v1: backfilled refresh-token hashes; old plaintext tokens rotate on next use"
             );
         }
-        conn.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS idx_refresh_tokens_hash ON refresh_tokens(refresh_token_hash); PRAGMA user_version = 1;").map_err(sqlite_error)?;
+        conn.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS idx_refresh_tokens_hash ON refresh_tokens(refresh_token_hash); PRAGMA user_version = 1;")?;
     }
     if current < 2 {
         add_column_if_missing(conn, "upstream_oauth_state", "dynamic_client_id", "TEXT")?;
-        conn.execute_batch("PRAGMA user_version = 2;")
-            .map_err(sqlite_error)?;
+        conn.execute_batch("PRAGMA user_version = 2;")?;
     }
     if current < 3 {
-        conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_refresh_tokens_client_expiry ON refresh_tokens(client_id, expires_at); PRAGMA user_version = 3;").map_err(sqlite_error)?;
+        conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_refresh_tokens_client_expiry ON refresh_tokens(client_id, expires_at); PRAGMA user_version = 3;")?;
     }
     if current < 4 {
         migrate_v4(conn)?;
@@ -79,8 +71,7 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
              CREATE INDEX IF NOT EXISTS idx_assertion_jtis_expiry
                ON assertion_jtis(expires_at);
              PRAGMA user_version = 5;",
-        )
-        .map_err(sqlite_error)?;
+        )?;
     }
     if current < 6 {
         add_column_if_missing(conn, "refresh_tokens", "refresh_claim_id", "TEXT")?;
@@ -90,8 +81,7 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
             "refresh_claim_expires_at",
             "INTEGER",
         )?;
-        conn.execute_batch("PRAGMA user_version = 6;")
-            .map_err(sqlite_error)?;
+        conn.execute_batch("PRAGMA user_version = 6;")?;
     }
     if current < 7 {
         conn.execute_batch(
@@ -127,8 +117,7 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
                )
              GROUP BY newest.subject;
              PRAGMA user_version = 7;",
-        )
-        .map_err(sqlite_error)?;
+        )?;
     }
     if current < 8 {
         add_column_if_missing(
@@ -169,32 +158,27 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
             "last_scope_upgrade_at",
             "INTEGER",
         )?;
-        conn.execute_batch("PRAGMA user_version = 8;")
-            .map_err(sqlite_error)?;
+        conn.execute_batch("PRAGMA user_version = 8;")?;
     }
     if current == 8 {
         repair_falsely_stamped_v8(conn)?;
     }
     if current < 9 {
         let transaction = write_transaction(conn)?;
-        transaction
-            .execute_batch(
-                "CREATE TABLE IF NOT EXISTS google_provider_revocations (
+        transaction.execute_batch(
+            "CREATE TABLE IF NOT EXISTS google_provider_revocations (
                    subject TEXT PRIMARY KEY,
                    epoch INTEGER NOT NULL,
                    updated_at INTEGER NOT NULL
                  );",
-            )
-            .map_err(sqlite_error)?;
+        )?;
         if fault == Some("v9_after_table") {
             return Err(AuthError::Storage(
                 "injected v9 migration fault".to_string(),
             ));
         }
-        transaction
-            .execute_batch("PRAGMA user_version = 9;")
-            .map_err(sqlite_error)?;
-        transaction.commit().map_err(sqlite_error)?;
+        transaction.execute_batch("PRAGMA user_version = 9;")?;
+        transaction.commit()?;
     }
     if current < 10 {
         let transaction = write_transaction(conn)?;
@@ -209,32 +193,27 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
                 "injected v10 migration fault".to_string(),
             ));
         }
-        transaction
-            .execute_batch(
-                "DROP TABLE IF EXISTS native_authorization_results;
+        transaction.execute_batch(
+            "DROP TABLE IF EXISTS native_authorization_results;
                  CREATE TABLE native_authorization_results (
                    poll_token_hash TEXT PRIMARY KEY,
                    code TEXT NOT NULL,
                    created_at INTEGER NOT NULL,
                    expires_at INTEGER NOT NULL
                  );",
-            )
-            .map_err(sqlite_error)?;
+        )?;
         if fault == Some("v10_after_table") {
             return Err(AuthError::Storage(
                 "injected v10 migration fault".to_string(),
             ));
         }
-        transaction
-            .execute_batch("PRAGMA user_version = 10;")
-            .map_err(sqlite_error)?;
-        transaction.commit().map_err(sqlite_error)?;
+        transaction.execute_batch("PRAGMA user_version = 10;")?;
+        transaction.commit()?;
     }
     if current < 11 {
         let transaction = write_transaction(conn)?;
-        transaction
-            .execute_batch(
-                "CREATE TABLE IF NOT EXISTS refresh_token_replays (
+        transaction.execute_batch(
+            "CREATE TABLE IF NOT EXISTS refresh_token_replays (
                    predecessor_token_hash TEXT PRIMARY KEY,
                    client_id TEXT NOT NULL,
                    resource TEXT NOT NULL,
@@ -246,17 +225,14 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
                  );
                  CREATE INDEX IF NOT EXISTS idx_refresh_token_replays_expiry
                    ON refresh_token_replays(expires_at);",
-            )
-            .map_err(sqlite_error)?;
+        )?;
         if fault == Some("v11_after_table") {
             return Err(AuthError::Storage(
                 "injected v11 migration fault".to_string(),
             ));
         }
-        transaction
-            .execute_batch("PRAGMA user_version = 11;")
-            .map_err(sqlite_error)?;
-        transaction.commit().map_err(sqlite_error)?;
+        transaction.execute_batch("PRAGMA user_version = 11;")?;
+        transaction.commit()?;
     }
     if current < 12 {
         let transaction = write_transaction(conn)?;
@@ -283,15 +259,12 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
             "requested_scopes_json",
             "TEXT NOT NULL DEFAULT '[]'",
         )?;
-        transaction
-            .execute_batch("PRAGMA user_version = 12;")
-            .map_err(sqlite_error)?;
-        transaction.commit().map_err(sqlite_error)?;
+        transaction.execute_batch("PRAGMA user_version = 12;")?;
+        transaction.commit()?;
     }
     if current < 12 {
         add_column_if_missing(conn, "browser_sessions", "project_binding_json", "TEXT")?;
-        conn.execute_batch("PRAGMA user_version = 12;")
-            .map_err(sqlite_error)?;
+        conn.execute_batch("PRAGMA user_version = 12;")?;
     }
     // Repair databases that were stamped v12 by the initial project-session
     // migration even if the binding column was not durably installed.
@@ -314,13 +287,13 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
              CREATE TABLE IF NOT EXISTS reauth_attempts (kind TEXT NOT NULL CHECK(kind IN ('issue', 'verify')), actor BLOB NOT NULL CHECK(length(actor) = 32), at INTEGER NOT NULL);
              CREATE INDEX IF NOT EXISTS reauth_attempts_window ON reauth_attempts(kind, at);
              PRAGMA user_version = 13;"
-        ).map_err(sqlite_error)?;
+        )?;
         if fault == Some("v13_before_commit") {
             return Err(AuthError::Storage(
                 "injected v13 migration fault".to_string(),
             ));
         }
-        transaction.commit().map_err(sqlite_error)?;
+        transaction.commit()?;
     }
     if current < 14 {
         let transaction = write_transaction(conn)?;
@@ -340,22 +313,21 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
              );
              CREATE INDEX IF NOT EXISTS browser_reauth_session ON browser_reauth_challenges(session_id, expires_at);
              PRAGMA user_version = 14;"
-        ).map_err(sqlite_error)?;
+        )?;
         if fault == Some("v14_before_commit") {
             return Err(AuthError::Storage(
                 "injected v14 migration fault".to_string(),
             ));
         }
-        transaction.commit().map_err(sqlite_error)?;
+        transaction.commit()?;
     }
     if current < 15 {
         migrate_v15(conn, current, fault)?;
     }
     if current < 16 {
         let transaction = write_transaction(conn)?;
-        transaction
-            .execute_batch(
-                "CREATE INDEX IF NOT EXISTS idx_authorization_requests_expiry
+        transaction.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_authorization_requests_expiry
                    ON authorization_requests(expires_at);
                  CREATE INDEX IF NOT EXISTS idx_authorization_codes_expiry
                    ON authorization_codes(expires_at);
@@ -370,14 +342,13 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
                  CREATE INDEX IF NOT EXISTS idx_upstream_oauth_credentials_expiry_refresh
                    ON upstream_oauth_credentials(access_token_expires_at, refresh_token_present);
                  PRAGMA user_version = 16;",
-            )
-            .map_err(sqlite_error)?;
+        )?;
         if fault == Some("v16_before_commit") {
             return Err(AuthError::Storage(
                 "injected v16 migration fault".to_string(),
             ));
         }
-        transaction.commit().map_err(sqlite_error)?;
+        transaction.commit()?;
     }
     if current < 17 {
         let transaction = write_transaction(conn)?;
@@ -409,9 +380,8 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
              CREATE INDEX IF NOT EXISTS idx_desktop_session_handoffs_expiry
                ON desktop_session_handoffs(expires_at);
              PRAGMA user_version = 17;",
-            )
-            .map_err(sqlite_error)?;
-        transaction.commit().map_err(sqlite_error)?;
+            )?;
+        transaction.commit()?;
     }
     if current < 18 {
         migrate_v18(conn)?;
@@ -427,75 +397,62 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
                    ON refresh_tokens(client_id, subject, resource, scope,
                                      identity_issuer, provider_generation, expires_at, grant_family);
                  PRAGMA user_version = 19;",
-            )
-            .map_err(sqlite_error)?;
-        transaction.commit().map_err(sqlite_error)?;
+            )?;
+        transaction.commit()?;
     }
     if current < 20 {
         // v20: personal upstream OAuth may carry a validated browser return
         // URL from authorization start to its callback.
         let transaction = write_transaction(conn)?;
         add_column_if_missing(&transaction, "upstream_oauth_state", "return_to", "TEXT")?;
-        transaction
-            .execute_batch("PRAGMA user_version = 20;")
-            .map_err(sqlite_error)?;
-        transaction.commit().map_err(sqlite_error)?;
+        transaction.execute_batch("PRAGMA user_version = 20;")?;
+        transaction.commit()?;
     }
     if current < 21 {
         // v21: tell clients that somebody signed in with from registrations
         // that were never used, which are bounded.
         let transaction =
-            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
-                .map_err(sqlite_error)?;
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
         add_column_if_missing(&transaction, "registered_clients", "used_at", "INTEGER")?;
-        transaction
-            .execute_batch(
-                "UPDATE registered_clients SET used_at = created_at
+        transaction.execute_batch(
+            "UPDATE registered_clients SET used_at = created_at
                   WHERE used_at IS NULL
                     AND (client_id IN (SELECT client_id FROM refresh_tokens)
                       OR client_id IN (SELECT client_id FROM authorization_codes));
                  CREATE INDEX IF NOT EXISTS idx_registered_clients_unused
                    ON registered_clients(created_at) WHERE used_at IS NULL;
                  PRAGMA user_version = 21;",
-            )
-            .map_err(sqlite_error)?;
-        transaction.commit().map_err(sqlite_error)?;
+        )?;
+        transaction.commit()?;
     }
     if current < 22 {
         // v22: a pending sign-in names the network it came from, so callers
         // can share the limit on them fairly.
         let transaction =
-            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
-                .map_err(sqlite_error)?;
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
         for table in ["authorization_requests", "browser_login_states"] {
             add_column_if_missing(&transaction, table, "requested_from", "TEXT")?;
         }
-        transaction
-            .execute_batch("PRAGMA user_version = 22;")
-            .map_err(sqlite_error)?;
-        transaction.commit().map_err(sqlite_error)?;
+        transaction.execute_batch("PRAGMA user_version = 22;")?;
+        transaction.commit()?;
     }
     if current < 23 {
         // v23: a pending upstream sign-in keeps the token endpoint and the
         // redirect URI it started with. rmcp finishes it only there, so one
         // started before this migration has to be started again.
         let transaction =
-            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
-                .map_err(sqlite_error)?;
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
         for column in ["token_endpoint", "redirect_uri"] {
             add_column_if_missing(&transaction, "upstream_oauth_state", column, "TEXT")?;
         }
-        transaction
-            .execute_batch("PRAGMA user_version = 23;")
-            .map_err(sqlite_error)?;
-        transaction.commit().map_err(sqlite_error)?;
+        transaction.execute_batch("PRAGMA user_version = 23;")?;
+        transaction.commit()?;
     }
     if current < 24 {
         // v24: the client keys that sign-ins and refresh tokens are tied to,
         // and the clients that always use one (DPoP).
         let transaction =
-            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
-                .map_err(sqlite_error)?;
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
         add_column_if_missing(&transaction, "refresh_tokens", "dpop_jkt", "TEXT")?;
         add_column_if_missing(
             &transaction,
@@ -503,9 +460,8 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
             "dpop_bound",
             "INTEGER NOT NULL DEFAULT 0",
         )?;
-        transaction
-            .execute_batch(
-                "CREATE TABLE IF NOT EXISTS dpop_key_bindings (
+        transaction.execute_batch(
+            "CREATE TABLE IF NOT EXISTS dpop_key_bindings (
                    id TEXT PRIMARY KEY NOT NULL,
                    jkt TEXT NOT NULL,
                    expires_at INTEGER NOT NULL
@@ -513,9 +469,8 @@ fn run_migrations_inner(conn: &Connection, fault: Option<&str>) -> Result<(), Au
                  CREATE INDEX IF NOT EXISTS idx_dpop_key_bindings_expiry
                    ON dpop_key_bindings(expires_at);
                  PRAGMA user_version = 24;",
-            )
-            .map_err(sqlite_error)?;
-        transaction.commit().map_err(sqlite_error)?;
+        )?;
+        transaction.commit()?;
     }
     Ok(())
 }
@@ -536,17 +491,14 @@ fn migrate_v18(conn: &Connection) -> Result<(), AuthError> {
             [],
             |row| row.get(0),
         )
-        .optional()
-        .map_err(sqlite_error)?;
+        .optional()?;
     let lacks_check = definition.is_some_and(|sql| !sql.to_ascii_uppercase().contains("CHECK"));
     if lacks_check {
-        let unknown_roles: i64 = transaction
-            .query_row(
-                "SELECT count(*) FROM allowed_users WHERE role NOT IN ('member', 'admin')",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(sqlite_error)?;
+        let unknown_roles: i64 = transaction.query_row(
+            "SELECT count(*) FROM allowed_users WHERE role NOT IN ('member', 'admin')",
+            [],
+            |row| row.get(0),
+        )?;
         if unknown_roles > 0 {
             return Err(AuthError::Storage(format!(
                 "auth database migration v18 refused: {unknown_roles} allowed_users row(s) carry a \
@@ -554,9 +506,8 @@ fn migrate_v18(conn: &Connection) -> Result<(), AuthError> {
                  (or delete the row) and restart"
             )));
         }
-        transaction
-            .execute_batch(
-                "CREATE TABLE allowed_users_v18 (
+        transaction.execute_batch(
+            "CREATE TABLE allowed_users_v18 (
                    email       TEXT PRIMARY KEY NOT NULL,
                    added_by    TEXT NOT NULL,
                    created_at  INTEGER NOT NULL,
@@ -568,13 +519,10 @@ fn migrate_v18(conn: &Connection) -> Result<(), AuthError> {
                  ALTER TABLE allowed_users_v18 RENAME TO allowed_users;
                  CREATE INDEX IF NOT EXISTS idx_allowed_users_email_nocase
                    ON allowed_users(email COLLATE NOCASE);",
-            )
-            .map_err(sqlite_error)?;
+        )?;
         info!("migration v18: rebuilt allowed_users with the role CHECK constraint");
     }
-    transaction
-        .execute_batch("PRAGMA user_version = 18;")
-        .map_err(sqlite_error)?;
+    transaction.execute_batch("PRAGMA user_version = 18;")?;
     transaction.commit().map_err(sqlite_error)
 }
 
@@ -585,8 +533,7 @@ fn migrate_v15(
 ) -> Result<(), AuthError> {
     // IMMEDIATE takes the database write lock before inspecting or mutating the
     // schema, serializing two processes that race to open the same database.
-    conn.execute_batch("BEGIN IMMEDIATE;")
-        .map_err(sqlite_error)?;
+    conn.execute_batch("BEGIN IMMEDIATE;")?;
     let result = (|| {
         add_column_if_missing(
             conn,
@@ -714,8 +661,7 @@ fn migrate_v15(
                ON allowed_users(email COLLATE NOCASE);
              CREATE INDEX IF NOT EXISTS idx_inbound_verified_identities_generation
                ON inbound_verified_identities(provider_generation, identity_issuer, subject);",
-        )
-        .map_err(sqlite_error)?;
+        )?;
 
         let initial_fingerprint = if previous_schema > 0 {
             "legacy-google"
@@ -727,15 +673,13 @@ fn migrate_v15(
                (singleton, provider, issuer, config_fingerprint, generation, updated_at)
              VALUES (1, 'google', 'https://accounts.google.com', ?1, 1, 0)",
             [initial_fingerprint],
-        )
-        .map_err(sqlite_error)?;
+        )?;
         if fault == Some("v15_after_backfill") {
             return Err(AuthError::Storage(
                 "injected v15 migration fault".to_string(),
             ));
         }
-        conn.execute_batch("PRAGMA user_version = 15;")
-            .map_err(sqlite_error)?;
+        conn.execute_batch("PRAGMA user_version = 15;")?;
         Ok(())
     })();
 
@@ -811,9 +755,8 @@ fn repair_falsely_stamped_v8(conn: &Connection) -> Result<(), AuthError> {
     let repair_result = (|| {
         let transaction = write_transaction(conn)?;
         if assertion_jtis_missing {
-            transaction
-                .execute_batch(
-                    "CREATE TABLE assertion_jtis (
+            transaction.execute_batch(
+                "CREATE TABLE assertion_jtis (
                    issuer TEXT NOT NULL,
                    jti TEXT NOT NULL,
                    expires_at INTEGER NOT NULL,
@@ -821,8 +764,7 @@ fn repair_falsely_stamped_v8(conn: &Connection) -> Result<(), AuthError> {
                  );
                  CREATE INDEX IF NOT EXISTS idx_assertion_jtis_expiry
                    ON assertion_jtis(expires_at);",
-                )
-                .map_err(sqlite_error)?;
+            )?;
         }
         for column in refresh_missing {
             let definition = match column.as_str() {
@@ -894,14 +836,10 @@ fn missing_columns(
         )));
     }
     let escaped = table.replace('"', "\"\"");
-    let mut statement = conn
-        .prepare(&format!("PRAGMA table_info(\"{escaped}\")"))
-        .map_err(sqlite_error)?;
+    let mut statement = conn.prepare(&format!("PRAGMA table_info(\"{escaped}\")"))?;
     let columns = statement
-        .query_map([], |row| row.get::<_, String>(1))
-        .map_err(sqlite_error)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(sqlite_error)?;
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(required
         .iter()
         .filter(|required| !columns.iter().any(|column| column == **required))
@@ -934,8 +872,7 @@ pub(super) fn migrate_v4(conn: &Connection) -> Result<(), AuthError> {
         phase = "start",
         "auth schema migration"
     );
-    conn.execute_batch("PRAGMA foreign_keys = OFF;")
-        .map_err(sqlite_error)?;
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
     let result = (|| {
         let transaction = write_transaction(conn)?;
         transaction
@@ -951,14 +888,12 @@ pub(super) fn migrate_v4(conn: &Connection) -> Result<(), AuthError> {
                  ALTER TABLE refresh_tokens_new RENAME TO refresh_tokens;
                  CREATE INDEX IF NOT EXISTS idx_refresh_tokens_client_expiry ON refresh_tokens(client_id, expires_at);
                  PRAGMA user_version = 4;",
-            )
-            .map_err(sqlite_error)?;
+            )?;
         let violation: Option<(String, i64, String, i64)> = transaction
             .query_row("PRAGMA foreign_key_check", [], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             })
-            .optional()
-            .map_err(sqlite_error)?;
+            .optional()?;
         if let Some((table, rowid, parent, constraint)) = violation {
             return Err(AuthError::Storage(format!(
                 "foreign key validation failed after auth migration v4: table={table} rowid={rowid} parent={parent} constraint={constraint}"

@@ -102,21 +102,11 @@ async fn server(
         .seed_config_unchecked_for_tests(config.to_gateway_config())
         .await;
     let server = LabMcpServer {
-        noted_caller: Default::default(),
-        installation_id: None,
         registry: Arc::new(ToolRegistry::new()),
-        access_runtime: Arc::new(crate::access::AccessRuntime::blocked_unavailable()),
-        file_stash_runtime: Arc::new(crate::file_stash::FileStashRuntime::blocked()),
         code_mode_app_state: manager.code_mode_app_state(),
         gateway_manager: Some(manager),
-        peers: Default::default(),
-        last_listed_tool_contract: Default::default(),
-        route_runtime: Default::default(),
-        client_registry: Default::default(),
-        transport_label: "test",
         route_scope,
-        relay_session_id: 0,
-        code_mode_widget_callbacks_enabled_for_test: false,
+        ..LabMcpServer::for_test()
     };
     let (transport, _client) = tokio::io::duplex(64);
     rmcp::service::serve_directly::<RoleServer, _, _, std::io::Error, _>(server, transport, None)
@@ -135,13 +125,12 @@ fn caller(
     parts
         .extensions
         .insert(labby_auth::auth_context::AuthContext {
-            sub: "reader".to_owned(),
-            actor_key: None,
-            scopes: scopes.iter().map(|scope| (*scope).to_owned()).collect(),
-            issuer: "https://lab.example.com".to_owned(),
             via_session: true,
-            csrf_token: None,
-            email: None,
+            ..labby_auth::auth_context::AuthContext::new(
+                "reader",
+                scopes.iter().map(|scope| (*scope).to_owned()).collect(),
+                "https://lab.example.com",
+            )
         });
     context.extensions.insert(parts);
     context

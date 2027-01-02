@@ -546,15 +546,11 @@ mod tests {
             requires_admin: false,
             destructive: false,
         };
-        let auth = AuthContext {
-            sub: bound.principal_id.clone(),
-            actor_key: None,
-            scopes: bound.scopes.clone(),
-            issuer: bound.issuer.clone(),
-            via_session: false,
-            csrf_token: None,
-            email: None,
-        };
+        let auth = AuthContext::new(
+            bound.principal_id.clone(),
+            bound.scopes.clone(),
+            bound.issuer.clone(),
+        );
         (auth, source, bound)
     }
 

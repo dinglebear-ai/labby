@@ -88,6 +88,12 @@ fn notice(level: Level, text: impl Into<String>) -> Option<Notice> {
     Some(Notice { level, text })
 }
 
+/// One that the host has to tell itself.
+pub(crate) fn warning(text: String) -> Notice {
+    let level = Level::Warning;
+    Notice { level, text }
+}
+
 /// The notice in a message passed on as `_meta.acp`, if it has one.
 ///
 /// An agent's own titled notice is none here: the chat shows it as a part. Only
