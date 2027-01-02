@@ -18,7 +18,10 @@ use tokio::sync::{RwLockReadGuard, RwLockWriteGuard};
 use crate::upstream::types::{UpstreamEntry, UpstreamTool};
 
 use super::UpstreamPool;
+use super::helpers::upstream_tool_limit;
 use super::native_ui::is_native_ui_uri;
+use super::tools::MAX_FLEET_TOOL_ROUTES;
+#[cfg(test)]
 use super::tools::MAX_UPSTREAM_TOOLS;
 
 static NEXT_TOOL_CATALOG_GENERATION: AtomicU64 = AtomicU64::new(1);
@@ -1345,8 +1348,11 @@ impl CatalogState {
                 .filter(|(name, _)| entry.exposure_policy.matches(name))
                 .collect::<Vec<_>>();
             tools.sort_unstable_by_key(|(name, _)| name.as_str());
+            if tools.len() > upstream_tool_limit() {
+                return Err(ToolCatalogPublicationError::TooManyRoutes);
+            }
             for (name, source_tool) in tools {
-                if routes.len() == MAX_UPSTREAM_TOOLS {
+                if routes.len() >= MAX_FLEET_TOOL_ROUTES {
                     return Err(ToolCatalogPublicationError::TooManyRoutes);
                 }
                 if source_tool.tool.name.as_ref() != name

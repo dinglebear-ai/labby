@@ -293,6 +293,58 @@ fn configured_response_bytes() -> Option<usize> {
     }
 }
 
+// The process environment takes precedence over the hot-reloaded TOML value,
+// just as it does for the independent upstream response byte budget.
+static EXPLICIT_UPSTREAM_TOOL_LIMIT: OnceLock<Option<usize>> = OnceLock::new();
+static UPSTREAM_TOOL_LIMIT_CONFIG_DEFAULT: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn install_upstream_tool_limit_default(value: Option<usize>) {
+    UPSTREAM_TOOL_LIMIT_CONFIG_DEFAULT.store(value.unwrap_or(0), Ordering::Relaxed);
+}
+
+pub(crate) fn published_upstream_tool_limit_default() -> Option<usize> {
+    match UPSTREAM_TOOL_LIMIT_CONFIG_DEFAULT.load(Ordering::Relaxed) {
+        0 => None,
+        value => Some(value),
+    }
+}
+
+fn parse_upstream_tool_limit(raw: &str) -> Result<usize, &'static str> {
+    let value = raw
+        .parse::<usize>()
+        .map_err(|_| "expected positive integer")?;
+    labby_runtime::gateway_config::validate_upstream_max_tools(Some(value))
+        .map_err(|_| "expected 1..=4096")?;
+    Ok(value)
+}
+
+/// The effective per-upstream discovery and exposure count. Invalid explicit
+/// environment inputs fail closed at one tool instead of silently broadening
+/// discovery; config.toml is validated before it is published.
+pub fn upstream_tool_limit() -> usize {
+    let explicit = *EXPLICIT_UPSTREAM_TOOL_LIMIT.get_or_init(|| {
+        let raw = std::env::var_os("LABBY_UPSTREAM_MAX_TOOLS")?;
+        match raw
+            .to_str()
+            .ok_or("expected positive integer")
+            .and_then(parse_upstream_tool_limit)
+        {
+            Ok(value) => Some(value),
+            Err(reason) => {
+                tracing::error!(
+                    variable = "LABBY_UPSTREAM_MAX_TOOLS",
+                    reason,
+                    "invalid upstream tool limit; failing closed at one tool"
+                );
+                Some(1)
+            }
+        }
+    });
+    explicit
+        .or_else(published_upstream_tool_limit_default)
+        .unwrap_or(labby_runtime::gateway_config::DEFAULT_UPSTREAM_TOOL_LIMIT)
+}
+
 /// Return the max upstream response size.
 ///
 /// Priority: `LABBY_UPSTREAM_MAX_RESPONSE_BYTES` env var > `config.toml`
@@ -797,6 +849,45 @@ mod tests {
     }
 
     #[test]
+    fn upstream_tool_limit_parser_is_bounded() {
+        assert_eq!(parse_upstream_tool_limit("1"), Ok(1));
+        assert_eq!(parse_upstream_tool_limit("4096"), Ok(4096));
+        for bad in ["0", "4097", "-1", "invalid", "18446744073709551616"] {
+            assert!(parse_upstream_tool_limit(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn upstream_tool_limit_env_takes_precedence_over_config() {
+        if crate::upstream::test_isolation::run(
+            "upstream::pool::helpers::tests::upstream_tool_limit_env_takes_precedence_over_config",
+            &[("LABBY_UPSTREAM_MAX_TOOLS", "3072")],
+        )
+        .await
+        {
+            return;
+        }
+        install_upstream_tool_limit_default(Some(1024));
+        assert_eq!(upstream_tool_limit(), 3072);
+        install_upstream_tool_limit_default(Some(4096));
+        assert_eq!(upstream_tool_limit(), 3072);
+    }
+
+    #[tokio::test]
+    async fn invalid_upstream_tool_limit_env_fails_closed() {
+        if crate::upstream::test_isolation::run(
+            "upstream::pool::helpers::tests::invalid_upstream_tool_limit_env_fails_closed",
+            &[("LABBY_UPSTREAM_MAX_TOOLS", "4097")],
+        )
+        .await
+        {
+            return;
+        }
+        install_upstream_tool_limit_default(Some(3072));
+        assert_eq!(upstream_tool_limit(), 1);
+    }
+
+    #[test]
     fn classify_upstream_error_preserves_response_limit_kind() {
         assert_eq!(
             classify_upstream_error(
@@ -847,6 +938,16 @@ mod tests {
         {
             return;
         }
+        install_upstream_tool_limit_default(Some(3072));
+        assert_eq!(upstream_tool_limit(), 3072);
+        install_upstream_tool_limit_default(Some(512));
+        assert_eq!(upstream_tool_limit(), 512);
+        install_upstream_tool_limit_default(None);
+        assert_eq!(
+            upstream_tool_limit(),
+            labby_runtime::gateway_config::DEFAULT_UPSTREAM_TOOL_LIMIT
+        );
+
         install_max_response_bytes_default(Some(4096));
         assert_eq!(max_response_bytes(), 4096);
         assert_eq!(max_skill_response_bytes(), 4096);

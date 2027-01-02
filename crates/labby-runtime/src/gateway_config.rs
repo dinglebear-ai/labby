@@ -2323,6 +2323,12 @@ pub enum ConfigError {
         /// Rejected TEI URL.
         value: String,
     },
+    #[error("gateway.upstream_max_tools={value} is invalid — expected 1..=4096")]
+    /// Upstream tool count is outside the supported range.
+    InvalidUpstreamMaxTools {
+        /// Rejected tool limit.
+        value: usize,
+    },
     #[error("gateway upstream_request_timeout_ms={value} is invalid — expected 1..=300000")]
     /// Upstream request timeout falls outside the supported range.
     InvalidUpstreamRequestTimeout {
@@ -2701,6 +2707,11 @@ pub struct GatewayPreferences {
     /// Overridden by `LABBY_UPSTREAM_MAX_RESPONSE_BYTES` env var.
     #[serde(default)]
     pub upstream_max_response_bytes: Option<usize>,
+    /// Maximum discovered tools per upstream (default 2048, range 1–4096).
+    /// Overridden by `LABBY_UPSTREAM_MAX_TOOLS` at process start.
+    #[serde(default)]
+    #[schemars(range(min = 1, max = 4096))]
+    pub upstream_max_tools: Option<usize>,
     /// Timeout in milliseconds for the MCP runtime catalog warm-cache path.
     /// Overridden by `LABBY_GATEWAY_MCP_LIST_WARM_TIMEOUT_MS` env var. Default: 5000.
     #[serde(default)]
@@ -2790,6 +2801,21 @@ pub const MAX_UPSTREAM_REQUEST_TIMEOUT_MS: u64 = 300_000;
 /// the request ceiling because a relayed call can wait on a human answering an
 /// elicitation.
 pub const MAX_UPSTREAM_RELAY_TIMEOUT_MS: u64 = 1_800_000;
+
+/// Default maximum tools discovered from one upstream.
+pub const DEFAULT_UPSTREAM_TOOL_LIMIT: usize = 2_048;
+/// Absolute maximum configurable upstream tool count.
+pub const MAX_CONFIGURABLE_UPSTREAM_TOOLS: usize = 4_096;
+
+/// Validate the configured upstream tool-count ceiling on startup and reload.
+pub fn validate_upstream_max_tools(limit: Option<usize>) -> Result<(), ConfigError> {
+    if let Some(value) = limit
+        && !(1..=MAX_CONFIGURABLE_UPSTREAM_TOOLS).contains(&value)
+    {
+        return Err(ConfigError::InvalidUpstreamMaxTools { value });
+    }
+    Ok(())
+}
 
 /// Range-check the top-level upstream timeouts.
 ///
@@ -3010,6 +3036,29 @@ mod sharing_tests;
 #[path = "gateway_config"]
 mod tests {
     mod regressions;
+
+    #[test]
+    fn configured_upstream_tool_limit_range_and_toml() {
+        assert!(validate_upstream_max_tools(None).is_ok());
+        for valid in [
+            1,
+            DEFAULT_UPSTREAM_TOOL_LIMIT,
+            MAX_CONFIGURABLE_UPSTREAM_TOOLS,
+        ] {
+            assert!(validate_upstream_max_tools(Some(valid)).is_ok());
+        }
+        for invalid in [0, MAX_CONFIGURABLE_UPSTREAM_TOOLS + 1] {
+            assert!(matches!(validate_upstream_max_tools(Some(invalid)),
+                Err(ConfigError::InvalidUpstreamMaxTools { value }) if value == invalid));
+        }
+        let prefs: GatewayPreferences = toml::from_str("upstream_max_tools = 3072").unwrap();
+        assert_eq!(prefs.upstream_max_tools, Some(3072));
+        assert!(
+            toml::to_string(&prefs)
+                .unwrap()
+                .contains("upstream_max_tools = 3072")
+        );
+    }
 
     #[test]
     fn public_host_port_normalizes_host_and_keeps_non_default_ports() {

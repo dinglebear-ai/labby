@@ -14,12 +14,12 @@ use labby_runtime::gateway_config::{UpstreamConfig, UpstreamTransport};
 use super::super::types::{CIRCUIT_BREAKER_THRESHOLD, UpstreamCapability, UpstreamHealth};
 use super::UpstreamPool;
 use super::catalog_pagination;
+use super::helpers::upstream_tool_limit;
 use super::helpers::{
     DISCOVERY_TIMEOUT, SUBJECT_CONN_IDLE_TTL, auth_error_should_backoff_aggressively,
     classify_upstream_error,
 };
 use super::incarnation::ConnectionIncarnation;
-use super::tools::MAX_UPSTREAM_TOOLS;
 
 /// Whether a server answers, as far as the pool has seen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -264,7 +264,7 @@ impl UpstreamPool {
                 Some("connection_error")
             } else {
                 let listed =
-                    catalog_pagination::list_tools(peer, DISCOVERY_TIMEOUT, MAX_UPSTREAM_TOOLS)
+                    catalog_pagination::list_tools(peer, DISCOVERY_TIMEOUT, upstream_tool_limit())
                         .await;
                 match listed.map_err(|error| error.bounded_text()) {
                     Ok(_) => None,

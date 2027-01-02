@@ -99,6 +99,44 @@ async fn a_full_server_leaves_the_tools_of_others_listed() {
     let owners = || tools.iter().map(|tool| tool.upstream_name.to_string());
     assert_eq!(count_of(owners(), "big"), MAX_UPSTREAM_TOOLS);
     assert_eq!(count_of(owners(), "small"), 2);
+    let published = pool.published_tool_catalog().await.unwrap();
+    assert_eq!(
+        published.routes().len(),
+        MAX_UPSTREAM_TOOLS + 2,
+        "fleet-wide publication must not reuse the one-upstream limit"
+    );
+}
+
+#[tokio::test]
+async fn configured_tool_limit_applies_to_each_upstream_independently() {
+    if crate::upstream::test_isolation::run(
+        "upstream::pool::fleet_cap_tests::configured_tool_limit_applies_to_each_upstream_independently",
+        &[],
+    ).await {
+        return;
+    }
+    super::helpers::install_upstream_tool_limit_default(Some(3));
+    let pool = UpstreamPool::new();
+    for (name, count) in [("big", 5), ("small", 2)] {
+        let names = (0..count)
+            .map(|index| format!("{name}_{index:04}"))
+            .collect::<Vec<_>>();
+        let names = names.iter().map(String::as_str).collect::<Vec<_>>();
+        let upstream: Arc<str> = Arc::from(name);
+        let tools = test_upstream_tools(&upstream, &names);
+        pool.catalog_write()
+            .await
+            .insert(name.to_string(), healthy_in_process_entry(upstream, tools));
+    }
+    let tools = pool.healthy_tools().await;
+    let owners = || tools.iter().map(|tool| tool.upstream_name.to_string());
+    assert_eq!(count_of(owners(), "big"), 3);
+    assert_eq!(count_of(owners(), "small"), 2);
+    assert_eq!(
+        pool.healthy_tool_names_for_upstream("big").await,
+        vec!["big_0000", "big_0001", "big_0002"]
+    );
+    super::helpers::install_upstream_tool_limit_default(None);
 }
 
 #[tokio::test]

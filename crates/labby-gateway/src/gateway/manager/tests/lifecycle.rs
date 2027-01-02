@@ -1386,21 +1386,25 @@ async fn a_refused_reload_restores_the_previous_pool_defaults() {
     use crate::gateway::manager::pool_lifecycle::PublishedPoolDefaults;
     use crate::upstream::pool::{
         install_max_response_bytes_default, install_upstream_discovery_concurrency_default,
-        install_upstream_stderr_level_default, published_max_response_bytes_default,
-        published_upstream_discovery_concurrency_default, published_upstream_stderr_level_default,
+        install_upstream_stderr_level_default, install_upstream_tool_limit_default,
+        published_max_response_bytes_default, published_upstream_discovery_concurrency_default,
+        published_upstream_stderr_level_default, published_upstream_tool_limit_default,
     };
 
+    install_upstream_tool_limit_default(Some(3072));
     install_max_response_bytes_default(Some(8192));
     install_upstream_stderr_level_default(Some("warn".to_string()));
     install_upstream_discovery_concurrency_default(Some(4));
     let published = PublishedPoolDefaults::capture();
 
     // What a reload publishes before a later step refuses it.
+    install_upstream_tool_limit_default(Some(256));
     install_max_response_bytes_default(Some(4096));
     install_upstream_stderr_level_default(None);
     install_upstream_discovery_concurrency_default(Some(1));
     published.restore();
 
+    assert_eq!(published_upstream_tool_limit_default(), Some(3072));
     assert_eq!(published_max_response_bytes_default(), Some(8192));
     assert_eq!(
         published_upstream_stderr_level_default().as_deref(),
@@ -1408,6 +1412,7 @@ async fn a_refused_reload_restores_the_previous_pool_defaults() {
     );
     assert_eq!(published_upstream_discovery_concurrency_default(), Some(4));
 
+    install_upstream_tool_limit_default(None);
     install_max_response_bytes_default(None);
     install_upstream_stderr_level_default(None);
     install_upstream_discovery_concurrency_default(None);
