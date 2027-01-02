@@ -1351,7 +1351,12 @@ impl CodeModeHost for GatewayManager {
         {
             return Ok(Vec::new());
         }
-        let query_vec = match super::embeddings::embed_via_tei(endpoint, &[query]).await {
+        let query_vec = match super::embeddings::embed_via_tei(
+            endpoint,
+            &[super::decision::query_text(&query)],
+        )
+        .await
+        {
             Ok(mut v) if !v.is_empty() => v.remove(0),
             Ok(_) => return Ok(Vec::new()),
             Err(err) => {
@@ -1360,12 +1365,14 @@ impl CodeModeHost for GatewayManager {
             }
         };
         self.record_semantic_search_recovery().await;
-        Ok(super::embeddings::rank_top_k_by_similarity_where(
-            &query_vec,
-            &vectors,
-            top_k,
-            |id| allowed_ids.contains(id),
-        ))
+        let mut ranked =
+            super::embeddings::rank_top_k_by_similarity_where(&query_vec, &vectors, top_k, |id| {
+                allowed_ids.contains(id)
+            });
+        if let Some(port) = super::decision::port() {
+            super::decision::rerank(port, &query, &render.entries, &mut ranked).await;
+        }
+        Ok(ranked)
     }
 
     async fn search_artifacts(

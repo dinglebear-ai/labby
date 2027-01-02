@@ -11,6 +11,7 @@
 pub(crate) mod catalog_cache;
 pub(crate) mod code_mode_host;
 mod completion;
+pub(crate) mod decision;
 pub(crate) mod embeddings;
 mod events;
 mod extension_request;

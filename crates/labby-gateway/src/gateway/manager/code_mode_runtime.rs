@@ -1465,7 +1465,9 @@ impl GatewayManager {
         let _build_guard = flight.build.lock().await;
         let hashes: Vec<[u8; 32]> = entries
             .iter()
-            .map(|entry| Sha256::digest(entry.description.as_bytes()).into())
+            .map(|entry| {
+                Sha256::digest(super::super::code_mode::decision::document(entry).as_bytes()).into()
+            })
             .collect();
         let mut by_text = HashMap::new();
         let mut missing = Vec::new();
@@ -1488,7 +1490,7 @@ impl GatewayManager {
                     by_text.insert(hash, vector.clone());
                 } else {
                     missing.push(hash);
-                    texts.push(entry.description.clone());
+                    texts.push(super::super::code_mode::decision::document(entry).into_owned());
                 }
             }
         }

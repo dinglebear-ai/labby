@@ -335,6 +335,21 @@ comes first. `[code_mode.semantic_search]` `blend_weight` caps the semantic
 signal: `0` ignores it, the default `0.5` puts the best semantic match just under
 a complete lexical one, and from about `0.56` they count the same.
 
+For optional local decision ranking, configure semantic search with a Qwen3
+embedding endpoint and set `LABBY_CODE_MODE_D1_PORT` to the port of a trusted
+local llama.cpp System One server running Liquid d1. Restart the gateway.
+The port is read once. Leave it unset to retain the original search behavior.
+
+In this mode, documents include discovery paths and short descriptions, and
+the query includes a retrieval instruction. The gateway sends the query and
+up to 20 already-visible candidate labels to `127.0.0.1` over HTTP. It does
+not send schemas, credentials from the gateway configuration, or tool results.
+Treat the query and descriptions as sensitive. The model can only reorder
+the shortlist. It cannot invoke tools. The lexical blend and exact-match
+priority still apply. Busy, unavailable, malformed, or abstaining responses
+keep the embedding order. The request timeout is 300 ms, with one inference
+at a time and no redirects. To disable it, unset the port and restart.
+
 Resource reads use the same route and caller scoping as Code Mode tool calls.
 Native `ui://` widget and `a2ui://` layout resources are also supported when the owning
 upstream is visible to the current run.
